@@ -184,6 +184,29 @@ fn apply(data: &Path, owner: &str, input: Input) -> Result<Stored, Failure> {
     Ok(stored)
 }
 
+/// Links a server-started Orchestra worker to its lead, replacing an earlier worker for the task.
+pub(crate) fn record_orchestra_worker(
+    data: &Path,
+    owner: &str,
+    child: &str,
+    lead: &str,
+    key: &str,
+    replaces: Option<&str>,
+) -> Result<(), String> {
+    let input = Input {
+        child_id: child.into(),
+        parent_id: lead.into(),
+        kind: "fork".into(),
+        orchestra_key: Some(key.into()),
+        replaces: replaces.map(str::to_owned),
+    };
+    apply(data, owner, input).map(|_| ()).map_err(|failure| match failure {
+        Failure::Invalid(message) | Failure::Conflict(message) | Failure::Storage(message) => {
+            message.to_owned()
+        }
+    })
+}
+
 fn view(stored: &Stored) -> Value {
     let links: Vec<Value> = stored
         .links

@@ -1076,7 +1076,7 @@ pub(crate) async fn create_managed_worktree(
 ) -> Result<ManagedWorktree, ApiError> {
     create_managed_worktree_with_id(data_dir, user_id, path, name, base_ref, Uuid::new_v4()).await
 }
-async fn create_managed_worktree_with_id(
+pub(crate) async fn create_managed_worktree_with_id(
     data_dir: &Path,
     user_id: &str,
     path: &str,
@@ -1400,6 +1400,33 @@ async fn create_worktree_stages(
     let _guard = MUTATIONS.lock().await;
     write_durable_record(data_dir, &record_file, &result).map_err(|_| ApiError::internal(format!("Worktree creation is unconfirmed. Check Git & worktrees and inspect {} before trying a new request.", result.path)))?;
     Ok(result)
+}
+/// Serializes a server-side change to a repository with the Git panel's own mutations.
+pub(crate) async fn lock_mutations() -> tokio::sync::MutexGuard<'static, ()> {
+    MUTATIONS.lock().await
+}
+/// Removes a finished managed worktree, its branch and its records once its work is merged.
+pub(crate) async fn remove_managed_worktree(
+    data_dir: &Path,
+    user_id: &str,
+    path: &str,
+    id: Uuid,
+) -> Result<(), ApiError> {
+    let _guard = MUTATIONS.lock().await;
+    let repo = repository(path).await?;
+    let root = storage_root(data_dir, user_id, &repo).await?;
+    let record_file = root.join("worktrees").join(format!("{id}.json"));
+    let tree: ManagedWorktree = read_record(&record_file)?;
+    if tree.id != id || !discard_created_checkout(&repo, &root.join("checkouts"), &tree).await {
+        return Err(ApiError::internal(format!(
+            "The worktree could not be removed safely. Inspect {} yourself.",
+            tree.path
+        )));
+    }
+    let _ = std::fs::remove_file(root.join("worktree-operations").join(format!("{id}.json")));
+    std::fs::remove_file(&record_file)
+        .map_err(|_| ApiError::internal("Unable to clear the worktree record"))?;
+    Ok(())
 }
 fn cancelled_error(cleaned: bool, path: &str) -> ApiError {
     ApiError {
