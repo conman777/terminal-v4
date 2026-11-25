@@ -9,6 +9,7 @@
     "frontend:test": "npm --prefix frontend test",
     "frontend:test:browser": "npm --prefix frontend run test:browser",
     "frontend:build": "npm --prefix frontend run build",
+    "lint": "npm --prefix frontend run lint",
     "rust:fmt:check": "cargo fmt --manifest-path rust/Cargo.toml --all -- --check",
     "rust:check": "cargo check -p terminal-v4-api --manifest-path rust/Cargo.toml",
     "rust:clippy": "cargo clippy -p terminal-v4-api --manifest-path rust/Cargo.toml",
