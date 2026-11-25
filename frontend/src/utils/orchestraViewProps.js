@@ -1,0 +1,25 @@
+export function buildOrchestraViewProps({
+  sessionId, session, graph, structured, sessionInputAllowed, agentExecutionAllowed,
+  isCodexSession, isClaudeChat, onSend, selectedStep, onSelectStep, workspacePath, onFileClick, team,
+}) {
+  return {
+    sessionId,
+    onReviewApproval: agentExecutionAllowed ? structured.reviewApproval : undefined,
+    requiresCleanup: structured.requiresCleanup,
+    isInterrupting: structured.isInterrupting,
+    steps: graph.steps,
+    flow: graph.flow,
+    allowApprovalForSession: isCodexSession || isClaudeChat,
+    onSend: sessionInputAllowed ? onSend : undefined,
+    model: session?.model || '',
+    isStreaming: structured.isStreaming,
+    onApprove: agentExecutionAllowed ? structured.approve : undefined,
+    isApproving: structured.isApproving,
+    approvalError: structured.actionError,
+    selectedKey: selectedStep?.key ?? null,
+    onSelect: sessionInputAllowed ? onSelectStep : undefined,
+    workspacePath,
+    onFileClick,
+    team,
+  };
+}

@@ -1,0 +1,443 @@
+/* Dedicated styles for the Home / New Thread start screen (WorkspaceStartView). */
+
+.workspace-start-view .workspace-start-shell {
+  gap: 18px;
+  width: min(var(--workspace-chat-width, 46rem), 100%);
+}
+
+.workspace-start-view .workspace-welcome h1 {
+  margin: 0;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: clamp(24px, 2.6vw, 28px);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+}
+
+/* Unified centered T3-style Project + Placement pill strip */
+.workspace-start-view .workspace-start-context-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
+  margin-top: -6px;
+}
+
+.workspace-start-view .workspace-start-context-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  padding: 3px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-surface);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.workspace-start-view .workspace-start-context-pill:hover,
+.workspace-start-view .workspace-start-context-pill:focus-within {
+  border-color: var(--border-default);
+}
+
+.workspace-start-view .workspace-start-context-divider {
+  flex: 0 0 1px;
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--border-subtle);
+}
+
+.workspace-start-view .workspace-start-context-pill .composer-picker {
+  min-width: 0;
+}
+
+.workspace-start-view .workspace-start-context-pill .workspace-start-project-picker {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(320px, 60vw);
+}
+
+.workspace-start-view .workspace-start-context-pill .workspace-start-placement-picker {
+  flex: 0 0 auto;
+}
+
+.workspace-start-view .workspace-start-context-pill .composer-picker-trigger {
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-primary);
+  font: 500 12.5px/1.35 var(--font-ui);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.workspace-start-view .workspace-start-context-pill .workspace-start-project-picker .composer-picker-trigger > svg:first-child {
+  color: var(--text-muted);
+}
+
+.workspace-start-view .workspace-start-context-pill .workspace-start-placement-picker .composer-picker-trigger {
+  color: var(--text-secondary);
+}
+
+.workspace-start-view .workspace-start-context-pill .composer-picker-trigger:hover:not(:disabled),
+.workspace-start-view .workspace-start-context-pill .composer-picker-trigger[aria-expanded="true"] {
+  background: var(--bg-hover);
+  border-color: transparent;
+  color: var(--text-primary);
+}
+
+.workspace-start-view .workspace-start-context-pill .workspace-start-placement-picker.is-worktree .composer-picker-trigger {
+  background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
+  color: var(--accent-primary);
+}
+
+.workspace-start-view .workspace-start-context-pill .workspace-start-placement-picker.is-worktree .composer-picker-trigger:hover:not(:disabled),
+.workspace-start-view .workspace-start-context-pill .workspace-start-placement-picker.is-worktree .composer-picker-trigger[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--accent-primary) 18%, transparent);
+  color: var(--accent-primary);
+}
+
+.workspace-start-view .workspace-start-context-pill .composer-picker-trigger:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.workspace-start-view .workspace-start-context-pill .composer-picker-menu {
+  top: calc(100% + 8px);
+  bottom: auto;
+}
+
+.workspace-start-view .workspace-start-context-pill .workspace-start-placement-picker .composer-picker-menu {
+  left: auto;
+  right: 0;
+}
+
+/* Unified provider+model trigger and mode controls inside the composer */
+.workspace-start-view .workspace-start-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.workspace-start-view .workspace-start-agent-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  color: var(--text-muted);
+  font: 12.5px/1.4 var(--font-ui);
+}
+
+.workspace-start-view .workspace-start-model .model-settings-trigger {
+  min-height: 32px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  font: 500 12.5px/1.4 var(--font-ui);
+  transition: background-color 140ms ease;
+}
+
+.workspace-start-view .workspace-start-model .model-settings-trigger:hover:not(:disabled),
+.workspace-start-view .workspace-start-model .model-settings-trigger[aria-expanded="true"] {
+  background: var(--bg-hover);
+}
+
+.workspace-start-view .orchestra-toggle {
+  background: var(--bg-elevated);
+  border-color: var(--border-subtle);
+  border-radius: 8px;
+}
+
+.workspace-start-view .orchestra-toggle button[aria-pressed="true"] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+/* Worktree base-branch configuration row */
+.workspace-start-view .workspace-start-base {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font: 12.5px/1.4 var(--font-ui);
+}
+
+.workspace-start-view .workspace-start-base-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font: 500 12px/1.3 var(--font-ui);
+}
+
+.workspace-start-view .workspace-start-base-icon {
+  flex-shrink: 0;
+  color: var(--accent-primary);
+}
+
+.workspace-start-view .workspace-start-base-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.workspace-start-view .workspace-start-base-fields > input:only-child {
+  grid-column: 1 / -1;
+}
+
+.workspace-start-view .workspace-start-base input,
+.workspace-start-view .workspace-start-base select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font: 12.5px/1.4 var(--font-ui);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.workspace-start-view .workspace-start-base input::placeholder {
+  color: var(--text-muted);
+}
+
+.workspace-start-view .workspace-start-base input:hover:not(:disabled),
+.workspace-start-view .workspace-start-base select:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.workspace-start-view .workspace-start-base input:focus-visible,
+.workspace-start-view .workspace-start-base select:focus-visible {
+  border-color: var(--accent-primary);
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.workspace-start-view .workspace-start-base input:disabled,
+.workspace-start-view .workspace-start-base select:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.workspace-start-view .workspace-start-base-note {
+  color: var(--text-muted);
+  font: 11.5px/1.4 var(--font-ui);
+}
+
+/* Calm Quick-Resume & Orchestra Ideas row below the composer */
+.workspace-start-view .workspace-start-quick-row {
+  width: 100%;
+  min-width: 0;
+}
+
+.workspace-start-view .workspace-start-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.workspace-start-view .workspace-start-quick-grid[data-count="1"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.workspace-start-view .workspace-start-quick-grid[data-count="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.workspace-start-view .workspace-start-quick-card {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.workspace-start-view .workspace-start-quick-card:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-default);
+}
+
+.workspace-start-view .workspace-start-quick-card:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.workspace-start-view .workspace-start-quick-card:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.workspace-start-view .workspace-start-quick-card-ideas:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent-primary) 42%, var(--border-default));
+}
+
+.workspace-start-view .workspace-start-quick-eyebrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.workspace-start-view .workspace-start-quick-eyebrow-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--text-muted);
+  font: 500 11.5px/1.3 var(--font-ui);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workspace-start-view .workspace-start-quick-card-ideas .workspace-start-quick-eyebrow-label {
+  color: var(--text-secondary);
+}
+
+.workspace-start-view .workspace-start-quick-eyebrow-label > svg {
+  flex-shrink: 0;
+}
+
+.workspace-start-view .workspace-start-quick-card-ideas .workspace-start-quick-eyebrow-label > svg {
+  color: var(--accent-primary);
+}
+
+.workspace-start-view .workspace-start-quick-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent-primary) 14%, transparent);
+  color: var(--accent-primary);
+  font: 600 11px/1.35 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+.workspace-start-view .workspace-start-quick-time {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font: 11px/1.3 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+.workspace-start-view .workspace-start-quick-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.workspace-start-view .workspace-start-quick-dot.is-running {
+  background: var(--accent-primary);
+}
+
+.workspace-start-view .workspace-start-quick-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font: 500 13px/1.35 var(--font-ui);
+}
+
+.workspace-start-view .workspace-start-quick-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font: 11.5px/1.35 var(--font-ui);
+}
+
+@media (max-width: 768px), (pointer: coarse) {
+  .workspace-start-view .workspace-start-context-pill {
+    max-width: 100%;
+  }
+
+  .workspace-start-view .workspace-start-context-pill .workspace-start-project-picker {
+    flex: 1 1 auto;
+    max-width: none;
+  }
+
+  .workspace-start-view .workspace-start-context-pill .composer-picker-trigger {
+    min-height: 44px;
+    padding: 6px 10px;
+  }
+
+  .workspace-start-view .workspace-start-model .model-settings-trigger {
+    min-height: 44px;
+  }
+
+  .workspace-start-view .workspace-start-base input,
+  .workspace-start-view .workspace-start-base select {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .workspace-start-view .workspace-start-quick-card {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 640px) {
+  .workspace-start-view .workspace-start-base-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .workspace-start-view .workspace-start-quick-grid,
+  .workspace-start-view .workspace-start-quick-grid[data-count="2"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 440px) {
+  .workspace-start-view .workspace-start-context-pill .composer-picker-trigger {
+    padding: 6px 8px;
+  }
+
+  .workspace-start-view .workspace-start-context-pill .workspace-start-placement-picker .composer-picker-trigger > svg:first-child {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-start-view .workspace-start-context-pill,
+  .workspace-start-view .workspace-start-context-pill .composer-picker-trigger,
+  .workspace-start-view .workspace-start-model .model-settings-trigger,
+  .workspace-start-view .workspace-start-base input,
+  .workspace-start-view .workspace-start-base select,
+  .workspace-start-view .workspace-start-quick-card {
+    transition: none;
+  }
+}

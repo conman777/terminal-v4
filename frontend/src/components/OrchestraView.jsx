@@ -1,0 +1,701 @@
+import { Fragment, memo, useMemo, useRef, useState } from 'react';
+import { LightweightMarkdown } from './LightweightMarkdown';
+import { orchestraAnswerText } from '../utils/orchestraCards';
+import { PLAN_ACCEPTED_TEXT, PLAN_CHANGE_PREFIX, RESULT_REVISE_PREFIX, planTasks, withPlanEdits } from '../utils/orchestraGraph';
+import { TEAM_START_TEXT, memberFor } from '../utils/orchestraTeam';
+import { useConversationScroll } from '../hooks/useConversationScroll';
+import { AgentQuestionCard } from './AgentQuestionCard';
+import { PrivateOutputReview } from './PrivateOutputReview';
+import { UncertainApprovalReview } from './UncertainApprovalReview';
+import './OrchestraView.css';
+
+const TASK_STATUS = { ask: 'Needs your OK', running: 'Working', done: 'Done', failed: 'Failed' };
+const CARD_SUMMARY = {
+  questions: card => (card.questions.length === 1 ? 'Asked a question' : `Asked ${card.questions.length} questions`),
+  plan: card => `Proposed a plan · ${card.tasks.length} ${card.tasks.length === 1 ? 'task' : 'tasks'}`,
+  done: card => card.summary,
+};
+
+export function OrchestraMark({ size = 13, className = 'orc-mark' }) {
+  return (
+    <svg className={className} width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M5.6 7.2C8 7 8.5 4.6 10.3 4.2M5.6 8.8C8 9 8.5 11.4 10.3 11.8" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+      <circle cx="4" cy="8" r="1.8" fill="currentColor" /><circle cx="12" cy="4" r="1.8" fill="currentColor" /><circle cx="12" cy="12" r="1.8" fill="currentColor" />
+    </svg>
+  );
+}
+
+function firstLine(text) {
+  return String(text || '').replace(/[*`_#>]/g, '').trim().split('\n')[0] || '';
+}
+
+function Branches({ count, merge = false, state = '' }) {
+  const paths = Array.from({ length: count }, (_, index) => {
+    const x = ((index + 0.5) / count) * 100;
+    return merge ? `M${x},0 C${x},18 50,18 50,36` : `M50,0 C50,18 ${x},18 ${x},36`;
+  }).join(' ');
+  return (
+    <svg className={`orc-fork${state ? ` is-${state}` : ''}`} viewBox="0 0 100 36" preserveAspectRatio="none" aria-hidden="true">
+      <path d={paths} vectorEffect="non-scaling-stroke" />
+    </svg>
+  );
+}
+
+function TaskCard({ task, number, source, model, selected, onSelect }) {
+  const label = `Task ${number} · ${task.title}`;
+  const preview = task.status === 'done' ? firstLine(task.result) : task.status === 'failed' ? firstLine(task.error) : '';
+  return (
+    <div className={`orc-node orc-task${task.status === 'ask' ? ' is-proposed' : ''}${selected ? ' is-selected' : ''}`}>
+      <button type="button" className="orc-hit" aria-pressed={selected} aria-label={`Select task ${number}: ${task.title}`}
+        onClick={() => onSelect?.(selected ? null : { key: task.key, label })} />
+      <div className="orc-node-head"><span className="orc-num">{number}</span><span>{source === 'background' ? 'Background task' : source === 'subagent' ? 'Sub-agent' : 'Read-only task'}</span>{model && <span className="orc-meta">{model}</span>}</div>
+      <div className="orc-task-title">{task.title}</div>
+      <div className="orc-status"><span className={`orc-dot is-${task.status}`} /><span className="orc-status-label">{TASK_STATUS[task.status]}</span>{preview && <span className="orc-status-text">{preview}</span>}</div>
+      {selected && <div className="orc-details">
+        <div className="orc-details-label">Brief</div>
+        <p className="orc-brief">{task.prompt}</p>
+        {(task.result || task.error) && <>
+          <div className="orc-details-label">{task.error ? 'Error' : 'Result'}</div>
+          <div className="orc-result" tabIndex={0} data-conversation-scroll-region>{task.error || task.result}</div>
+        </>}
+      </div>}
+    </div>
+  );
+}
+
+// Sends a card reply and keeps the card usable if the agent did not accept it.
+function useCardSend(onSend) {
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState('');
+  const send = async (text) => {
+    if (!onSend || sending) return false;
+    setSending(true);
+    setError('');
+    try {
+      await onSend(text);
+      return true;
+    } catch (sendError) {
+      setError(sendError?.message || 'That did not send. Try again.');
+      return false;
+    } finally {
+      setSending(false);
+    }
+  };
+  return { send, sending, error, setError };
+}
+
+const OTHER = Symbol('other');
+
+function QuestionsCard({ card, active, onSend }) {
+  const [answers, setAnswers] = useState({});
+  const [other, setOther] = useState({});
+  const { send, sending, error, setError } = useCardSend(onSend);
+  const choose = (index, value) => { setAnswers(current => ({ ...current, [index]: value })); setError(''); };
+  const finalAnswers = card.questions.map((_, index) => (answers[index] === OTHER ? (other[index] || '').trim() : answers[index]));
+  const submit = () => {
+    if (finalAnswers.some(answer => !answer)) { setError('Pick an answer for each question.'); return; }
+    send(orchestraAnswerText(card.questions, finalAnswers));
+  };
+  return (
+    <div className="orc-card" role="group" aria-label="Orchestra questions">
+      {card.questions.map((item, index) => (
+        <fieldset key={item.question} className="orc-question" disabled={!active || sending}>
+          <legend>{item.question}</legend>
+          <div className="orc-options">
+            {item.options.map(option => (
+              <button key={option} type="button" className="orc-option" aria-pressed={answers[index] === option} onClick={() => choose(index, option)}>{option}</button>
+            ))}
+            {active && <button type="button" className="orc-option" aria-pressed={answers[index] === OTHER} onClick={() => choose(index, OTHER)}>Other…</button>}
+          </div>
+          {answers[index] === OTHER && <input className="orc-input" aria-label={`Your answer: ${item.question}`} value={other[index] || ''} autoFocus
+            onChange={event => { setOther(current => ({ ...current, [index]: event.target.value })); setError(''); }}
+            onKeyDown={event => { if (event.key === 'Enter') submit(); }} />}
+        </fieldset>
+      ))}
+      {active && <div className="orc-card-actions">
+        <button type="button" className="orc-btn is-primary" disabled={sending} onClick={submit}>Continue</button>
+        {error && <span className="orc-error" role="alert">{error}</span>}
+      </div>}
+    </div>
+  );
+}
+function PlanActions({ onSend, startText = PLAN_ACCEPTED_TEXT, buildStart = () => ({ text: startText }) }) {
+  const [changing, setChanging] = useState(false);
+  const [change, setChange] = useState('');
+  const { send, sending, error, setError } = useCardSend(onSend);
+  const sendChange = () => {
+    if (!change.trim()) { setError('Say what to change.'); return; }
+    send(`${PLAN_CHANGE_PREFIX}${change.trim()}`);
+  };
+  const start = () => {
+    const result = buildStart();
+    if (result.error) { setError(result.error); return; }
+    send(result.text);
+  };
+  return (
+    <div className="orc-plan-actions" role="group" aria-label="Orchestra plan">
+      {changing && <input className="orc-input" aria-label="What should change in the plan?" placeholder="What should change?" value={change} autoFocus disabled={sending}
+        onChange={event => { setChange(event.target.value); setError(''); }} onKeyDown={event => { if (event.key === 'Enter') sendChange(); }} />}
+      <div className="orc-card-actions">
+        {changing
+          ? <><button type="button" className="orc-btn is-primary" disabled={sending} onClick={sendChange}>Send change</button>
+            <button type="button" className="orc-btn" disabled={sending} onClick={() => { setChanging(false); setError(''); }}>Cancel</button></>
+          : <><button type="button" className="orc-btn is-primary" disabled={sending} onClick={start}>Start</button>
+            <button type="button" className="orc-btn" disabled={sending} onClick={() => setChanging(true)}>Change plan</button></>}
+        {error && <span className="orc-error" role="alert">{error}</span>}
+      </div>
+    </div>
+  );
+}
+
+function DoneCard({ card, active, onSend, contributions = [], activity = null }) {
+  const { send, sending, error, setError } = useCardSend(onSend);
+  const [revising, setRevising] = useState(false);
+  const [revision, setRevision] = useState('');
+  const canRevise = active && Boolean(onSend);
+  const submitRevision = async () => {
+    if (!revision.trim()) { setError('Say what to revise.'); return; }
+    if (await send(`${RESULT_REVISE_PREFIX}${revision.trim()}`)) { setRevision(''); setRevising(false); }
+  };
+  return (
+    <div className="orc-card" role="group" aria-label="Orchestra result">
+      <p className="orc-done-summary">{card.summary}</p>
+      {card.tryIt && <p className="orc-done-try"><span>Try it:</span> {card.tryIt}</p>}
+      {contributions.length > 0 && <>
+        <div className="orc-details-label">Who did what</div>
+        <ul className="orc-contrib" aria-label="Agent contributions">
+          {contributions.map(item => <li key={item.key}><span className="orc-agent">{item.agent}</span><span className="orc-contrib-title">{item.title}</span></li>)}
+        </ul>
+      </>}
+      {(card.next.length > 0 || canRevise) && <>
+        <div className="orc-details-label">What next?</div>
+        <div className="orc-options">
+          {card.next.map(item => <button key={item} type="button" className="orc-option" disabled={!active || sending} onClick={() => send(item)}>{item}</button>)}
+          {canRevise && <button type="button" className="orc-option is-revise" aria-expanded={revising} disabled={sending}
+            onClick={() => { setRevising(value => !value); setError(''); }}>Revise…</button>}
+        </div>
+      </>}
+      {revising && canRevise && <div className="orc-revise">
+        <input className="orc-input" aria-label="What should be revised?" placeholder="What should be revised?" value={revision} autoFocus disabled={sending}
+          onChange={event => { setRevision(event.target.value); setError(''); }} onKeyDown={event => { if (event.key === 'Enter') submitRevision(); }} />
+        <div className="orc-card-actions">
+          <button type="button" className="orc-btn is-primary" disabled={sending} onClick={submitRevision}>Send revision</button>
+          <button type="button" className="orc-btn" disabled={sending} onClick={() => { setRevising(false); setError(''); }}>Cancel</button>
+        </div>
+      </div>}
+      {error && <p className="orc-error" role="alert">{error}</p>}
+      {activity}
+    </div>
+  );
+}
+
+const CARDS = { questions: QuestionsCard, done: DoneCard };
+
+function specializedApproval(approval) {
+  return approval.decisionUncertain || approval.decisionUnconfirmed || ['ask_user', 'background_read_output'].includes(approval.toolName);
+}
+
+function ApprovalReview({ approval, sessionId, onApprove, onReview, disabled, isStreaming }) {
+  if (approval.decisionUncertain || approval.decisionUnconfirmed) return <UncertainApprovalReview approval={approval} onReview={onReview} disabled={disabled} isStreaming={isStreaming} />;
+  if (approval.toolName === 'ask_user') return <AgentQuestionCard questions={approval.toolInput?.questions || []} disabled={disabled || !onApprove}
+    onAnswer={answers => onApprove?.(true, approval, answers)} onDismiss={() => onApprove?.(false, approval)} />;
+  return <PrivateOutputReview sessionId={sessionId} approval={approval} disabled={disabled || !onApprove}
+    onReject={onApprove ? value => onApprove(false, value) : undefined} />;
+}
+
+function ApprovalButtons({ approval, approveLabel, rejectLabel, onApprove, isApproving, allowForSession = false }) {
+  return (
+    <div className="orc-approval-actions">
+      <button type="button" className="orc-btn is-primary" disabled={isApproving || !onApprove} onClick={() => onApprove?.(true, approval)}>{approveLabel}</button>
+      {allowForSession && <button type="button" className="orc-btn" disabled={isApproving || !onApprove} onClick={() => onApprove?.(true, approval, undefined, { forSession: true })}>Allow for this session</button>}
+      <button type="button" className="orc-btn" disabled={isApproving || !onApprove} onClick={() => onApprove?.(false, approval)}>{rejectLabel}</button>
+    </div>
+  );
+}
+
+const TASK_ICONS = {
+  done: <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7" /></svg>,
+  blocked: <span aria-hidden="true">!</span>,
+};
+const TASK_STATE_LABELS = { done: 'Done', working: 'Working', blocked: 'Blocked', waiting: 'Not started' };
+
+// Consecutive parallel tasks share a row of the canvas; every other task gets a row of its own.
+function taskRows(tasks) {
+  const rows = [];
+  for (const task of tasks) {
+    const last = rows.at(-1);
+    if (task.parallel && last?.[0].parallel) last.push(task); else rows.push([task]);
+  }
+  return rows;
+}
+
+function rowState(row, finished) {
+  if (finished) return '';
+  if (row.every(task => task.status === 'waiting')) return 'proposed';
+  return row.some(task => task.status === 'working') ? 'live' : '';
+}
+
+// How many parallel branches converge into the result card that follows a finished build.
+function mergeCount(previous, step) {
+  if (previous?.kind !== 'build' || step.kind !== 'assistant' || step.card?.type !== 'done') return 0;
+  return Math.min(taskRows(previous.tasks).at(-1)?.length || 0, 3);
+}
+
+function handedOverActivity(previous) {
+  return previous?.kind === 'build' && mergesInline(previous) && !previous.tracked ? <BuildActivity step={previous} /> : null;
+}
+
+function doneContributions(previous, team) {
+  if (!team?.members?.length || previous?.kind !== 'build' || !previous.finished) return [];
+  return previous.tasks.map(task => ({ key: task.key, title: task.title, agent: memberFor(team, task, task.index)?.label || '' })).filter(item => item.agent);
+}
+
+function RowLink({ from, to, state }) {
+  if (from > 1 && to > 1) return <><Branches count={Math.min(from, 3)} merge state={state} /><Branches count={Math.min(to, 3)} state={state} /></>;
+  return <Branches count={Math.min(Math.max(from, to), 3)} merge={from > 1} state={state} />;
+}
+
+const HELPER_LABEL = { working: 'Working', done: 'Done', failed: 'Failed' };
+const HELPER_DOT = { working: 'is-running', done: 'is-done', failed: 'is-failed' };
+
+// A sub-agent or delegated task a worker started, drawn as a child of that worker's card.
+function HelperCard({ helper }) {
+  return (
+    <div className={`orc-node orc-helper is-${helper.status}`} role="group" aria-label={`Helper: ${helper.title}`}>
+      <div className="orc-helper-tag">↳ Helper</div>
+      <div className="orc-helper-title">{helper.title}</div>
+      <div className="orc-status"><span className={`orc-dot ${HELPER_DOT[helper.status]}`} /><span className="orc-status-label">{HELPER_LABEL[helper.status]}</span>
+        {helper.status !== 'working' && helper.note && <span className="orc-status-text">{helper.note}</span>}</div>
+    </div>
+  );
+}
+
+function TreeTask({ task, current, live, finished, selected, onSelect, renderInline, agent = '', details = null, children }) {
+  const icon = task.status === 'working' ? (current && live ? 'is-live' : 'is-paused') : `is-${task.status}`;
+  const note = !finished && task.note;
+  return (
+    <div className="orc-tree-cell">
+      <div className={`orc-node orc-tree-task is-${task.status}${finished ? ' is-settled' : ''}${current ? ' is-current' : ''}${selected ? ' is-selected' : ''}`}>
+        {onSelect && <button type="button" className="orc-hit" aria-pressed={selected} aria-label={`Select task ${task.index + 1}: ${task.title}`}
+          onClick={() => onSelect(selected ? null : { key: task.key, label: `Task ${task.index + 1} · ${task.title}` })} />}
+        <div className="orc-tree-head">
+          <span className={`orc-build-icon ${icon}`} aria-label={TASK_STATE_LABELS[task.status]}>{TASK_ICONS[task.status] || (task.status === 'working' ? null : task.index + 1)}</span>
+          <span className="orc-tree-title">{task.title}</span>
+        </div>
+        {agent && <div className="orc-tree-agent"><span className="orc-agent">{agent}</span></div>}
+        {note && <div className={task.status === 'working' ? 'orc-build-live' : task.status === 'blocked' ? 'orc-build-note is-blocked' : 'orc-build-note'}>{note}{task.status === 'working' && current && live && !note.endsWith('…') ? '…' : ''}</div>}
+        {selected && <div className="orc-details">
+          {details || (task.activity.length
+            ? <ol className="orc-activity-list">{task.activity.map(item => <li key={item.key}>{item.text}</li>)}</ol>
+            : <p className="orc-brief">Nothing yet. Your next message goes to this task.</p>)}
+        </div>}
+        {children}
+      </div>
+      {task.branches.map(branch => <Fragment key={branch.key}><div className="orc-link" />{renderInline(branch)}</Fragment>)}
+      {task.helpers?.map(helper => <Fragment key={helper.key}><div className="orc-link" /><HelperCard helper={helper} /></Fragment>)}
+    </div>
+  );
+}
+
+// The plan drawn as a canvas: tasks that run at the same time sit side by side, and the lines show
+// what each task waits for. What needs the user attaches to the task it belongs to.
+function TaskTree({ tasks, current = -1, live = false, finished = false, selectedKey, onSelect, attach = null, renderInline, lane = null }) {
+  const rows = taskRows(tasks);
+  return (
+    <div className="orc-tree">
+      {rows.map((row, index) => (
+        <Fragment key={row[0].key}>
+          <RowLink from={index ? rows[index - 1].length : 1} to={row.length} state={rowState(row, finished)} />
+          <div className={`orc-tree-row is-cols-${Math.min(row.length, 3)}`}>
+            {row.map(task => {
+              const extra = lane?.(task) || {};
+              return (
+                <TreeTask key={task.key} task={task} current={lane ? task.status === 'working' : task.index === current} live={lane ? true : live} finished={finished}
+                  selected={selectedKey === task.key} onSelect={onSelect} renderInline={renderInline} agent={extra.agent} details={extra.details}>
+                  {task.index === current && attach}
+                  {extra.children}
+                </TreeTask>
+              );
+            })}
+          </div>
+        </Fragment>
+      ))}
+    </div>
+  );
+}
+
+function BuildActivity({ step }) {
+  const [open, setOpen] = useState(false);
+  if (!step.activity.length) return null;
+  const counts = [step.notes && `${step.notes} ${step.notes === 1 ? 'note' : 'notes'}`, step.toolSteps && `${step.toolSteps} tool ${step.toolSteps === 1 ? 'step' : 'steps'}`].filter(Boolean).join(' · ');
+  return (
+    <div className="orc-build-activity">
+      <button type="button" className="orc-link-btn" aria-expanded={open} onClick={() => setOpen(value => !value)}>{open ? 'Hide activity' : `Show all activity (${counts})`}</button>
+      {open && <ol className="orc-activity-list">{step.activity.map(item => <li key={item.key}>{item.text}</li>)}</ol>}
+    </div>
+  );
+}
+
+const NEEDS_DONE_TEXT = 'Done. Carry on with the plan.';
+const NEEDS_SKIP_TEXT = 'Skip that and finish the plan without it.';
+
+// Once the agent stops on a needs card, the turn is the user's: they act, then say so or skip it.
+function NeedsRow({ needs, yourTurn, onSend }) {
+  const { send, sending, error } = useCardSend(onSend);
+  return (
+    <div className="orc-needs" role="status">
+      <span className="orc-needs-label">Needs you{yourTurn && <span className="orc-turn">Your turn</span>}</span>
+      {needs.note}
+      {yourTurn && onSend && <div className="orc-card-actions">
+        <button type="button" className="orc-btn is-primary" disabled={sending} onClick={() => send(NEEDS_DONE_TEXT)}>Done, carry on</button>
+        <button type="button" className="orc-btn" disabled={sending} onClick={() => send(NEEDS_SKIP_TEXT)}>Skip this, finish up</button>
+        {error && <span className="orc-error" role="alert">{error}</span>}
+      </div>}
+    </div>
+  );
+}
+
+const TEAM_STATUS = { working: 'working', needs: 'blocked', failed: 'blocked', done: 'done' };
+
+// What an approval would do: the command, or the file a file tool would touch.
+function approvalTarget(approval) {
+  const input = approval?.toolInput && typeof approval.toolInput === 'object' ? approval.toolInput : {};
+  const target = [input.command, input.file_path, input.path, input.url].find(value => typeof value === 'string' && value.trim());
+  return target ? target.trim() : '';
+}
+
+// One worker's controls inside its task: its approval with the exact command, a retry when it
+// could not start, and a way into its own thread.
+function TeamLane({ team, task }) {
+  const worker = team.workers[task.index];
+  const snapshot = worker ? team.snapshots[worker.sessionId] : null;
+  const failure = team.failures[task.index];
+  const approval = snapshot?.approval;
+  const command = approvalTarget(approval);
+  if (!worker && !failure) return null;
+  return (
+    <div className="orc-lane">
+      {snapshot?.approvalError && <p className="orc-error" role="alert">{snapshot.approvalError}</p>}
+      {approval && specializedApproval(approval) ? <ApprovalReview key={approval.approvalId} approval={approval} sessionId={worker.sessionId}
+        onApprove={(approved, _, answers, options) => team.onApproveWorker?.(worker.sessionId, approved, answers, options)}
+        onReview={() => team.onApproveWorker?.(worker.sessionId, 'review')} disabled={snapshot.isApproving} isStreaming={snapshot.isStreaming} />
+        : approval && <div className="orc-lane-ask" role="group" aria-label={`Approval for task ${task.index + 1}`}>
+        <p className="orc-approval-text">{approval.description || approval.toolName}</p>
+        {command ? <code className="orc-code">{command}</code> : approval.toolName && <code className="orc-code">{approval.toolName}</code>}
+        <div className="orc-approval-actions">
+          <button type="button" className="orc-btn is-primary" disabled={snapshot.isApproving} onClick={() => team.onApproveWorker(worker.sessionId, true)}>Approve</button>
+          <button type="button" className="orc-btn" disabled={snapshot.isApproving} onClick={() => team.onApproveWorker(worker.sessionId, true, undefined, { forSession: true })}>Allow for this session</button>
+          <button type="button" className="orc-btn" disabled={snapshot.isApproving} onClick={() => team.onApproveWorker(worker.sessionId, false)}>Deny</button>
+        </div>
+      </div>}
+      <div className="orc-lane-actions">
+        {(failure || snapshot?.state === 'failed') && <button type="button" className="orc-btn" onClick={() => team.onRetryWorker(task.index)}>Retry</button>}
+        {worker && <button type="button" className="orc-link-btn" onClick={() => team.onOpenWorker(worker.sessionId)}>Open thread</button>}
+      </div>
+    </div>
+  );
+}
+
+function teamTasks(step, team) {
+  return step.tasks.map(task => {
+    const worker = team.workers[task.index];
+    const snapshot = worker ? team.snapshots[worker.sessionId] : null;
+    const failure = team.failures[task.index];
+    const status = TEAM_STATUS[team.states[task.index]] || 'waiting';
+    const note = failure ? `Couldn't start: ${failure}` : snapshot?.approval ? 'Waiting for your OK'
+      : snapshot?.activity || (worker || status === 'working' ? 'Starting…' : '');
+    return { ...task, status, note, reply: snapshot?.reply || '', helpers: snapshot?.helpers || [] };
+  });
+}
+
+function teamLane(team) {
+  return task => ({
+    agent: memberFor(team, task, task.index).label,
+    details: task.reply ? <div className="orc-reply"><LightweightMarkdown content={task.reply} /></div> : null,
+    children: team.workers ? <TeamLane team={team} task={task} /> : null,
+  });
+}
+
+// A finished build draws the merge into its result itself when nothing but the team's hand-off
+// sits after its tasks; the hand-off note and the activity then move into the result card.
+function mergesInline(build) {
+  return Boolean(build.finished && build.events.every(event => event.kind === 'results'));
+}
+
+function BuildCanvas({ step, isStreaming, selectedKey, onSelect, onSend, renderInline, team = null, merge = 0 }) {
+  const live = isStreaming && step.working;
+  const tasks = team ? teamTasks(step, team) : step.tasks;
+  const reviewing = team && step.events.some(event => event.kind === 'results');
+  const needs = step.needs && <NeedsRow key={step.needs.key} needs={step.needs} yourTurn={!isStreaming && !step.working && !step.approvals.length} onSend={onSend} />;
+  const asks = (needs || step.approvals.length > 0) && <>{step.approvals.map(approval => <Fragment key={approval.key}>{renderInline(approval)}</Fragment>)}{needs}</>;
+  const attached = step.current >= 0;
+  return (
+    <div className="orc-build" role="group" aria-label="Plan progress">
+      {step.text && <div className="orc-say"><OrchestraMark /><span>{firstLine(step.text)}</span></div>}
+      <TaskTree tasks={tasks} current={step.current} live={live} finished={step.finished} selectedKey={selectedKey} onSelect={onSelect}
+        attach={attached ? asks : null} renderInline={renderInline} lane={team ? teamLane(team) : null} />
+      {!step.tracked && !step.finished && (!team || reviewing) && (step.latest || step.hasWork || live) && <><div className="orc-link" />
+        <div className="orc-build-latest">
+          {live && <span className="orc-dot is-running" />}
+          <div><div className="orc-build-live">{step.latest || 'Starting the plan…'}</div>{step.hasWork && <div className="orc-build-work">{step.work}</div>}</div>
+        </div></>}
+      {!attached && asks && <><div className="orc-link" /><div className="orc-build-asks">{asks}</div></>}
+      {merge > 0 && mergesInline(step)
+        ? (merge > 1 ? <div className="orc-merge"><Branches count={merge} merge state="done" /></div> : <div className="orc-link is-done" />)
+        : <>
+          {step.events.map(event => (
+            <Fragment key={event.key}><div className="orc-link" />{event.kind === 'reply' ? <div className="orc-you">{event.text}</div>
+              : event.kind === 'results' ? <div className="orc-results">Sent every agent's results to the lead</div> : renderInline(event)}</Fragment>
+          ))}
+          {!step.tracked && <BuildActivity step={step} />}
+        </>}
+    </div>
+  );
+}
+
+const MAX_PLAN_TASKS = 12;
+
+function memberOption(member) {
+  const model = member.model && !String(member.label).toLowerCase().includes(member.model.toLowerCase()) ? ` (${member.model})` : '';
+  return `${member.name} · ${member.label}${model}`;
+}
+
+// The proposed tasks as the user can edit them. With a team, each task carries the member that
+// will run it, so changing the plan can never silently reassign the others.
+function proposedDraft(step, team) {
+  return step.card.tasks.map((task, index) => ({
+    id: index, title: task.title, brief: task.brief || '', parallel: Boolean(task.parallel),
+    agent: team?.members?.length ? memberFor(team, task, index)?.name || '' : task.agent || '',
+  }));
+}
+
+const sameDraft = (draft, original) => draft.length === original.length && draft.every((item, index) => {
+  const base = original[index];
+  return item.title.trim() === base.title && item.brief.trim() === base.brief && item.parallel === base.parallel && item.agent === base.agent;
+});
+
+function PlanTaskEditor({ number, item, team, open, canRemove, onChange, onToggle, onRemove }) {
+  const members = team?.members?.length ? team.members : [];
+  return (
+    <div className="orc-edit">
+      <div className="orc-edit-bar">
+        {members.length > 0 && <select className="orc-select" aria-label={`Agent for task ${number}`} value={item.agent} onChange={event => onChange({ agent: event.target.value })}>
+          {members.map(member => <option key={member.name} value={member.name}>{memberOption(member)}</option>)}
+        </select>}
+        <button type="button" className="orc-chip" aria-pressed={item.parallel} aria-label={`Run task ${number} in parallel`} onClick={() => onChange({ parallel: !item.parallel })}>Parallel</button>
+        <button type="button" className="orc-chip" aria-expanded={open} aria-label={`Edit task ${number}`} onClick={onToggle}>{open ? 'Done' : 'Edit'}</button>
+        {canRemove && <button type="button" className="orc-chip is-remove" aria-label={`Remove task ${number}`} onClick={onRemove}>×</button>}
+      </div>
+      {open && <div className="orc-edit-fields">
+        <input className="orc-input" aria-label={`Task ${number} title`} placeholder="Task title" value={item.title} autoFocus onChange={event => onChange({ title: event.target.value })} />
+        <textarea className="orc-input orc-textarea" aria-label={`Task ${number} brief`} placeholder="What the agent needs to know" rows={3} value={item.brief} onChange={event => onChange({ brief: event.target.value })} />
+      </div>}
+    </div>
+  );
+}
+
+function PlanProposal({ step, active, onSend, selectedKey, onSelect, workspacePath, onFileClick, team = null }) {
+  const original = useMemo(() => proposedDraft(step, team), [step, team]);
+  const [draft, setDraft] = useState(original);
+  const [open, setOpen] = useState(() => new Set());
+  const nextId = useRef(original.length);
+  const editable = active && Boolean(onSend);
+  const tasks = editable
+    ? planTasks(step, draft.map(({ title, brief, parallel, agent }) => ({ title: title.trim() || 'New task', brief, parallel, agent })))
+    : planTasks(step);
+  const update = (id, patch) => setDraft(current => current.map(item => (item.id === id ? { ...item, ...patch } : item)));
+  const toggle = id => setOpen(current => {
+    const next = new Set(current);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+  const addTask = () => {
+    const id = nextId.current;
+    nextId.current += 1;
+    const builder = team?.members?.find(member => member.role === 'builder') || team?.members?.[0];
+    setDraft(current => [...current, { id, title: '', brief: '', parallel: false, agent: builder?.name || '' }]);
+    setOpen(current => new Set(current).add(id));
+  };
+  const removeTask = id => setDraft(current => (current.length > 1 ? current.filter(item => item.id !== id) : current));
+  const startText = team ? TEAM_START_TEXT : PLAN_ACCEPTED_TEXT;
+  const buildStart = () => {
+    const blank = draft.filter(item => !item.title.trim());
+    if (blank.length) {
+      setOpen(current => new Set([...current, ...blank.map(item => item.id)]));
+      return { error: 'Give every task a title.' };
+    }
+    if (sameDraft(draft, original)) return { text: startText };
+    return { text: withPlanEdits(startText, draft.map(({ title, brief, parallel, agent }) => ({ title: title.trim(), brief: brief.trim(), parallel, agent }))) };
+  };
+  const lane = editable
+    ? task => {
+      const item = draft[task.index];
+      return {
+        agent: team ? memberFor(team, task, task.index)?.label || '' : '',
+        children: item && <PlanTaskEditor number={task.index + 1} item={item} team={team} open={open.has(item.id)} canRemove={draft.length > 1}
+          onChange={patch => update(item.id, patch)} onToggle={() => toggle(item.id)} onRemove={() => removeTask(item.id)} />,
+      };
+    }
+    : team ? task => ({ agent: memberFor(team, task, task.index).label }) : null;
+  return (
+    <div className="orc-build" role="group" aria-label="Proposed plan">
+      <div className="orc-say"><OrchestraMark />
+        {step.text
+          ? <div className="orc-reply"><LightweightMarkdown content={step.text} workspacePath={workspacePath} onFileClick={onFileClick} /></div>
+          : <span>{tasks.length === 1 ? 'One task' : `${tasks.length} tasks`}</span>}
+      </div>
+      {active && <PlanActions onSend={onSend} startText={startText} buildStart={buildStart} />}
+      <TaskTree tasks={tasks} selectedKey={selectedKey} onSelect={onSelect} renderInline={() => null} lane={lane} />
+      {editable && draft.length < MAX_PLAN_TASKS && <button type="button" className="orc-btn orc-add-task" onClick={addTask}>+ Add task</button>}
+    </div>
+  );
+}
+
+export const OrchestraView = memo(function OrchestraView({
+  steps = [],
+  model = '',
+  isStreaming = false,
+  onApprove,
+  onReviewApproval,
+  sessionId,
+  requiresCleanup = false,
+  isInterrupting = false,
+  isApproving = false,
+  approvalError = '',
+  onSelect,
+  selectedKey = null,
+  workspacePath,
+  onFileClick,
+  flow = null,
+  onSend,
+  allowApprovalForSession = false,
+  team = null,
+}) {
+  const [expanded, setExpanded] = useState(() => new Set());
+  const { containerRef, handleScroll } = useConversationScroll({ deps: [steps, flow, isStreaming, expanded, selectedKey] });
+  const toggleExpanded = key => setExpanded(current => {
+    const next = new Set(current);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    return next;
+  });
+  const visibleSteps = steps.filter(step => step.kind !== 'assistant' || step.text || step.card || step.streaming || step.cardPending
+    || step.cards?.some(card => card.type === 'needs'));
+  let lastAssistant = -1;
+  visibleSteps.forEach((step, index) => { if (step.kind === 'assistant') lastAssistant = index; });
+
+  const renderStep = (step, index) => {
+    if (step.kind === 'user') {
+      return (
+        <div className="orc-you">
+          {step.stepRef && <div className="orc-ref">Re: {step.stepRef}</div>}
+          <div className="orc-you-text">{step.text}</div>
+        </div>
+      );
+    }
+    if (step.kind === 'assistant') {
+      const latest = index === lastAssistant;
+      const awaiting = Boolean(step.card) && flow?.cardKey === step.key && !isStreaming;
+      const open = latest || awaiting || expanded.has(step.key);
+      if (step.card?.type === 'plan' && open) {
+        return <PlanProposal step={step} active={awaiting && Boolean(onSend)} onSend={onSend} selectedKey={selectedKey} onSelect={onSelect}
+          workspacePath={workspacePath} onFileClick={onFileClick} team={team} />;
+      }
+      const Card = step.card ? CARDS[step.card.type] : null;
+      const needs = step.cards?.filter(card => card.type === 'needs').at(-1);
+      if (!step.text && !Card && needs && !step.streaming) {
+        return <div className="orc-node"><div className="orc-node-head"><OrchestraMark /><span>Orchestra</span></div><div className="orc-needs" role="status"><span className="orc-needs-label">Needs you</span>{needs.note}</div></div>;
+      }
+      const summary = step.card && !step.text ? CARD_SUMMARY[step.card.type](step.card) : firstLine(step.text);
+      return (
+        <div className={`orc-node${open ? '' : ' is-folded'}${awaiting ? ' is-awaiting' : ''}`}>
+          {!latest && !awaiting && <button type="button" className="orc-hit" aria-expanded={open}
+            aria-label={open ? 'Fold this Orchestra reply' : 'Open this Orchestra reply'} onClick={() => toggleExpanded(step.key)} />}
+          <div className="orc-node-head"><OrchestraMark /><span>Orchestra</span>
+            {!open ? <span className="orc-summary">{summary}</span>
+              : awaiting ? <span className="orc-turn">Your turn</span> : model && <span className="orc-meta">{model}</span>}
+          </div>
+          {open && step.text && <div className="orc-reply"><LightweightMarkdown content={step.text} workspacePath={workspacePath} onFileClick={onFileClick} /></div>}
+          {open && Card && <Card card={step.card} active={awaiting && Boolean(onSend)} onSend={onSend}
+            contributions={step.card.type === 'done' && index > 0 ? doneContributions(visibleSteps[index - 1], team) : undefined}
+            activity={step.card.type === 'done' && index > 0 ? handedOverActivity(visibleSteps[index - 1]) : undefined} />}
+          {open && !step.text && !Card && <div className="orc-thinking">{step.cardPending ? 'Preparing options…' : 'Thinking…'}</div>}
+        </div>
+      );
+    }
+    if (step.kind === 'build') {
+      return <BuildCanvas step={step} isStreaming={isStreaming} selectedKey={selectedKey} onSelect={onSelect} onSend={onSend}
+        renderInline={inner => renderStep(inner, -1)} team={team} merge={index >= 0 && visibleSteps[index + 1] ? mergeCount(step, visibleSteps[index + 1]) : 0} />;
+    }
+    if (step.kind === 'work') {
+      return (
+        <div className="orc-work"><span className={`orc-dot is-${step.running ? 'running' : 'done'}`} /><span>{step.summary}</span></div>
+      );
+    }
+    if (step.kind === 'approval' && specializedApproval(step.approval)) return <div className="orc-node orc-approval">
+      {approvalError && <p className="orc-error" role="alert">{approvalError}</p>}
+      <ApprovalReview key={step.approval.approvalId} approval={step.approval} sessionId={sessionId} onApprove={onApprove}
+        onReview={onReviewApproval} disabled={isApproving || requiresCleanup || isInterrupting} isStreaming={isStreaming} />
+    </div>;
+    if (step.kind === 'approval') {
+      return (
+        <div className="orc-node orc-approval" role="group" aria-label="Approval needed">
+          <div className="orc-node-head"><OrchestraMark /><span>Orchestra</span><span className="orc-meta">Needs your OK</span></div>
+          <p className="orc-approval-text">{step.approval.description || step.approval.toolName}</p>
+          {approvalTarget(step.approval) ? <code className="orc-code is-command">{approvalTarget(step.approval)}</code>
+            : step.approval.toolName && <code className="orc-code">{step.approval.toolName}</code>}
+          {approvalError && <p className="orc-error" role="alert">{approvalError}</p>}
+          <ApprovalButtons approval={step.approval} approveLabel="Approve" rejectLabel="Deny" onApprove={onApprove} isApproving={isApproving}
+            allowForSession={allowApprovalForSession && !step.approval.toolName?.startsWith('background_') && !step.approval.toolName?.startsWith('browser_')} />
+        </div>
+      );
+    }
+    const count = step.tasks.length;
+    const settled = step.tasks.every(task => task.status === 'done' || task.status === 'failed');
+    const forkState = step.needsApproval ? 'proposed' : settled ? '' : 'live';
+    return (
+      <div className="orc-branch">
+        <Branches count={count} state={forkState} />
+        <div className="orc-cols" style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}>
+          {step.tasks.map((task, taskIndex) => (
+            <div className="orc-col" key={task.key}>
+              <TaskCard task={task} number={taskIndex + 1} source={step.source} model={model}
+                selected={selectedKey === task.key} onSelect={onSelect} />
+            </div>
+          ))}
+        </div>
+        {step.needsApproval && (
+          <div className="orc-ask" role="group" aria-label="Approval needed">
+            <p>Orchestra wants to run {step.source === 'subagent' ? (count === 1 ? 'a sub-agent' : `${count} sub-agents in parallel`) : count === 1 ? 'a read-only task' : `${count} read-only tasks in parallel`}{step.source === 'background' ? ' in the background' : ''}.</p>
+            {step.approval?.description && <p className="orc-ask-detail">{step.approval.description}</p>}
+            {approvalError && <p className="orc-error" role="alert">{approvalError}</p>}
+            <ApprovalButtons approval={step.approval} approveLabel={count === 1 ? 'Run task' : `Run ${count} tasks`} rejectLabel="Not now" onApprove={onApprove} isApproving={isApproving} />
+          </div>
+        )}
+        {settled && index >= 0 && index < visibleSteps.length - 1 && <Branches count={count} merge />}
+      </div>
+    );
+  };
+
+  return (
+    <section className="orchestra-view" aria-label="Orchestra canvas" ref={containerRef} onScroll={handleScroll}>
+      <div className="orc-inner">
+        {steps.length === 0 ? (
+          <div className="orc-empty">
+            <OrchestraMark size={22} />
+            <h2>What should we build?</h2>
+            <p>Describe it below. In Orchestra, the conversation becomes steps on this canvas, and you can select any step to reply to it.</p>
+          </div>
+        ) : visibleSteps.map((step, index) => (
+          <Fragment key={step.key}>
+            {index > 0 && step.kind !== 'branch' && visibleSteps[index - 1].kind !== 'branch' && !(mergeCount(visibleSteps[index - 1], step) && mergesInline(visibleSteps[index - 1]))
+              && <div className={`orc-link${mergeCount(visibleSteps[index - 1], step) ? ' is-done' : ''}`} />}
+            {renderStep(step, index)}
+          </Fragment>
+        ))}
+        {isStreaming && visibleSteps.length > 0 && visibleSteps[visibleSteps.length - 1].kind === 'user' && (
+          <><div className="orc-link" /><div className="orc-node"><div className="orc-node-head"><OrchestraMark /><span>Orchestra</span></div><div className="orc-thinking">Thinking…</div></div></>
+        )}
+      </div>
+    </section>
+  );
+});
