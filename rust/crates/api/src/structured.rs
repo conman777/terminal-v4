@@ -4443,6 +4443,25 @@ impl StructuredSessionManager {
                 .ok_or_else(StructuredControlError::not_found)?;
             let mut snapshot = {
                 let current = session.state.lock().await;
+                // A retried Claude message that was already accepted gets its
+                // original receipt, even while that turn is still running.
+                if let Some(request) = request_id
+                    .filter(|_| current.provider == "claude")
+                    .and_then(|value| Uuid::parse_str(value).ok())
+                {
+                    if let Some(receipt) = self
+                        .native_request_receipt(
+                            user_id,
+                            id,
+                            &current,
+                            &request.to_string(),
+                            Some(text),
+                        )
+                        .map_err(StructuredControlError::internal)?
+                    {
+                        return Ok(receipt);
+                    }
+                }
                 if current.deleting || current.retiring || current.process.is_some() {
                     return Err(StructuredControlError::conflict(
                         "Session is busy; try again after the current turn",
@@ -5433,6 +5452,11 @@ impl StructuredSessionManager {
             .map_err(StructuredControlError::internal)?
             .ok_or_else(StructuredControlError::not_found)?;
         let state = session.state.lock().await;
+        if state.provider == "claude" {
+            return self
+                .native_request_receipt(user_id, id, &state, &request_id, None)
+                .map_err(StructuredControlError::internal);
+        }
         Ok(
             receipt_from_events(&state.events, &request_id).map(|(mut receipt, _)| {
                 if state.retiring {
@@ -5447,6 +5471,30 @@ impl StructuredSessionManager {
                 receipt
             }),
         )
+    }
+
+    /// The receipt of an accepted Claude message, from its durable request intent.
+    /// With `text`, a request reused for different text is not treated as accepted.
+    fn native_request_receipt(
+        &self,
+        user_id: &str,
+        id: &str,
+        state: &StructuredSessionState,
+        request_id: &str,
+        text: Option<&str>,
+    ) -> Result<Option<StructuredReceipt>, String> {
+        let Some(intent) =
+            request_ledger::find_intent(&self.inner.config, user_id, id, request_id)?
+        else {
+            return Ok(None);
+        };
+        if text.is_some_and(|text| {
+            intent.text_sha256
+                != request_ledger::text_digest(&normalize_structured_input_message(text))
+        }) {
+            return Ok(None);
+        }
+        Ok(request_ledger::accepted_receipt(&state.events, &intent))
     }
 
     pub async fn interrupt(&self, user_id: &str, id: &str) -> Result<(), String> {

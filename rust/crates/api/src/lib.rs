@@ -1590,7 +1590,10 @@ async fn send_structured_input(
             status: StatusCode::NOT_FOUND,
             message: "Session not found".into(),
         })?;
-    if matches!(snapshot.runtime.as_deref(), Some("v4" | "codex")) {
+    // Claude chat messages carry a client request ID too, so a retried send is deduplicated.
+    if matches!(snapshot.runtime.as_deref(), Some("v4" | "codex"))
+        || (snapshot.provider == "claude" && input.fallback_to_message == Some(true))
+    {
         if input.fallback_to_message != Some(true) {
             return Err(ApiError {
                 status: StatusCode::CONFLICT,

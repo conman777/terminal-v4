@@ -339,6 +339,7 @@ function MobileShellContent({
     sessionId: isStructuredSession ? currentSession?.id ?? null : null,
     active: isStructuredSession,
     ...(isV4Session ? { aiType: currentSession.aiType, model: currentSession.model } : {}),
+    ...(isClaudeChat ? { provider: 'claude' } : {}),
     ...(currentSession?.runtime ? { runtime: currentSession.runtime } : {}),
     ...(currentSession?.status ? { status: currentSession.status, statusSeq: currentSession.statusSeq } : {}),
   });

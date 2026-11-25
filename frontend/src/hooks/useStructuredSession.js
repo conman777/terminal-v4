@@ -37,8 +37,8 @@ function mergeUserMessage(messages, message, insertAt = messages.length) {
   return insertMessage(messages, { ts: Date.now(), ...message }, insertAt);
 }
 
-function isAcceptedReceipt(receipt, requestId) {
-  return receipt?.requestId === requestId && typeof receipt.turnId === 'string' && Boolean(receipt.turnId)
+function isAcceptedReceipt(receipt, requestId, turnless = false) {
+  return receipt?.requestId === requestId && (turnless ? receipt.turnId === undefined : typeof receipt.turnId === 'string' && Boolean(receipt.turnId))
     && typeof receipt.messageId === 'string' && Boolean(receipt.messageId)
     && Number.isSafeInteger(receipt.acceptedSeq) && receipt.acceptedSeq > 0
     && ['accepted', 'running', 'completed', 'failed', 'cancelled', 'interrupted', 'cleanup_required', 'reconciliation_required'].includes(receipt.status);
@@ -87,9 +87,12 @@ function appendControl(previous, scope, event) {
   return { ...next, latestSeq: event.seq, entries, bytes, truncated };
 }
 
-export function useStructuredSession({ sessionId, active = true, runtime, status, statusSeq = 0, aiType, model }) {
+export function useStructuredSession({ sessionId, active = true, runtime, status, statusSeq = 0, aiType, model, provider }) {
   const isV4 = runtime === 'v4';
   const hasReceipts = isV4 || runtime === 'codex';
+  // Claude chats keep the legacy turn lifecycle but deduplicate sends by request ID.
+  const claudeReceipts = !hasReceipts && provider === 'claude';
+  const sendReceipts = hasReceipts || claudeReceipts;
   const environmentSignal = useSyncExternalStore(subscribeEnvironment, getEnvironmentSignal);
   const controlGenerationRef = useRef(0);
   const controlScope = useMemo(() => ({ sessionId, runtime, signal: environmentSignal, generation: ++controlGenerationRef.current }), [sessionId, runtime, environmentSignal]);
@@ -113,7 +116,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
     return { sessionId, generation: current.generation, latestSeq: current.latestSeq,
       events: current.entries.map(entry => entry.event), truncated: current.truncated };
   }, [sessionId, isV4, controlProjection, controlScope, environmentSignal]);
-  const { store: composerStore, isSending: sharedIsSending } = useComposerDraft(hasReceipts ? sessionId : null);
+  const { store: composerStore, isSending: sharedIsSending } = useComposerDraft(sendReceipts ? sessionId : null);
   const [contextUsage, setContextUsage] = useState(null);
   const [messages, setMessages] = useState([]);
   const [currentToolCalls, setCurrentToolCalls] = useState([]);
@@ -717,9 +720,9 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
         const failure = 'Cleanup is not confirmed. Retry cancellation before sending. Your draft was kept.';
         setSendError(failure); throw new Error(failure);
       }
-      const lease = hasReceipts ? composerStore.claimSend() : null;
-      if (hasReceipts && !lease) return { accepted: false, pending: true };
-      const request = { controller: new AbortController(), generation: actionGenerationRef.current, store: hasReceipts ? composerStore : null, lease };
+      const lease = sendReceipts ? composerStore.claimSend() : null;
+      if (sendReceipts && !lease) return { accepted: false, pending: true };
+      const request = { controller: new AbortController(), generation: actionGenerationRef.current, store: sendReceipts ? composerStore : null, lease };
       sendRequestRef.current = request;
       const current = () => controlScopeRef.current === controlScope && actionGenerationRef.current === request.generation && !controlScope.signal.aborted;
       const message = text.trim();
@@ -727,15 +730,15 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
       let requestId = null;
       let checkingStoredReceipt = false;
       const signal = AbortSignal.any([request.controller.signal, environmentSignalRef.current]);
-      const acceptedReceipt = receipt => isAcceptedReceipt(receipt, requestId);
+      const acceptedReceipt = receipt => isAcceptedReceipt(receipt, requestId, claudeReceipts);
       const accept = async receipt => {
-        if (hasReceipts) await composerStore.confirmIntent(requestId);
+        if (sendReceipts) await composerStore.confirmIntent(requestId);
         if (!current()) return { accepted: false, stale: true };
         if (runtime === 'codex' && ['accepted', 'running'].includes(receipt?.status) && !completedTurnsRef.current.has(receipt.turnId)) { activeTurnRef.current = receipt.turnId; setIsStreaming(true); }
         setMessages(previous => {
-          if (!hasReceipts && previous.slice(insertAt).some(existing => existing.role === 'user' && existing.content === message && existing.messageId)) return previous;
+          if (!sendReceipts && previous.slice(insertAt).some(existing => existing.role === 'user' && existing.content === message && existing.messageId)) return previous;
           return mergeUserMessage(previous, {
-          role: 'user', content: message, ...(!hasReceipts ? { legacyPending: true } : {}),
+          role: 'user', content: message, ...(!sendReceipts ? { legacyPending: true } : {}),
           ...(receipt ? { requestId: receipt.requestId, messageId: receipt.messageId, turnId: receipt.turnId, seq: receipt.acceptedSeq } : {}),
         }, insertAt);
         });
@@ -743,7 +746,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
       };
       setIsSending(true); setSendError('');
       try {
-        if (hasReceipts) {
+        if (sendReceipts) {
           const preparation = composerStore.prepareIntent(message);
           const intent = preparation && typeof preparation.then === 'function' ? await preparation : preparation;
           if (!current()) return { accepted: false, stale: true };
@@ -772,13 +775,13 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
           const error = new Error(payload?.error || `Message was not accepted (${response.status}).`);
           error.rejected = !(response.status >= 500); throw error;
         }
-        const receipt = hasReceipts ? await response.json() : null;
+        const receipt = sendReceipts ? await response.json() : null;
         if (!current()) return { accepted: false, stale: true };
-        if (hasReceipts && !acceptedReceipt(receipt)) throw new Error('Invalid message receipt or image manifest');
+        if (sendReceipts && !acceptedReceipt(receipt)) throw new Error('Invalid message receipt or image manifest');
         return await accept(receipt);
       } catch (error) {
         if (!current()) return { accepted: false, stale: true };
-        if (hasReceipts && requestId && !error.rejected && !checkingStoredReceipt) {
+        if (sendReceipts && requestId && !error.rejected && !checkingStoredReceipt) {
           try {
             const lookup = await apiFetch(`/api/structured/sessions/${sessionId}/requests/${requestId}`, { signal });
             const receipt = lookup.ok ? await lookup.json() : null;
@@ -787,7 +790,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
           } catch { /* An uncertain receipt must retain the draft and the same retry identity. */ }
         }
         if (!current()) return { accepted: false, stale: true };
-        const failure = !requestId && hasReceipts ? error.message : error.rejected ? error.message : hasReceipts
+        const failure = !requestId && sendReceipts ? error.message : error.rejected ? error.message : sendReceipts
           ? 'Send could not be confirmed. Your draft was kept. Retry this draft to check the same request without sending it twice.'
           : 'Send could not be confirmed. Your draft was kept. Check the conversation before retrying to avoid sending twice.';
         setSendError(failure); throw new Error(failure);
@@ -798,7 +801,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
           if (current()) setIsSending(false);
         }
       }
-    }, [sessionId, hasReceipts, runtime, requiresCleanup, composerStore, controlScope, nativeMessage]
+    }, [sessionId, hasReceipts, sendReceipts, claudeReceipts, runtime, requiresCleanup, composerStore, controlScope, nativeMessage]
   );
 
   const interrupt = useCallback(async () => {
@@ -984,7 +987,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
     turnStatus: turnState?.scope === controlScope ? turnState.status : status,
     turnStatusSeq: turnState?.scope === controlScope ? turnState.seq : statusSeq,
     isHistoryOnly: historyOnlyScope === controlScope,
-    isSending: hasReceipts ? sharedIsSending : isSending, isApproving, isInterrupting, actionError: [sendError, approvalError, controlError, transportError].filter(Boolean).join('\n'),
+    isSending: sendReceipts ? sharedIsSending : isSending, isApproving, isInterrupting, actionError: [sendError, approvalError, controlError, transportError].filter(Boolean).join('\n'),
     sendMessage,
     reconnect,
     checkPendingMessage,
