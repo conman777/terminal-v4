@@ -227,8 +227,8 @@ impl Run {
     /// Makes a failed task start again with a new worker; later results are reported again.
     pub(crate) fn retry(&mut self, index: usize) -> Result<(), &'static str> {
         let task = self.tasks.get_mut(index).ok_or("Unknown task")?;
-        if task.state != TaskState::Failed {
-            return Err("Only a stopped or failed task can be retried");
+        if !matches!(task.state, TaskState::Failed | TaskState::Skipped) {
+            return Err("Only a stopped, failed or skipped task can be retried");
         }
         task.replaces = task.worker_id.take().or(task.replaces.take());
         task.state = TaskState::Waiting;

@@ -230,6 +230,11 @@ impl Coordinator {
         {
             return Ok(run.view());
         }
+        if plan.reported {
+            return Err(Failure::Conflict(
+                "This team plan already reported its results".into(),
+            ));
+        }
         let repository = git::lead_repository(&snapshot.cwd).await;
         let run = Run::new(owner, &snapshot, plan, repository);
         run::save(&self.data_dir, &run).map_err(Failure::Internal)?;

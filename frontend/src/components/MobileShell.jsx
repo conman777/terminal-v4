@@ -149,7 +149,7 @@ function MobileShellContent({
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
-  const { listSessionGitBranches, checkoutSessionGitBranch, updateStructuredSessionSelection, createSession, closeSession, updateThreadMetadata, restoreSession, sendRawToSession, sendToSession, createStructuredSession, updateStructuredSessionAccess, selectSession } = useTerminalSession();
+  const { listSessionGitBranches, checkoutSessionGitBranch, updateStructuredSessionSelection, createSession, closeSession, updateThreadMetadata, restoreSession, sendRawToSession, selectSession } = useTerminalSession();
 
   const currentSession = useMemo(
     () => showWorkspaceStart ? null : activeSessionId ? sessions.find((session) => session.id === activeSessionId) || null : sessions[0] || null,
@@ -366,19 +366,14 @@ function MobileShellContent({
     () => (orchestraActive ? buildOrchestraGraph({ messages: structuredMessages, toolCalls: structuredToolCalls, pendingApproval }) : { steps: [], flow: null }),
     [orchestraActive, structuredMessages, structuredToolCalls, pendingApproval]
   );
-  const sendLeadMessage = useCallback(async (text) => {
-    const result = await structuredSendMessage(text);
-    if (result?.accepted !== true) throw new Error('The lead did not get the team results.');
-  }, [structuredSendMessage]);
   const orchestraTeam = useOrchestraTeam({
-    lead: currentSession ? { id: currentSession.id, cwd: sessionCwd, accessMode: currentSession.accessMode, provider: currentSession.aiType } : null,
-    messages: structuredMessages, steps: orchestraGraph.steps, sessions, createStructuredSession, sendToSession,
-    updateAccess: updateStructuredSessionAccess, sendLeadMessage, leadBusy: structuredIsStreaming,
+    lead: currentSession ? { id: currentSession.id } : null,
+    messages: structuredMessages, steps: orchestraGraph.steps, sessions,
   });
   const orchestraTeamView = useMemo(() => (orchestraTeam.team ? {
     members: orchestraTeam.team.members, workers: orchestraTeam.workers, snapshots: orchestraTeam.snapshots, states: orchestraTeam.states,
-    failures: orchestraTeam.failures, onApproveWorker: orchestraTeam.approveWorker, onRetryWorker: orchestraTeam.retryWorker, onOpenWorker: selectSession,
-  } : null), [orchestraTeam.team, orchestraTeam.workers, orchestraTeam.snapshots, orchestraTeam.states, orchestraTeam.failures,
+    failures: orchestraTeam.failures, notice: orchestraTeam.notice, onApproveWorker: orchestraTeam.approveWorker, onRetryWorker: orchestraTeam.retryWorker, onOpenWorker: selectSession,
+  } : null), [orchestraTeam.team, orchestraTeam.workers, orchestraTeam.snapshots, orchestraTeam.states, orchestraTeam.failures, orchestraTeam.notice,
     orchestraTeam.approveWorker, orchestraTeam.retryWorker, selectSession]);
   const sendOrchestraReply = useCallback(async (text) => {
     const result = await structuredSendMessage(withOrchestraInstructions(text, { team: orchestraTeam.team || undefined }));

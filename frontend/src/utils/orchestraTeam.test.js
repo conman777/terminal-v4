@@ -3,14 +3,10 @@ import {
   TEAM_RESULTS_PREFIX,
   isTeamResultsText,
   memberFor,
-  nextTeamWave,
   normalizeTeam,
   readTeam,
   teamInstructionLines,
   teamResultsText,
-  teamAccessMode,
-  teamWaves,
-  workerPrompt,
   workerTaskNumber,
   workerTitle,
 } from './orchestraTeam';
@@ -82,38 +78,6 @@ describe('worker titles', () => {
   });
 });
 
-describe('teamWaves and nextTeamWave', () => {
-  const tasks = [{ parallel: false }, { parallel: true }, { parallel: true }, { parallel: false }];
-
-  it('groups neighbouring parallel tasks into one wave', () => {
-    expect(teamWaves(tasks)).toEqual([[0], [1, 2], [3]]);
-  });
-
-  it('starts the first wave, then the next once every earlier task is finished', () => {
-    expect(nextTeamWave(tasks, {})).toEqual([0]);
-    expect(nextTeamWave(tasks, { 0: 'working' })).toEqual([]);
-    expect(nextTeamWave(tasks, { 0: 'done' })).toEqual([1, 2]);
-    expect(nextTeamWave(tasks, { 0: 'done', 1: 'done' })).toEqual([2]);
-    expect(nextTeamWave(tasks, { 0: 'done', 1: 'done', 2: 'needs' })).toEqual([]);
-    expect(nextTeamWave(tasks, { 0: 'done', 1: 'done', 2: 'done' })).toEqual([3]);
-    expect(nextTeamWave(tasks, { 0: 'done', 1: 'done', 2: 'done', 3: 'done' })).toEqual([]);
-  });
-});
-
-describe('workerPrompt', () => {
-  it('gives the worker the request, the whole plan and its own task', () => {
-    const prompt = workerPrompt({
-      request: 'Add three things to the todo app',
-      tasks: [{ title: 'Give todos ids' }, { title: 'Add filter buttons', brief: 'Use aria-pressed buttons in index.html.' }],
-      index: 1,
-    });
-    expect(prompt).toContain('Request: Add three things to the todo app');
-    expect(prompt).toContain('1. Give todos ids\n2. Add filter buttons ← your task');
-    expect(prompt).toContain('Your task: 2. Add filter buttons\nUse aria-pressed buttons in index.html.');
-    expect(prompt).toContain('share this project folder');
-  });
-});
-
 describe('teamResultsText', () => {
   it('collects each worker reply under its task and is recognisable in the thread', () => {
     const text = teamResultsText([
@@ -127,20 +91,10 @@ describe('teamResultsText', () => {
   });
 });
 
-describe('teamAccessMode', () => {
-  it('never leaves Claude in Auto-edit, where its commands are refused without asking', () => {
-    expect([
-      teamAccessMode('claude', 'auto-edit'), teamAccessMode('claude', undefined), teamAccessMode('claude', 'supervised'),
-      teamAccessMode('claude', 'full'), teamAccessMode('codex', 'auto-edit'), teamAccessMode('codex', undefined),
-    ]).toEqual(['supervised', 'supervised', 'supervised', 'full', 'auto-edit', 'auto-edit']);
-  });
-});
-
 describe('checking the work', () => {
-  it('tells workers and the lead to use one-shot checks and the bundled browser, never servers', () => {
-    const prompt = workerPrompt({ request: 'x', tasks: [{ title: 'A' }], index: 0 });
+  it('tells the lead to use one-shot checks and the bundled browser, never servers', () => {
     const lead = teamInstructionLines(TEAM).join('\n');
-    for (const text of [prompt, lead]) {
+    for (const text of [lead]) {
       expect(text).toContain('Never start dev servers, watchers or anything else that keeps running');
       expect(text).toContain('"$PLAYWRIGHT_NODE_BIN" /tmp/check.mjs');
       expect(text).toContain("chromium.launch({ channel: 'chromium' })");

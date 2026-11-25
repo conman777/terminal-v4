@@ -1,15 +1,13 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useOrchestraTeam } from './useOrchestraTeam';
-import { buildOrchestraGraph, withPlanEdits } from '../utils/orchestraGraph';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TEAM_REFRESH_MS, useOrchestraTeam } from './useOrchestraTeam';
+import { buildOrchestraGraph } from '../utils/orchestraGraph';
 import { withOrchestraInstructions } from '../utils/orchestraMode';
 import { apiFetch } from '../utils/api';
-import { TEAM_RESULTS_PREFIX, TEAM_START_TEXT, teamResultsText, normalizeTeam } from '../utils/orchestraTeam';
+import { TEAM_START_TEXT, normalizeTeam } from '../utils/orchestraTeam';
 
-const ports = vi.hoisted(() => ({ links: [], inventory: [], leadEvents: null, lineage: vi.fn() }));
-vi.mock('../utils/api', () => ({ apiFetch: vi.fn(async url => ({ ok: true, json: async () => url.includes('view=inventory') ? ports.inventory : url.includes('/api/structured/sessions/') ? { events: ports.leadEvents || messages.map(message => ({ ...message, type: message.role === 'user' ? 'user_message_accepted' : 'message_completed' })) } : { links: ports.links } })) }));
-vi.mock('../utils/threadLineageApi', () => ({ recordThreadLineage: (...args) => { ports.lineage(...args); if (args[3]?.replaces) ports.links = ports.links.map(link => link.childId === args[3].replaces ? { ...link, orchestraKey: undefined } : link); ports.links.push({ childId: args[0], parentId: args[1], kind: args[2], ...args[3] }); return Promise.resolve(true); } }));
-vi.mock('../utils/agentLauncher', () => ({ resolveAgentSessionLaunch: async (agentId, selection) => ({ kind: 'structured', provider: agentId, model: selection.model }) }));
+const server = vi.hoisted(() => ({ runs: [], started: null, startStatus: 200, retried: [] }));
+vi.mock('../utils/api', () => ({ apiFetch: vi.fn() }));
 
 const team = normalizeTeam({ members: [
   { role: 'builder', agentId: 'codex', model: 'gpt-6-astra', label: 'Codex' },
@@ -17,89 +15,142 @@ const team = normalizeTeam({ members: [
   { role: 'reviewer', agentId: 'claude', model: 'opus', label: 'Opus' },
 ] });
 const card = value => `\`\`\`orchestra\n${JSON.stringify(value)}\n\`\`\``;
+const titles = ['Add filters', 'Add editing', 'Check it all'];
 const plan = card({ type: 'plan', tasks: [
-  { title: 'Add filters', agent: 'builder-1', parallel: true }, { title: 'Add editing', agent: 'builder-2', parallel: true }, { title: 'Check it all', agent: 'reviewer' },
+  { title: titles[0], agent: 'builder-1', parallel: true }, { title: titles[1], agent: 'builder-2', parallel: true }, { title: titles[2], agent: 'reviewer' },
 ] });
 const messages = [
   { role: 'user', content: withOrchestraInstructions('Add filters and editing', { team }), messageId: 'u0' },
   { role: 'assistant', content: plan, messageId: 'p1' },
-  { role: 'user', content: TEAM_START_TEXT, messageId: 'u1' },
+  { role: 'user', content: withOrchestraInstructions(TEAM_START_TEXT, { team }), messageId: 'u1' },
 ];
+const done = card({ type: 'done', summary: 'All done.' });
 
-function setup({ messageList = messages, existing = [], leadId = 'ss-lead', busy = false } = {}) {
-  const sessions = [...existing];
-  const deps = {
-    createStructuredSession: vi.fn(async options => {
-      const session = { id: `ss-${sessions.length + 1}`, title: options.title, runtime: options.provider, accessMode: 'auto-edit', options };
-      sessions.push(session);
-      return session;
-    }),
-    sendToSession: vi.fn(async () => ({ accepted: true })),
-    updateAccess: vi.fn(async () => {}),
-    sendLeadMessage: vi.fn(async () => {}),
+function serverRun(states, extra = {}) {
+  return {
+    id: 'run-1', leadId: 'ss-lead', status: 'running', attention: [],
+    tasks: titles.map((title, index) => ({ title, member: team.members[index], state: states[index] || 'waiting', merge: 'pending',
+      ...(states[index] && states[index] !== 'waiting' && states[index] !== 'skipped' ? { workerId: `ss-w${index + 1}` } : {}) })),
+    ...extra,
   };
-  const props = () => ({ lead: { id: leadId, cwd: '/repo', provider: 'claude' }, messages: messageList, steps: buildOrchestraGraph({ messages: messageList }).steps,
-    sessions: [...sessions], leadBusy: busy, ...deps });
-  const hook = renderHook(current => useOrchestraTeam(current), { initialProps: props() });
-  return { hook, deps, sessions, refresh: () => hook.rerender(props()) };
 }
 
-beforeEach(() => { ports.links = []; ports.inventory = []; ports.leadEvents = null; ports.lineage.mockReset(); });
+const reply = (status, body) => ({ ok: status < 300, status, json: async () => body });
+
+function setup({ messageList = messages, sessions = [] } = {}) {
+  const props = () => ({ lead: { id: 'ss-lead' }, messages: messageList, steps: buildOrchestraGraph({ messages: messageList }).steps, sessions });
+  const hook = renderHook(current => useOrchestraTeam(current), { initialProps: props() });
+  return { hook, rerender: () => hook.rerender(props()) };
+}
+
+const calls = (method, path) => apiFetch.mock.calls.filter(([url, options]) => (options?.method || 'GET') === method && url.startsWith(path));
+
+beforeEach(() => {
+  Object.assign(server, { runs: [], started: serverRun({}), startStatus: 200, retried: [] });
+  apiFetch.mockReset();
+  apiFetch.mockImplementation(async (url, options = {}) => {
+    if (options.method === 'POST' && url === '/api/orchestra/runs') {
+      if (server.startStatus !== 200) return reply(server.startStatus, { error: 'No' });
+      server.runs = [server.started];
+      return reply(200, { run: server.started });
+    }
+    if (options.method === 'POST' && url.includes('/retry')) {
+      server.retried.push(url);
+      return reply(200, { run: server.started });
+    }
+    return reply(200, { runs: server.runs });
+  });
+});
+
+afterEach(() => { vi.useRealTimers(); });
 
 describe('useOrchestraTeam', () => {
-  it('starts the parallel tasks on their own models, then the reviewer, then reports to the lead once', async () => {
-    const { hook, deps, sessions, refresh } = setup();
-    await waitFor(() => expect(deps.sendToSession).toHaveBeenCalledTimes(2));
-    expect(sessions.map(session => [session.title, session.options.provider, session.options.model, session.options.cwd])).toEqual([
-      ['Task 1 · Add filters', 'codex', 'gpt-6-astra', '/repo'], ['Task 2 · Add editing', 'claude', 'sonnet', '/repo'],
-    ]);
-    expect(ports.lineage.mock.calls).toEqual([['ss-1', 'ss-lead', 'fork', { orchestraKey: 'build:p1:task:0' }], ['ss-2', 'ss-lead', 'fork', { orchestraKey: 'build:p1:task:1' }]]);
-    expect(deps.updateAccess.mock.calls).toEqual([['ss-2', 'supervised']]);
-    expect(deps.sendToSession.mock.calls[0][1]).toContain('Your task: 1. Add filters');
-
-    refresh();
-    await waitFor(() => expect(Object.keys(hook.result.current.workers)).toEqual(['0', '1']));
-    act(() => hook.result.current.reportWorker('ss-1', { state: 'done', activity: 'Added filters.', reply: 'Added filters.' }));
-    refresh();
-    expect(deps.createStructuredSession).toHaveBeenCalledTimes(2);
-
-    act(() => hook.result.current.reportWorker('ss-2', { state: 'done', activity: 'Added editing.', reply: 'Added editing.' }));
-    refresh();
-    await waitFor(() => expect(deps.createStructuredSession).toHaveBeenCalledTimes(3));
-    expect([sessions[2].title, sessions[2].options.model]).toEqual(['Task 3 · Check it all', 'opus']);
-    expect(deps.sendLeadMessage).not.toHaveBeenCalled();
-
-    refresh();
-    await waitFor(() => expect(hook.result.current.workers[2]?.sessionId).toBe('ss-3'));
-    act(() => hook.result.current.reportWorker('ss-3', { state: 'done', activity: 'All good.', reply: 'All good.' }));
-    refresh();
-    await waitFor(() => expect(deps.sendLeadMessage).toHaveBeenCalledTimes(1));
-    expect(deps.updateAccess.mock.calls.at(-1)).toEqual(['ss-lead', 'supervised']);
-    const sent = deps.sendLeadMessage.mock.calls[0][0];
-    expect(sent.startsWith(TEAM_RESULTS_PREFIX)).toBe(true);
-    expect(sent).toContain('Task 2 · Add editing (Sonnet)\nAdded editing.');
-    refresh();
-    expect(deps.sendLeadMessage).toHaveBeenCalledTimes(1);
+  it('asks the server to run the started plan once and shows its tasks, workers and states', async () => {
+    server.started = serverRun({ 0: 'working', 1: 'done', 2: 'waiting' });
+    const { hook } = setup({ sessions: [{ id: 'ss-w1', runtime: 'codex', status: 'running', statusSeq: 4 }] });
+    await waitFor(() => expect(hook.result.current.run?.id).toBe('run-1'));
+    expect(calls('POST', '/api/orchestra/runs').map(([, options]) => JSON.parse(options.body))).toEqual([{ leadId: 'ss-lead' }]);
+    expect(hook.result.current.workers).toEqual({
+      0: { sessionId: 'ss-w1', runtime: 'codex', status: 'running', statusSeq: 4, member: team.members[0] },
+      1: { sessionId: 'ss-w2', runtime: undefined, status: undefined, statusSeq: undefined, member: team.members[1] },
+    });
+    expect(hook.result.current.states).toEqual({ 0: 'working', 1: 'done' });
+    act(() => hook.result.current.reportWorker('ss-w1', { state: 'needs', activity: 'Wants to run npm test', reply: '' }));
+    expect(hook.result.current.states[0]).toBe('needs');
   });
 
-  it('starts each worker on the edited task, brief and model when the plan was edited', async () => {
-    const edited = [
-      { title: 'Add filter buttons', brief: 'Buttons and render() in app.js', parallel: true, agent: 'builder-2' },
-      { title: 'Add editing', parallel: true, agent: 'builder-1' },
-    ];
-    const messageList = [...messages.slice(0, 2), { role: 'user', content: withOrchestraInstructions(withPlanEdits(TEAM_START_TEXT, edited), { team }), messageId: 'u1' }];
-    const { deps, sessions } = setup({ messageList, leadId: 'edited-lead' });
-    await waitFor(() => expect(deps.sendToSession).toHaveBeenCalledTimes(2));
-    expect(sessions.map(session => [session.title, session.options.provider, session.options.model])).toEqual([
-      ['Task 1 · Add filter buttons', 'claude', 'sonnet'], ['Task 2 · Add editing', 'codex', 'gpt-6-astra'],
+  it('shows start failures, skipped tasks and the run notice', async () => {
+    server.started = serverRun({ 0: 'failed', 1: 'done', 2: 'skipped' }, {
+      attention: ['Task 2 · Add editing: Branch codex/x conflicts with main in app.js.'],
+    });
+    server.started.tasks[0].error = 'Could not start: codex is unavailable';
+    server.started.tasks[2].error = "Not started: an earlier task's changes need attention first.";
+    const { hook } = setup();
+    await waitFor(() => expect(hook.result.current.run).not.toBeNull());
+    expect([hook.result.current.failures, hook.result.current.states, hook.result.current.notice]).toEqual([
+      { 0: 'codex is unavailable', 2: "Not started: an earlier task's changes need attention first." },
+      { 0: 'failed', 1: 'done', 2: 'failed' },
+      'Needs attention: Task 2 · Add editing: Branch codex/x conflicts with main in app.js.',
     ]);
-    const prompts = deps.sendToSession.mock.calls.map(call => call[1]);
-    expect(prompts.find(prompt => prompt.includes('Your task: 1.'))).toContain('Your task: 1. Add filter buttons\nButtons and render() in app.js');
-    expect(prompts.every(prompt => prompt.includes('2. Add editing') && !prompt.includes('Check it all'))).toBe(true);
+  });
+
+  it('retries a task on the server', async () => {
+    server.started = serverRun({ 0: 'failed', 1: 'done' });
+    const { hook } = setup();
+    await waitFor(() => expect(hook.result.current.run).not.toBeNull());
+    await act(async () => { await hook.result.current.retryWorker(0); });
+    expect(server.retried).toEqual(['/api/orchestra/runs/run-1/tasks/0/retry']);
+  });
+
+  it('does not start a run for a finished build, a plain question or a thread without a team', async () => {
+    const finished = [...messages, { role: 'assistant', content: done, messageId: 'd1' }];
+    const question = [...messages.slice(0, 2), { role: 'user', content: 'Why these tasks?' }];
+    const plain = [{ role: 'user', content: withOrchestraInstructions('Add filters'), messageId: 'u0' }, messages[1], { role: 'user', content: TEAM_START_TEXT, messageId: 'u1' }];
+    for (const messageList of [finished, question, plain]) setup({ messageList });
+    await waitFor(() => expect(calls('GET', '/api/orchestra/runs')).toHaveLength(1));
+    await act(async () => {});
+    expect(calls('POST', '/api/orchestra/runs')).toEqual([]);
+  });
+
+  it('shows the latest matching run of a finished build without starting another', async () => {
+    server.runs = [serverRun({ 0: 'done', 1: 'done', 2: 'done' }, { status: 'reported' })];
+    const { hook } = setup({ messageList: [...messages, { role: 'assistant', content: done, messageId: 'd1' }] });
+    await waitFor(() => expect(hook.result.current.workers[2]?.sessionId).toBe('ss-w3'));
+    expect(calls('POST', '/api/orchestra/runs')).toEqual([]);
+  });
+
+  it('stops asking once the server refuses the plan', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    server.startStatus = 409;
+    setup();
+    await waitFor(() => expect(calls('POST', '/api/orchestra/runs')).toHaveLength(1));
+    await act(async () => { await vi.advanceTimersByTimeAsync(TEAM_REFRESH_MS * 2); });
+    expect(calls('POST', '/api/orchestra/runs')).toHaveLength(1);
+  });
+
+  it('refreshes every ten seconds while visible, never while hidden, and on return', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    setup();
+    await waitFor(() => expect(calls('GET', '/api/orchestra/runs')).toHaveLength(1));
+    await act(async () => { await vi.advanceTimersByTimeAsync(TEAM_REFRESH_MS - 100); });
+    expect(calls('GET', '/api/orchestra/runs')).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(calls('GET', '/api/orchestra/runs')).toHaveLength(2);
+
+    visibility.mockReturnValue('hidden');
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(TEAM_REFRESH_MS * 3); });
+    expect(calls('GET', '/api/orchestra/runs')).toHaveLength(2);
+
+    visibility.mockReturnValue('visible');
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await waitFor(() => expect(calls('GET', '/api/orchestra/runs')).toHaveLength(3));
+    visibility.mockRestore();
   });
 
   it('publishes a worker snapshot again only when its helpers change', async () => {
-    const { hook } = setup({ messageList: messages.slice(0, 2), leadId: 'helper-lead' });
+    const { hook } = setup({ messageList: messages.slice(0, 2) });
     const base = { state: 'working', activity: 'Delegating', reply: '' };
     const working = { key: 'helper:t1:0', title: 'Scan the tests', status: 'working', note: 'Working…', result: '', error: '' };
     act(() => hook.result.current.reportWorker('ss-x', { ...base, helpers: [working] }));
@@ -108,137 +159,5 @@ describe('useOrchestraTeam', () => {
     expect(hook.result.current.snapshots).toBe(first);
     act(() => hook.result.current.reportWorker('ss-x', { ...base, helpers: [{ ...working, status: 'done', note: 'Found 3.', result: 'Found 3.' }] }));
     expect(hook.result.current.snapshots['ss-x'].helpers).toEqual([{ ...working, status: 'done', note: 'Found 3.', result: 'Found 3.' }]);
-    act(() => hook.result.current.reportWorker('ss-x', { ...base, helpers: [{ ...working, status: 'done', note: 'Found 3.', result: 'Found 3.' }, { ...working, key: 'helper:t2:0' }] }));
-    expect(hook.result.current.snapshots['ss-x'].helpers.map(helper => helper.key)).toEqual(['helper:t1:0', 'helper:t2:0']);
-  });
-
-  it('does not launch workers for a question in the normal composer', async () => {
-    const { deps } = setup({ messageList: [...messages.slice(0, 2), { role: 'user', content: 'Why these tasks?' }] });
-    await act(async () => {});
-    expect(deps.createStructuredSession).not.toHaveBeenCalled();
-  });
-
-  it('finds renamed and archived workers outside the visible inventory by their build identity', async () => {
-    ports.links = [0, 1].map(index => ({ childId: `old-${index}`, parentId: 'archived-lead', kind: 'fork', orchestraKey: `build:p1:task:${index}` }));
-    ports.inventory = [0, 1].map(index => ({ id: `old-${index}`, title: 'Renamed', runtime: 'codex', status: 'idle', thread: { archived: true } }));
-    const { hook, deps } = setup({ leadId: 'archived-lead' });
-    await waitFor(() => expect(hook.result.current.workers[1]?.sessionId).toBe('old-1'));
-    expect(deps.createStructuredSession).not.toHaveBeenCalled();
-  });
-
-  it('uses the newest session status instead of an older visible-list entry', async () => {
-    ports.links = [0, 1].map(index => ({ childId: `old-${index}`, parentId: 'status-lead', kind: 'fork', orchestraKey: `build:p1:task:${index}` }));
-    ports.inventory = [{ id: 'old-0', runtime: 'codex', status: 'failed', statusSeq: 20 }];
-    const { hook } = setup({ leadId: 'status-lead', existing: [{ id: 'old-0', status: 'running', statusSeq: 10 }] });
-    await waitFor(() => expect(hook.result.current.workers[0]).toMatchObject({ status: 'failed', statusSeq: 20 }));
-  });
-
-  it('does not reuse an earlier build with the same task titles', async () => {
-    ports.links = [{ childId: 'old', parentId: 'new-plan-lead', kind: 'fork', orchestraKey: 'build:p0:task:0' }];
-    const { deps } = setup({ leadId: 'new-plan-lead', existing: [{ id: 'old', title: 'Task 1 · Add filters' }] });
-    await waitFor(() => expect(deps.sendToSession).toHaveBeenCalledTimes(2));
-    expect(deps.sendToSession.mock.calls.map(call => call[0])).not.toContain('old');
-  });
-
-  it('settles failed turns, advances the next wave, and retries with a replacement worker', async () => {
-    const { hook, deps, refresh } = setup({ leadId: 'retry-lead', busy: true });
-    await waitFor(() => expect(deps.sendToSession).toHaveBeenCalledTimes(2));
-    refresh();
-    act(() => {
-      hook.result.current.reportWorker('ss-1', { state: 'failed', activity: 'Stopped', reply: '' });
-      hook.result.current.reportWorker('ss-2', { state: 'done', activity: 'Done', reply: 'Done' });
-    });
-    await waitFor(() => expect(deps.sendToSession).toHaveBeenCalledTimes(3));
-    act(() => hook.result.current.retryWorker(0));
-    await waitFor(() => expect(deps.sendToSession).toHaveBeenCalledTimes(4));
-    expect(ports.lineage.mock.calls.at(-1)[3]).toEqual({ orchestraKey: 'build:p1:task:0', replaces: 'ss-1' });
-  });
-
-  it('reports the new result when a failed worker is retried before the done card', async () => {
-    const { hook, deps, refresh } = setup({ leadId: 'report-retry-lead' });
-    await waitFor(() => expect(deps.sendToSession).toHaveBeenCalledTimes(2));
-    refresh();
-    act(() => {
-      hook.result.current.reportWorker('ss-1', { state: 'failed', reply: '' });
-      hook.result.current.reportWorker('ss-2', { state: 'done', reply: 'Second done' });
-    });
-    await waitFor(() => expect(deps.sendToSession).toHaveBeenCalledTimes(3));
-    refresh();
-    act(() => hook.result.current.reportWorker('ss-3', { state: 'done', reply: 'Reviewed' }));
-    await waitFor(() => expect(deps.sendLeadMessage).toHaveBeenCalledTimes(1));
-    act(() => hook.result.current.retryWorker(0));
-    await waitFor(() => expect(deps.sendToSession).toHaveBeenCalledTimes(4));
-    refresh();
-    act(() => hook.result.current.reportWorker('ss-4', { state: 'done', reply: 'Retried successfully' }));
-    await waitFor(() => expect(deps.sendLeadMessage).toHaveBeenCalledTimes(2));
-    expect(deps.sendLeadMessage.mock.calls.at(-1)[0]).toContain('Retried successfully');
-  });
-
-  it('checks fresh lead history before reporting results from a stale client', async () => {
-    ports.leadEvents = [...messages, { role: 'user', content: teamResultsText(['Add filters', 'Add editing', 'Check it all'].map((title, index) => ({ title, member: team.members[index], reply: 'Done' }))), messageId: 'results' }]
-      .map(message => ({ ...message, type: message.role === 'user' ? 'user_message_accepted' : 'message_completed' }));
-    const { hook, deps, refresh } = setup({ leadId: 'already-reported-lead' });
-    await waitFor(() => expect(deps.sendToSession).toHaveBeenCalledTimes(2));
-    refresh();
-    act(() => {
-      hook.result.current.reportWorker('ss-1', { state: 'done', reply: 'Done' });
-      hook.result.current.reportWorker('ss-2', { state: 'done', reply: 'Done' });
-    });
-    await waitFor(() => expect(deps.sendToSession).toHaveBeenCalledTimes(3));
-    refresh();
-    act(() => hook.result.current.reportWorker('ss-3', { state: 'done', reply: 'Done' }));
-    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith('/api/structured/sessions/already-reported-lead', { cache: 'no-store' }));
-    await act(async () => {});
-    expect(deps.sendLeadMessage).not.toHaveBeenCalled();
-  });
-
-  it('reports to a Claude lead whose live messages have positional keys but whose history has seq identity', async () => {
-    const live = messages.map(({ messageId, ...message }) => message);
-    ports.leadEvents = messages.map(({ messageId, ...message }, index) => ({ ...message, seq: index + 1, type: message.role === 'user' ? 'user_message_accepted' : 'message_completed' }));
-    const { hook, deps, refresh } = setup({ messageList: live, leadId: 'claude-lead' });
-    await waitFor(() => expect(deps.sendToSession).toHaveBeenCalledTimes(2));
-    refresh();
-    act(() => {
-      hook.result.current.reportWorker('ss-1', { state: 'done', reply: 'Done' });
-      hook.result.current.reportWorker('ss-2', { state: 'done', reply: 'Done' });
-    });
-    await waitFor(() => expect(deps.sendToSession).toHaveBeenCalledTimes(3));
-    refresh();
-    act(() => hook.result.current.reportWorker('ss-3', { state: 'done', reply: 'Reviewed' }));
-    await waitFor(() => expect(deps.sendLeadMessage).toHaveBeenCalledTimes(1));
-    expect(deps.sendLeadMessage.mock.calls[0][0].startsWith(TEAM_RESULTS_PREFIX)).toBe(true);
-  });
-
-  it('releases the report claim when an attempt is abandoned so a later mount can still deliver', async () => {
-    ports.leadEvents = [];
-    const first = setup({ leadId: 'abandoned-lead' });
-    await waitFor(() => expect(first.deps.sendToSession).toHaveBeenCalledTimes(2));
-    first.refresh();
-    act(() => {
-      first.hook.result.current.reportWorker('ss-1', { state: 'done', reply: 'Done' });
-      first.hook.result.current.reportWorker('ss-2', { state: 'done', reply: 'Done' });
-    });
-    await waitFor(() => expect(first.deps.sendToSession).toHaveBeenCalledTimes(3));
-    first.refresh();
-    act(() => first.hook.result.current.reportWorker('ss-3', { state: 'done', reply: 'Done' }));
-    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith('/api/structured/sessions/abandoned-lead', { cache: 'no-store' }));
-    await act(async () => {});
-    expect(first.deps.sendLeadMessage).not.toHaveBeenCalled();
-    first.hook.unmount();
-
-    ports.leadEvents = null;
-    const second = setup({ leadId: 'abandoned-lead' });
-    await waitFor(() => expect(second.hook.result.current.workers[2]?.sessionId).toBe('ss-3'));
-    act(() => ['ss-1', 'ss-2', 'ss-3'].forEach(id => second.hook.result.current.reportWorker(id, { state: 'done', reply: 'Done' })));
-    await waitFor(() => expect(second.deps.sendLeadMessage).toHaveBeenCalledTimes(1));
-  });
-
-  it('does nothing for a thread without a team', async () => {
-    const createStructuredSession = vi.fn();
-    const plain = [{ role: 'user', content: withOrchestraInstructions('Add filters'), messageId: 'u0' }, messages[1], messages[2]];
-    renderHook(() => useOrchestraTeam({ lead: { id: 'ss-lead', cwd: '/repo' }, messages: plain, steps: buildOrchestraGraph({ messages: plain }).steps,
-      sessions: [], createStructuredSession, sendToSession: vi.fn(), updateAccess: vi.fn(), sendLeadMessage: vi.fn(), leadBusy: false }));
-    await new Promise(resolve => setTimeout(resolve, 20));
-    expect(createStructuredSession).not.toHaveBeenCalled();
   });
 });

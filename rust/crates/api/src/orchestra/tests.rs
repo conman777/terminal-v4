@@ -327,6 +327,29 @@ fn reads_the_started_plan_team_and_instructions_from_lead_history() {
         )
     );
     assert_eq!(plan.tasks[0].brief, "Filter buttons in index.html.");
+    assert!(!plan.reported);
+}
+
+#[tokio::test]
+async fn a_plan_an_earlier_runner_already_reported_is_not_run_again() {
+    let mut events = lead_events(default_tasks());
+    events.push(user(
+        7,
+        &format!(
+            "{TEAM_RESULTS_PREFIX}\n\nTask 1 · Add filters (Codex)\nDone{}",
+            block()
+        ),
+    ));
+    assert!(started_plan(&events).unwrap().reported);
+    let data = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let host = FakeHost::with_lead(folder.path(), events);
+    let coordinator = Coordinator::new(data.path().into(), host.clone());
+    assert!(matches!(
+        coordinator.start(OWNER, LEAD).await,
+        Err(Failure::Conflict(_))
+    ));
+    assert!(host.created().is_empty());
 }
 
 #[test]
@@ -583,6 +606,10 @@ async fn a_shared_folder_team_runs_one_task_at_a_time_and_reports_once() {
     let w1 = eventually("first worker", || host.sent_to("ss-w1").pop()).await;
     assert!(w1.contains("Your task: 1. Add filters\nFilter buttons in index.html."));
     assert!(w1.contains("Other agents share this project folder"));
+    assert!(
+        w1.contains("Never start dev servers")
+            && w1.contains("\"$PLAYWRIGHT_NODE_BIN\" /tmp/check.mjs")
+    );
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(
         host.created().len(),

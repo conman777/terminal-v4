@@ -57,6 +57,8 @@ pub(crate) struct TeamPlan {
     pub instructions: String,
     /// The start message's position in the lead's history: one run per start.
     pub start_seq: i64,
+    /// The lead already got the team's results for this start (an earlier team runner sent them).
+    pub reported: bool,
 }
 
 fn clip(value: &Value, max: usize) -> String {
@@ -342,5 +344,8 @@ pub(crate) fn started_plan(events: &[StructuredSessionEvent]) -> Result<TeamPlan
         request,
         instructions: start_text[block..].to_owned(),
         start_seq: messages[start].0,
+        reported: messages[start + 1..].iter().any(|(_, message)| {
+            matches!(message, Message::User(text) if visible_text(text).starts_with(TEAM_RESULTS_PREFIX))
+        }),
     })
 }

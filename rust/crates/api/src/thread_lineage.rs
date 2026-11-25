@@ -200,11 +200,13 @@ pub(crate) fn record_orchestra_worker(
         orchestra_key: Some(key.into()),
         replaces: replaces.map(str::to_owned),
     };
-    apply(data, owner, input).map(|_| ()).map_err(|failure| match failure {
-        Failure::Invalid(message) | Failure::Conflict(message) | Failure::Storage(message) => {
-            message.to_owned()
-        }
-    })
+    apply(data, owner, input)
+        .map(|_| ())
+        .map_err(|failure| match failure {
+            Failure::Invalid(message) | Failure::Conflict(message) | Failure::Storage(message) => {
+                message.to_owned()
+            }
+        })
 }
 
 fn view(stored: &Stored) -> Value {

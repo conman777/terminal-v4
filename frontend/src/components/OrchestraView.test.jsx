@@ -297,6 +297,18 @@ describe('OrchestraView team runs', () => {
     await waitFor(() => expect(onSend).toHaveBeenCalledWith(TEAM_START_TEXT));
   });
 
+  it('shows the server run notice and a skipped task in the build', () => {
+    renderView({ messages: started }, { team: {
+      members: team.members, workers: {}, snapshots: {}, states: { 0: 'done', 1: 'failed', 2: 'failed' },
+      failures: { 2: "Not started: an earlier task's changes need attention first." },
+      notice: 'Needs attention: Task 2 · Add editing: Branch codex/x conflicts with main in app.js.',
+      onApproveWorker: vi.fn(), onOpenWorker: vi.fn(), onRetryWorker: vi.fn(),
+    } });
+    const canvas = screen.getByRole('group', { name: 'Plan progress' });
+    expect(taskNames(canvas)[2]).toEqual(['Check it all', 'Claude · Sonnet', 'Blocked', "Not started: an earlier task's changes need attention first."]);
+    expect(within(canvas).getByText('Needs attention: Task 2 · Add editing: Branch codex/x conflicts with main in app.js.')).toBeInTheDocument();
+  });
+
   it('draws each worker as a live lane with its approval, thread and result', () => {
     const onApproveWorker = vi.fn();
     const onOpenWorker = vi.fn();
