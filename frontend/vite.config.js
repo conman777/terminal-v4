@@ -1,4 +1,5 @@
 import { defineConfig } from 'vite';
+import { browserTestFiles } from './vitest.browserTests.js';
 
 const apiProxyTarget = process.env.TERMINAL_V4_API_PROXY_TARGET || 'http://127.0.0.1:3020';
 
@@ -60,7 +61,7 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.js'],
     include: ['src/**/*.{test,spec}.{js,jsx,ts,tsx}', 'vite.config.test.js'],
-    exclude: ['e2e/**', 'node_modules/**', 'dist/**']
+    exclude: ['e2e/**', 'node_modules/**', 'dist/**', ...browserTestFiles]
   },
   server: {
     host: '0.0.0.0',
