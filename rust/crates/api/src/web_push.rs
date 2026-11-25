@@ -528,7 +528,7 @@ async fn deliver(
     payload: &Value,
     only: Option<&str>,
     skip_visible: bool,
-) -> (usize, usize) {
+) -> Delivered {
     let service = service(data_dir);
     let subscriptions: Vec<_> = load_subscriptions(data_dir, owner)
         .into_iter()
@@ -544,18 +544,21 @@ async fn deliver(
         })
         .collect();
     if subscriptions.is_empty() {
-        return (0, 0);
+        return Delivered::default();
     }
     let keys = match VapidKeys::load_or_create(data_dir) {
         Ok(keys) => keys,
         Err(error) => {
             tracing::warn!(%error, "Push notifications are unavailable");
-            return (0, subscriptions.len());
+            return Delivered {
+                problem: Some(error),
+                ..Delivered::default()
+            };
         }
     };
     let urgent = matches!(payload["kind"].as_str(), Some("approval" | "question"));
     let body = payload.to_string();
-    let (mut sent, mut failed, mut gone) = (0, 0, Vec::new());
+    let (mut sent, mut gone, mut problem) = (0, Vec::new(), None);
     for subscription in subscriptions {
         let message = (|| {
             let ua_public = decoded(&subscription.p256dh, 65).ok_or("Invalid device key")?;
@@ -565,10 +568,17 @@ async fn deliver(
                 keys.authorization(&subscription.endpoint, &subject(), now_secs())?;
             Ok::<_, String>((encrypted, authorization))
         })();
-        let Ok((encrypted, authorization)) = message else {
-            failed += 1;
-            continue;
+        let (encrypted, authorization) = match message {
+            Ok(message) => message,
+            Err(error) => {
+                problem = Some(error);
+                continue;
+            }
         };
+        let host = url::Url::parse(&subscription.endpoint)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_default();
         let headers = vec![
             ("authorization", authorization),
             ("content-encoding", "aes128gcm".to_owned()),
@@ -582,11 +592,17 @@ async fn deliver(
             .await
         {
             Ok(200..=299) => sent += 1,
-            Ok(404 | 410) => {
-                gone.push(subscription.endpoint);
-                failed += 1;
+            outcome => {
+                if matches!(outcome, Ok(404 | 410)) {
+                    gone.push(subscription.endpoint);
+                }
+                let detail = match outcome {
+                    Ok(status) => format!("{host} answered HTTP {status}"),
+                    Err(error) => format!("{host}: {error}"),
+                };
+                tracing::warn!(%detail, "Push service did not accept a notification");
+                problem = Some(detail);
             }
-            _ => failed += 1,
         }
     }
     if !gone.is_empty() {
@@ -600,7 +616,13 @@ async fn deliver(
             .collect();
         let _ = save_subscriptions(data_dir, owner, kept);
     }
-    (sent, failed)
+    Delivered { sent, problem }
+}
+
+#[derive(Debug, Default)]
+struct Delivered {
+    sent: usize,
+    problem: Option<String>,
 }
 
 async fn notify(
@@ -743,8 +765,16 @@ async fn subscribe(
     Extension(user): Extension<AuthenticatedUser>,
     Json(input): Json<SubscribeInput>,
 ) -> Result<Json<Value>, ApiError> {
-    if !valid_endpoint(&input.endpoint)
-        || decoded(&input.keys.p256dh, 65).is_none_or(|key| peer_key(&key).is_err())
+    if !valid_endpoint(&input.endpoint) {
+        let host = url::Url::parse(&input.endpoint)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_else(|| "this address".into());
+        return Err(ApiError::bad_request(format!(
+            "Push notifications through {host} are not supported"
+        )));
+    }
+    if decoded(&input.keys.p256dh, 65).is_none_or(|key| peer_key(&key).is_err())
         || decoded(&input.keys.auth, 16).is_none()
     {
         return Err(ApiError::bad_request(
@@ -839,7 +869,7 @@ async fn send_test(
         "tag": "v4-test",
         "url": "/",
     });
-    let (sent, failed) = deliver(
+    let delivered = deliver(
         &state.config().data_dir,
         &user.user_id,
         &payload,
@@ -847,13 +877,13 @@ async fn send_test(
         false,
     )
     .await;
-    if sent == 0 {
-        return Err(ApiError::bad_request(if failed == 0 {
-            "This device is not subscribed"
-        } else {
-            "The push service did not accept the test notification"
+    if delivered.sent == 0 {
+        return Err(ApiError::bad_request(match delivered.problem {
+            None => "This device is not subscribed".to_owned(),
+            Some(problem) => format!("The test notification was not accepted ({problem})"),
         }));
     }
+    let sent = delivered.sent;
     Ok(Json(json!({ "sent": sent })))
 }
 

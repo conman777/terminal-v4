@@ -457,6 +457,50 @@ async fn push_routes_require_sign_in_and_keep_one_private_subscription_per_devic
 }
 
 #[tokio::test]
+async fn a_rejected_test_notification_reports_the_push_service_answer() {
+    let fixture = Fixture::new();
+    let phone = Device::new("rejected");
+    fixture
+        .call(
+            "PUT",
+            "/api/push/subscription",
+            Some("alice"),
+            phone.subscription(),
+        )
+        .await;
+    fixture
+        .recorder
+        .status
+        .lock()
+        .unwrap()
+        .insert(phone.endpoint.clone(), 403);
+    let (status, body) = fixture
+        .call(
+            "POST",
+            "/api/push/test",
+            Some("alice"),
+            json!({"endpoint": phone.endpoint}),
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (
+            StatusCode::BAD_REQUEST,
+            json!("The test notification was not accepted (fcm.googleapis.com answered HTTP 403)")
+        )
+    );
+    let mut unsupported = phone.subscription();
+    unsupported["endpoint"] = json!("https://push.example.test/device");
+    let (_, body) = fixture
+        .call("PUT", "/api/push/subscription", Some("alice"), unsupported)
+        .await;
+    assert_eq!(
+        body["error"],
+        "Push notifications through push.example.test are not supported"
+    );
+}
+
+#[tokio::test]
 async fn test_notification_reaches_only_the_requesting_device_with_web_push_headers() {
     let fixture = Fixture::new();
     let (phone, laptop) = (Device::new("phone"), Device::new("laptop"));

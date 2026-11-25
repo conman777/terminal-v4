@@ -735,7 +735,9 @@ pub fn app(state: AppState) -> Router {
                 );
                 headers.insert("pragma", "no-cache".parse().unwrap());
                 headers.insert("expires", "0".parse().unwrap());
-            } else if is_installable_app_file(&path) && response.status().is_success() {
+            } else if (is_installable_app_file(&path) || path.starts_with("/icons/"))
+                && response.status().is_success()
+            {
                 // Unhashed names: revalidate so a deploy reaches installed apps immediately.
                 response
                     .headers_mut()

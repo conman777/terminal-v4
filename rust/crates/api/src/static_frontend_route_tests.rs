@@ -350,8 +350,10 @@ async fn installable_app_files_are_served_with_their_types_and_are_never_pinned_
     )
     .unwrap();
     std::fs::write(bundle.join("manifest.webmanifest"), r#"{"name":"V4"}"#).unwrap();
+    std::fs::create_dir(bundle.join("icons")).unwrap();
+    std::fs::write(bundle.join("icons/icon-192.png"), b"\x89PNG synthetic").unwrap();
     let mut observed = Vec::new();
-    for path in ["/sw.js", "/manifest.webmanifest"] {
+    for path in ["/sw.js", "/manifest.webmanifest", "/icons/icon-192.png"] {
         let (status, headers, bytes) = fixture.request("GET", path, None, Value::Null).await;
         observed.push((
             path,
@@ -375,6 +377,13 @@ async fn installable_app_files_are_served_with_their_types_and_are_never_pinned_
                 "/manifest.webmanifest",
                 StatusCode::OK,
                 Some("application/manifest+json".into()),
+                Some("no-cache".into()),
+                false
+            ),
+            (
+                "/icons/icon-192.png",
+                StatusCode::OK,
+                Some("image/png".into()),
                 Some("no-cache".into()),
                 false
             ),
