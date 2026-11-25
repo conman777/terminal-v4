@@ -407,6 +407,10 @@ async fn send_request(target: &ValidatedUrl) -> Result<reqwest::Response, String
 }
 
 fn is_private_host(host: &str) -> bool {
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
     if matches!(host, "localhost" | "0.0.0.0" | "::1") {
         return true;
     }
@@ -414,23 +418,29 @@ fn is_private_host(host: &str) -> bool {
     host.parse::<IpAddr>().is_ok_and(is_private_ip)
 }
 
+fn is_private_ipv4(v4: std::net::Ipv4Addr) -> bool {
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_broadcast()
+        || v4.is_documentation()
+        || v4.is_unspecified()
+        || v4.is_multicast()
+}
+
 fn is_private_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_documentation()
-                || v4.is_unspecified()
-                || v4.is_multicast()
-        }
+        IpAddr::V4(v4) => is_private_ipv4(v4),
         IpAddr::V6(v6) => {
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_unique_local()
                 || v6.is_unicast_link_local()
                 || v6.is_multicast()
+                // IPv4-mapped (::ffff:a.b.c.d) and IPv4-compatible (::a.b.c.d) forms reach the
+                // embedded IPv4 address, so they must meet the IPv4 rules.
+                || v6.to_ipv4_mapped().is_some_and(is_private_ipv4)
+                || v6.to_ipv4().is_some_and(is_private_ipv4)
         }
     }
 }
@@ -458,6 +468,31 @@ mod tests {
 
         let parsed = url::Url::parse("http://172.16.0.1/").expect("url should parse");
         assert!(validate_url_syntax(&parsed).is_err());
+    }
+
+    #[test]
+    fn blocks_ipv4_mapped_and_bracketed_ipv6_literals() {
+        for url in [
+            "http://[::ffff:127.0.0.1]/",
+            "http://[::ffff:7f00:1]/",
+            "http://[::ffff:10.0.0.1]/",
+            "http://[::ffff:192.168.1.1]/",
+            "http://[::ffff:169.254.169.254]/",
+            "http://[::127.0.0.1]/",
+            "http://[::1]/",
+            "http://[fd00::1]/",
+        ] {
+            let parsed = url::Url::parse(url).expect("url should parse");
+            assert!(
+                validate_url_syntax(&parsed).is_err(),
+                "{url} must be blocked"
+            );
+        }
+        assert!(is_private_host("[::ffff:127.0.0.1]"));
+        assert!(is_private_host("::ffff:10.0.0.1"));
+        assert!(is_private_host("[::1]"));
+        assert!(!is_private_host("[::ffff:93.184.216.34]"));
+        assert!(!is_private_host("[2606:2800:220:1:248:1893:25c8:1946]"));
     }
 
     #[test]
