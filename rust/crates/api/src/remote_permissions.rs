@@ -271,6 +271,14 @@ mod tests {
     }
 
     #[test]
+    fn composer_drafts_stay_on_the_home_server() {
+        for method in ["GET", "HEAD", "PUT"] {
+            assert!(!Capabilities::operator()
+                .allows_http(method, "/api/structured/sessions/session/draft"));
+        }
+    }
+
+    #[test]
     fn structured_recovery_reads_require_agent_execution_and_exact_routes() {
         let allowed = [
             "/api/structured/sessions/session/context",
