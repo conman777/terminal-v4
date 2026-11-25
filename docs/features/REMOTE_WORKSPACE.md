@@ -40,19 +40,19 @@ This startup task runs after Windows sign-in, rather than before login. Installa
 
 ## File transfers
 
-Tools → File transfers accepts dropped or selected files and remote relative paths. Upload/download chunks carry SHA-256 checksums. Transfers expose progress, pause, resume and cancellation. Uploads stage in application data, outside the project, and publish through a guarded temporary file in the destination directory. Existing files are never overwritten; choose another name. Parent directories must exist.
+Files → Send / receive accepts dropped or selected files and remote relative paths. Upload/download chunks carry SHA-256 checksums. Transfers expose progress, pause, resume and cancellation. Uploads stage in application data, outside the project, and publish through a guarded temporary file in the destination directory. Existing files are never overwritten; choose another name. Parent directories must exist.
 
 The current limits are 256 MiB per file, 512 MiB of pending data plus retained completed-download snapshots per account, 100 records and 256 KiB chunks. Download chunks can be cached in IndexedDB across reloads; browser storage quotas may require restarting a download. Completed download data is handed to the browser download manager, which determines where it is saved. Matching completion receipts are retryable after a lost acknowledgement. Use Save download to deliver a completed snapshot again; snapshots remain available and count toward quota until Remove record. Pre-upgrade snapshots already deleted by the server require a new download. Cancelling/removing a record never deletes an already published project file.
 
 ## Guest collaboration
 
-Tools → Share workspace creates a session-specific invitation on the owning host. Choose Observer or Controller, a lifetime of one minute to twenty-four hours, and one to eight uses. The fragment link carries a one-time secret; the server persists its hash. Guest mode is a dedicated interface that receives no owner JWT, account settings, file API or new-session authority. Participants and last-seen times are visible to the owner. Expiry/revocation closes live guest sockets.
+Tools → Share → Live terminal session creates a session-specific invitation on the owning host. Choose Observer or Controller, a lifetime of one minute to twenty-four hours, and one to eight uses. The fragment link carries a one-time secret; the server persists its hash. Guest mode is a dedicated interface that receives no owner JWT, account settings, file API or new-session authority. Participants and last-seen times are visible to the owner. Expiry/revocation closes live guest sockets.
 
 Controller access allows command execution through that existing terminal, with the host permissions of its shell. A workspace label is not an OS sandbox. Invitations currently support active PTY terminals; structured conversations have their normal account controls. Pairing a host does not delegate invitation administration.
 
 ## Record and replay
 
-Tools → Session replay requires explicit capture consent. Record existing and live terminal output or structured agent events, then stop, seek, pause, change playback speed, export or delete. ANSI output is replayed in xterm. Structured user messages, tool-input envelopes and raw provider envelopes are excluded. Terminal echo can still contain commands or sensitive text. Export applies best-effort known-secret redaction; review exports before sharing.
+Tools → History → Replays requires explicit capture consent. Record existing and live terminal output or structured agent events, then stop, seek, pause, change playback speed, export or delete. ANSI output is replayed in xterm. Structured user messages, tool-input envelopes and raw provider envelopes are excluded. Terminal echo can still contain commands or sensitive text. Export applies best-effort known-secret redaction; review exports before sharing.
 
 Limits: eight active captures per host, thirty-two saved recordings per account, 8 MiB and ten thousand events per recording. Atomic receipts persist every 250 ms. Gaps, limits and interrupted captures remain visible. Captures stop on orderly server shutdown. Playback uses a fixed default viewport because native resize events are not recorded.
 

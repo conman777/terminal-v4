@@ -11,7 +11,26 @@ async function request(path, options = {}) {
   if (!response.ok) throw new Error(data.error || 'Invitation request failed');
   return data;
 }
+function ShareUnavailable({ title, children }) {
+  return <section className="collaboration-panel share-unavailable" aria-label={title}>
+    <header><h3>{title}</h3></header>
+    <p role="note">{children}</p>
+  </section>;
+}
+
 export function CollaborationPanel({ workspacePath, sessionId, onInsertPrompt }) {
+  const structured = isStructuredSessionId(sessionId) || sessionId?.startsWith('structured:');
+  return <div className="share-tool">
+    {structured
+      ? <ConversationSharePanel heading="Conversation link" sessionId={sessionId.replace(/^structured:/, '')} onInsertPrompt={onInsertPrompt} />
+      : <ShareUnavailable title="Conversation link">Select an agent conversation to create a read-only link.</ShareUnavailable>}
+    {structured
+      ? <ShareUnavailable title="Live terminal session">Live sharing works with terminal threads. Select a terminal to invite someone to watch it or type in it.</ShareUnavailable>
+      : <TerminalInvitations workspacePath={workspacePath} sessionId={sessionId} />}
+  </div>;
+}
+
+function TerminalInvitations({ workspacePath, sessionId }) {
   const [items, setItems] = useState([]);
   const [role, setRole] = useState('observer');
   const [expiresInSeconds, setExpiry] = useState(3600);
@@ -22,8 +41,7 @@ export function CollaborationPanel({ workspacePath, sessionId, onInsertPrompt })
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const remote = Boolean(getActiveEnvironment());
-  const structured = isStructuredSessionId(sessionId) || sessionId?.startsWith('structured:');
-  const canShare = !!sessionId && !structured;
+  const canShare = !!sessionId;
   const reload = useCallback(async (signal) => {
     setLoading(true);
     try {
@@ -34,18 +52,17 @@ export function CollaborationPanel({ workspacePath, sessionId, onInsertPrompt })
   useEffect(() => {
     const controller = new AbortController();
     setItems([]); setLoaded(false); setLoading(false); setError('');
-    if (!remote && !structured) reload(controller.signal).catch(error => { if (!controller.signal.aborted) setError(error.message); });
+    if (!remote) reload(controller.signal).catch(error => { if (!controller.signal.aborted) setError(error.message); });
     return () => controller.abort();
-  }, [reload, remote, structured]);
+  }, [reload, remote]);
   useEffect(() => { setLink(''); }, [workspacePath, sessionId]);
-  if (structured) return <ConversationSharePanel sessionId={sessionId.replace(/^structured:/, '')} onInsertPrompt={onInsertPrompt} />;
   async function act(action) {
     setBusy(true); setError('');
     try { await action(); await reload(); } catch (error) { setError(error.message); } finally { setBusy(false); }
   }
-  return <section className="collaboration-panel" aria-label="Workspace collaboration">
-    <header><h3>Invite a collaborator</h3>
-    <p>Share only this existing terminal and its output. Controller access lets the guest type commands in this terminal. To share a conversation instead, select it: guests then get a read-only link.</p></header>
+  return <section className="collaboration-panel" aria-label="Live terminal session">
+    <header><h3>Live terminal session</h3>
+    <p>Invite someone into this existing terminal and its output. Observers can watch; controllers can also type commands in it.</p></header>
     {remote && <p role="status">Open Terminal v4 directly on the owning server to issue invitations.</p>}
     {!sessionId && <p>Select an existing terminal to share.</p>}
     <form onSubmit={event => { event.preventDefault(); if (!canShare || busy || remote || !workspacePath) return; act(async () => {

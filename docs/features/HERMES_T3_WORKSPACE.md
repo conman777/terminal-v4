@@ -164,7 +164,7 @@ not establish successful provider execution. See [V4 runtime](V4_RUNTIME.md) and
 Open **Knowledge** to save project notes, reusable instruction text, and task
 defaults. Choose notes and skills, then **Add to prompt** to review the draft.
 
-Open **Tools > Learning** to prepare a constrained learning request. Send that
+Open **Tools > Memory > Suggestions** to prepare a constrained learning request. Send that
 editable request through the active agent, then preview the matching complete
 JSON answer. Stage changes, inspect them, and explicitly accept or reject them.
 Replacement/removal operations carry previous values; stale updates return a
