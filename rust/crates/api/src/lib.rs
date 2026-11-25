@@ -6692,6 +6692,17 @@ async fn handle_structured_ws(mut socket: WebSocket, connection: StructuredWsCon
         }
     }
 
+    // Protocol pings are invisible to browser code, so a JSON heartbeat lets a
+    // client (often a suspended phone) detect a dead socket. The first one marks
+    // this host as heartbeat-capable before the client arms its staleness timer.
+    let heartbeat = json!({"__terminal_meta": true, "type": "heartbeat"}).to_string();
+    if socket
+        .send(Message::Text(heartbeat.clone().into()))
+        .await
+        .is_err()
+    {
+        return;
+    }
     // Keep connection alive even when broadcast channel is closed (inactive session).
     // Without this, persisted sessions would close the WS immediately after history,
     // causing the frontend to enter a reconnect loop.
@@ -6743,7 +6754,9 @@ async fn handle_structured_ws(mut socket: WebSocket, connection: StructuredWsCon
                 }
             }
             _ = ping_interval.tick() => {
-                if socket.send(Message::Ping(vec![].into())).await.is_err() {
+                if socket.send(Message::Ping(vec![].into())).await.is_err()
+                    || socket.send(Message::Text(heartbeat.clone().into())).await.is_err()
+                {
                     break;
                 }
             }
@@ -10400,6 +10413,59 @@ exit 1
 
         app_handle.abort();
         upstream_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn structured_websocket_sends_an_application_heartbeat_after_history() {
+        let data = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let state = test_state_with_data_dir(data.path().to_path_buf());
+        state
+            .create_local_user_for_test("heartbeat", "heartbeat-password")
+            .unwrap();
+        let login = state
+            .login("heartbeat", "heartbeat-password")
+            .await
+            .unwrap()
+            .unwrap();
+        let (user, _) =
+            crate::auth::authenticate_local_with_authority(&state, &login.tokens.access_token)
+                .unwrap();
+        let session = state
+            .structured_session_manager()
+            .create_session(
+                &user.user_id,
+                workspace.path().to_str().unwrap(),
+                Some("claude"),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let (app_port, app_handle) = spawn_router(app(state)).await;
+        let url = format!(
+            "ws://127.0.0.1:{app_port}/api/structured/sessions/{}/ws?token={}",
+            session.id, login.tokens.access_token
+        );
+        let (mut socket, _) = tokio_tungstenite::connect_async(&url)
+            .await
+            .expect("structured websocket should connect");
+        let first = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                match socket.next().await {
+                    Some(Ok(tungstenite::Message::Text(text))) => {
+                        break serde_json::from_str::<Value>(&text).unwrap();
+                    }
+                    Some(Ok(_)) => continue,
+                    other => panic!("socket ended before a heartbeat: {other:?}"),
+                }
+            }
+        })
+        .await
+        .expect("a heartbeat should arrive without waiting for the interval");
+        assert_eq!(first, json!({"__terminal_meta": true, "type": "heartbeat"}));
+        let _ = socket.close(None).await;
+        app_handle.abort();
     }
 
     #[tokio::test]

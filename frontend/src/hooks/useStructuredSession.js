@@ -49,6 +49,11 @@ function isAcceptedReceipt(receipt, requestId, turnless = false) {
  */
 function cleanupRequired(status) { return ['cleanup_required', 'reconciliation_required'].includes(status); }
 
+// The server sends a heartbeat about every 15s. A silent socket is treated as
+// dead after three missed beats; the check itself runs rarely to keep idle cost low.
+const HEARTBEAT_STALE_MS = 45_000;
+const HEARTBEAT_CHECK_MS = 15_000;
+
 const CONTROL_FIELDS = {
   command_accepted: ['requestId', 'turnId', 'command', 'input'],
   compaction: ['turnId', 'status', 'receipt', 'message'],
@@ -479,6 +484,20 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
 
     const controller = createTerminalReconnectController(() => { void connect(); });
     reconnectControllerRef.current = controller;
+    // Liveness is armed only after a heartbeat, so hosts and relays without one never time out.
+    let liveness = null;
+    let watchdog = null;
+    const stopWatchdog = () => { if (watchdog) clearInterval(watchdog); watchdog = null; };
+    const checkLiveness = () => {
+      if (disposed || environmentSignal.aborted || historyOnlyRef.current === controlScope || !windowActiveRef.current) return;
+      const socket = wsRef.current;
+      if (!socket) { void connect(); return; }
+      if (liveness?.ws !== socket || !liveness.heartbeat || Date.now() - liveness.lastFrameAt <= HEARTBEAT_STALE_MS) return;
+      // A half-open socket may never fire onclose, so replace it now and resume from last_seq.
+      stopWatchdog(); liveness = null;
+      setConnectionState('connecting');
+      setReconnectRevision(revision => revision + 1);
+    };
     const stop = () => {
       historyRecovery?.abort();
       controller.stop();
@@ -604,8 +623,14 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
       };
       ws.onmessage = event => {
         if (!current()) return;
+        if (liveness?.ws !== ws) liveness = { ws, heartbeat: false, lastFrameAt: 0 };
+        liveness.lastFrameAt = Date.now();
         try {
           const data = JSON.parse(event.data);
+          if (data.__terminal_meta && data.type === 'heartbeat') {
+            if (!liveness.heartbeat) { liveness.heartbeat = true; stopWatchdog(); watchdog = setInterval(checkLiveness, HEARTBEAT_CHECK_MS); }
+            return;
+          }
           if (data.__terminal_meta && data.type === 'events_lost') {
             resetModel();
             ws.close();
@@ -628,6 +653,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
       };
       ws.onclose = (event = {}) => {
         if (!current()) return;
+        stopWatchdog(); liveness = null;
         wsRef.current = null;
         isConnectingRef.current = false;
         if (event.code === 1009) {
@@ -646,15 +672,23 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
     }
 
     const offline = () => { wsRef.current?.close(); };
+    const resume = () => { if (typeof document === 'undefined' || document.visibilityState !== 'hidden') checkLiveness(); };
     window.addEventListener('offline', offline);
+    window.addEventListener('online', resume);
+    window.addEventListener('pageshow', resume);
+    document.addEventListener('visibilitychange', resume);
     connectRef.current = connect;
     void connect();
 
     return () => {
       disposed = true;
+      stopWatchdog();
       historyRecovery?.abort();
       environmentSignal.removeEventListener('abort', stop);
       window.removeEventListener('offline', offline);
+      window.removeEventListener('online', resume);
+      window.removeEventListener('pageshow', resume);
+      document.removeEventListener('visibilitychange', resume);
       controller.dispose();
       if (reconnectControllerRef.current === controller) reconnectControllerRef.current = null;
       connectRef.current = null;

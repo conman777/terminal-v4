@@ -322,6 +322,7 @@ function MobileShellContent({
     connectionState: structuredConnectionState,
     isHistoryOnly: structuredHistoryOnly,
     sendMessage: structuredSendMessage,
+    reconnect: structuredReconnect,
     checkPendingMessage: structuredCheckPendingMessage,
     retryPendingMessage: structuredRetryPendingMessage,
     interrupt: structuredInterrupt,
@@ -691,7 +692,7 @@ function MobileShellContent({
 
       {isStructuredSession && structuredHistoryOnly && <p role="status" aria-label="Connection recovery" className="remote-readonly-notice">{structuredActionError}</p>}
       {isStructuredSession && (structuredIsInterrupting || structuredRequiresCleanup) && <p role="status" aria-label="Response cancellation" className="remote-readonly-notice">{structuredIsInterrupting ? 'Stopping response…' : sessionInputAllowed ? 'Cancellation is not confirmed. Retry cancellation before sending another message.' : 'Cancellation is not confirmed. Ask the session owner to retry cancellation before sending another message.'}</p>}
-      {isStructuredSession && !structuredHistoryOnly && resolvedConnectionState !== 'online' && <p role="status" className="remote-readonly-notice">{resolvedConnectionState === 'unavailable' ? 'Conversation unavailable.' : resolvedConnectionState === 'offline' ? 'Conversation offline. Reconnecting…' : 'Connecting to conversation…'}</p>}
+      {isStructuredSession && !structuredHistoryOnly && resolvedConnectionState !== 'online' && <p role="status" className="remote-readonly-notice">{resolvedConnectionState === 'unavailable' ? 'Conversation unavailable.' : resolvedConnectionState === 'offline' ? 'Conversation offline. Reconnecting…' : 'Connecting to conversation…'}{structuredReconnect && <> <button type="button" className="remote-readonly-notice-action" onClick={structuredReconnect}>Reconnect</button></>}</p>}
       {composerDraftError && composerDraftError !== structuredActionError && <p role="alert" className="remote-readonly-notice">{composerDraftError}</p>}
       {attachmentDraftError && <AttachmentDraftStatus error={attachmentDraftError} conflict={attachmentConflict} currentItems={composerAttachments} onRetry={retryAttachmentDraft} onUseSaved={useSavedAttachments} />}
       {attachmentDraftSaving && <p role="status" className="remote-readonly-notice">Saving file selections…</p>}
