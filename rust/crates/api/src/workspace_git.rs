@@ -328,7 +328,11 @@ async fn git_run(
     }
     Ok(output)
 }
-async fn git_text(repo: &Path, args: &[&str], index: Option<&Path>) -> Result<String, ApiError> {
+pub(crate) async fn git_text(
+    repo: &Path,
+    args: &[&str],
+    index: Option<&Path>,
+) -> Result<String, ApiError> {
     let output = git_run(repo, args, index, LIST_LIMIT).await?;
     if output.truncated {
         return Err(ApiError::bad_request(
@@ -744,6 +748,9 @@ async fn base_refs_route(
 #[derive(Deserialize)]
 struct BranchesInput {
     paths: Vec<String>,
+    /// Also return sidebar row details (uncommitted counts, pull request) per permitted path.
+    #[serde(default)]
+    details: bool,
 }
 async fn branches_route(
     State(state): State<AppState>,
@@ -769,9 +776,14 @@ async fn branches_route(
     for path in &input.paths {
         branches.entry(path.clone()).or_insert(Value::Null);
     }
+    let mut body = json!({ "branches": branches });
+    if input.details {
+        body["details"] =
+            Value::Object(crate::workspace_row_summary::row_details(&permitted).await);
+    }
     Ok((
         [(axum::http::header::CACHE_CONTROL, "private, no-store")],
-        Json(json!({ "branches": branches })),
+        Json(body),
     ))
 }
 /// Git run for user-initiated history changes: repository hooks stay enabled, prompts are disabled.
@@ -3598,6 +3610,54 @@ mod route_tests {
                 StatusCode::OK,
                 Value::Null,
                 json!("main")
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn branch_lookup_details_are_opt_in_and_only_cover_permitted_paths() {
+        let data = tempfile::tempdir().unwrap();
+        let repo = super::integration_tests::repository();
+        let outside = super::integration_tests::repository();
+        std::fs::write(repo.path().join("new.txt"), "x\n").unwrap();
+        integration_tests::git(repo.path(), &["add", "new.txt"]);
+        permit_roots_for_test(&[repo.path()]);
+        let app = authorized_app(data.path(), "details-secret");
+        let paths = json!([
+            repo.path().to_str().unwrap(),
+            outside.path().to_str().unwrap()
+        ]);
+        let plain = call(
+            &app,
+            "details-secret",
+            "owner",
+            "POST",
+            "/api/workspace/git/branches",
+            json!({ "paths": paths }),
+        )
+        .await
+        .1;
+        let detailed = call(
+            &app,
+            "details-secret",
+            "owner",
+            "POST",
+            "/api/workspace/git/branches",
+            json!({ "paths": paths, "details": true }),
+        )
+        .await
+        .1;
+        let details = detailed["details"].as_object().cloned().unwrap_or_default();
+        assert_eq!(
+            (
+                plain.get("details").cloned(),
+                details.keys().cloned().collect::<Vec<_>>(),
+                details[repo.path().to_str().unwrap()]["diff"].clone(),
+            ),
+            (
+                None,
+                vec![repo.path().to_str().unwrap().to_string()],
+                json!({"files":1,"added":1,"removed":0}),
             )
         );
     }

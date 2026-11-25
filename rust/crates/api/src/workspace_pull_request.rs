@@ -54,6 +54,7 @@ fn shared_cache() -> &'static PullRequestCache {
 
 pub(crate) fn invalidate_cache() {
     shared_cache().clear();
+    crate::workspace_row_summary::invalidate();
 }
 
 pub(crate) fn summarize_pull_request(view: &Value) -> Value {
@@ -314,7 +315,9 @@ async fn action_route(
     Json(input): Json<ActionInput>,
 ) -> Result<Json<Value>, ApiError> {
     workspace_git::authorize_workspace_path(&state, &user, &input.path).await?;
-    Ok(Json(act_with("gh", &input, shared_cache()).await?))
+    let result = act_with("gh", &input, shared_cache()).await?;
+    crate::workspace_row_summary::invalidate();
+    Ok(Json(result))
 }
 
 pub fn routes() -> Router<AppState> {
