@@ -58,6 +58,36 @@ describe('Claude chat send receipts', () => {
     });
   });
 
+  it('accepts a send from an older host that returns no Claude receipt', async () => {
+    apiFetch.mockImplementation(async () => ({ ok: true, status: 202, json: async () => ({ status: 'accepted' }) }));
+    const { result } = renderHook(() => useStructuredSession({ sessionId: 'ss-claude-old-host', active: true, provider: 'claude' }));
+    await act(async () => { await Promise.resolve(); });
+    let outcome;
+    await act(async () => { outcome = await result.current.sendMessage('Inspect this project'); });
+    act(() => emit({ type: 'message_completed', role: 'user', content: 'Inspect this project', messageId: 'old-host-user', seq: 1 }));
+    expect({ accepted: outcome.accepted, error: result.current.actionError, messages: result.current.messages.map(({ role, content, messageId }) => ({ role, content, messageId })) }).toEqual({
+      accepted: true, error: '', messages: [{ role: 'user', content: 'Inspect this project', messageId: 'old-host-user' }],
+    });
+  });
+
+  it('sends a rejected Claude message again with a new request ID instead of reusing its receipt', async () => {
+    let posts = 0;
+    apiFetch.mockImplementation(async (url, options) => {
+      if (url.includes('/requests/')) return { ok: true, status: 200, json: async () => receipt(inputCalls()[0][1].body.requestId) };
+      posts += 1;
+      return posts === 1
+        ? { ok: false, status: 409, json: async () => ({ error: 'Could not start Claude' }) }
+        : { ok: true, status: 202, json: async () => ({ ...receipt(options.body.requestId), messageId: 'claude-retry' }) };
+    });
+    const { result } = renderHook(() => useStructuredSession({ sessionId: 'ss-claude-launch-failed', active: true, provider: 'claude' }));
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { await expect(result.current.sendMessage('Run the tests')).rejects.toThrow('Could not start Claude'); });
+    await act(async () => { await result.current.sendMessage('Run the tests'); });
+    const [first, second] = inputCalls().map(([, options]) => options.body.requestId);
+    expect({ posts: inputCalls().length, distinct: first !== second, lookups: apiFetch.mock.calls.filter(([url]) => url.includes('/requests/')).length })
+      .toEqual({ posts: 2, distinct: true, lookups: 0 });
+  });
+
   it('shows a Claude turn recovered after a server restart as finished', async () => {
     const { result } = renderHook(() => useStructuredSession({ sessionId: 'ss-claude-recovered', active: true, provider: 'claude' }));
     await act(async () => { await Promise.resolve(); });

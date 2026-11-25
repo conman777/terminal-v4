@@ -560,3 +560,38 @@ async fn claude_input_route_returns_the_receipt_and_dedupes_a_retried_request() 
         )
     );
 }
+
+#[tokio::test]
+async fn claude_input_route_rejects_a_new_request_while_busy_with_the_reason() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let starts = Arc::new(AtomicUsize::new(0));
+    let (state, owner, token) = route_fixture(data.path(), &starts).await;
+    let id = state
+        .structured_session_manager()
+        .create_session(
+            &owner,
+            workspace.path().to_str().unwrap(),
+            Some("claude"),
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .id;
+    let input = format!("/api/structured/sessions/{id}/input");
+    let send = |text: &str| serde_json::json!({"text": text, "fallbackToMessage": true, "requestId": Uuid::new_v4().to_string()});
+    let first = route_json(&state, &token, "POST", &input, Some(send("hello\n"))).await;
+    let busy = route_json(&state, &token, "POST", &input, Some(send("again\n"))).await;
+    assert_eq!(
+        (first.0, busy, starts.load(Ordering::SeqCst)),
+        (
+            axum::http::StatusCode::ACCEPTED,
+            (
+                axum::http::StatusCode::CONFLICT,
+                serde_json::json!({"error": "Session is busy; interrupt the current turn before sending another message"})
+            ),
+            1
+        )
+    );
+}

@@ -772,14 +772,14 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
       let checkingStoredReceipt = false;
       const signal = AbortSignal.any([request.controller.signal, environmentSignalRef.current]);
       const acceptedReceipt = receipt => isAcceptedReceipt(receipt, requestId, claudeReceipts);
-      const accept = async receipt => {
+      const accept = async (receipt, legacy = !sendReceipts) => {
         if (sendReceipts) await composerStore.confirmIntent(requestId);
         if (!current()) return { accepted: false, stale: true };
         if (runtime === 'codex' && ['accepted', 'running'].includes(receipt?.status) && !completedTurnsRef.current.has(receipt.turnId)) { activeTurnRef.current = receipt.turnId; setIsStreaming(true); }
         setMessages(previous => {
-          if (!sendReceipts && previous.slice(insertAt).some(existing => existing.role === 'user' && existing.content === message && existing.messageId)) return previous;
+          if (legacy && previous.slice(insertAt).some(existing => existing.role === 'user' && existing.content === message && existing.messageId)) return previous;
           return mergeUserMessage(previous, {
-          role: 'user', content: message, ...(!sendReceipts ? { legacyPending: true } : {}),
+          role: 'user', content: message, ...(legacy ? { legacyPending: true } : {}),
           ...(receipt ? { requestId: receipt.requestId, messageId: receipt.messageId, turnId: receipt.turnId, seq: receipt.acceptedSeq } : {}),
         }, insertAt);
         });
@@ -814,10 +814,16 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
         if (!response.ok) {
           const payload = await response.json().catch(() => null);
           const error = new Error(payload?.error || `Message was not accepted (${response.status}).`);
-          error.rejected = !(response.status >= 500); throw error;
+          error.rejected = !(response.status >= 500);
+          // A rejected Claude send (busy, or a launch that failed after the message was
+          // saved) is retried as a new send, never answered from the saved receipt.
+          if (claudeReceipts && error.rejected) await composerStore.confirmIntent(requestId);
+          throw error;
         }
         const receipt = sendReceipts ? await response.json() : null;
         if (!current()) return { accepted: false, stale: true };
+        // An older host accepts Claude messages without returning a receipt.
+        if (claudeReceipts && receipt?.status === 'accepted' && receipt.requestId === undefined) return await accept(null, true);
         if (sendReceipts && !acceptedReceipt(receipt)) throw new Error('Invalid message receipt or image manifest');
         return await accept(receipt);
       } catch (error) {
