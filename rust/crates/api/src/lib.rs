@@ -11836,8 +11836,9 @@ exit 1
         let connection = tokio_tungstenite::connect_async(request).await;
         task.abort();
         upstream_task.abort();
+        // Observers are refused by the pairing permissions before the preview proxy runs.
         assert!(
-            matches!(connection,Err(tungstenite::Error::Http(response)) if response.status()==StatusCode::FORBIDDEN)
+            matches!(connection,Err(tungstenite::Error::Http(response)) if response.status()==StatusCode::UNAUTHORIZED)
         );
     }
 

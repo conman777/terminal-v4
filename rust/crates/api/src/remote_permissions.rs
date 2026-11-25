@@ -131,7 +131,8 @@ impl Capabilities {
                     tail == ["native-history", "import"] && method == "POST" && self.file_write
                 }
             }
-            ["preview", ..] => read || self.terminal_input,
+            // A proxied preview reaches any local port, so observers cannot browse it.
+            ["preview", ..] => self.terminal_input,
             ["api", "preview"] => read,
             ["api", "preview", "session"] => false,
             ["api", "preview", _, "cookies" | "proxy-logs" | "storage" | "process-logs"]
@@ -332,6 +333,24 @@ mod tests {
         assert!(transfer.allows_http("DELETE", "/api/transfers/record-id"));
         assert!(!transfer.allows_http("POST", "/api/transfers"));
         assert!(!transfer.allows_http("POST", "/api/transfers/record-id/complete"));
+    }
+    #[test]
+    fn proxied_preview_pages_require_terminal_input() {
+        let observer = Capabilities::observer();
+        let input_only = Capabilities {
+            terminal_input: true,
+            ..Capabilities::observer()
+        };
+        for method in ["GET", "HEAD", "POST"] {
+            for path in ["/preview/3000/", "/preview/22/admin"] {
+                assert!(!observer.allows_http(method, path), "{method} {path}");
+                assert!(input_only.allows_http(method, path), "{method} {path}");
+                assert!(
+                    Capabilities::operator().allows_http(method, path),
+                    "{method} {path}"
+                );
+            }
+        }
     }
     #[test]
     fn desktop_view_can_start_and_stop_but_cannot_send_input() {
