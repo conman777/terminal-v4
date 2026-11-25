@@ -56,7 +56,6 @@ import { MountOnFirstOpen } from './components/MountOnFirstOpen';
 import { LazyPanel } from './components/LazyPanel';
 import { lazyWithChunkRecovery } from './utils/lazyWithChunkRecovery';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import './ProTerminalEmpty.css';
 import './ProUI.css';
 import { WorkspacePanel } from './components/WorkspacePanel';
 import { WorkspaceToolsPanel } from './components/WorkspaceToolsButton';
@@ -1746,13 +1745,6 @@ function AppContent({ serverControl }) {
     setShowAddProjectModal(true);
   }, []);
 
-  // Opens the new-task composer only; the current conversation stays untouched in the sidebar.
-  const handleStartProjectChat = useCallback((folderPath) => {
-    if (typeof folderPath === 'string' && folderPath) setWorkspaceDraftPath(folderPath);
-    setShowWorkspaceStart(true);
-    if (!folderPath) setShowAddProjectModal(true);
-  }, []);
-
   const handleAddProjectSelect = useCallback((folderPath) => {
     setWorkspaceDraftPath(folderPath);
     addSidebarProject(folderPath);
@@ -2141,7 +2133,6 @@ function AppContent({ serverControl }) {
                         onWorkspaceResponseChange={handleWorkspaceResponseChange}
                         onSelectHistorySession={handleSelectHistorySession}
                         onStartWorkspaceTask={handleRequestNewSession}
-                        onStartProjectChat={handleStartProjectChat}
                         projects={sidebarProjects}
                         recentFolders={recentFolders}
                         layout={legacyLayout}

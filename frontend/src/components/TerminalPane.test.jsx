@@ -1727,7 +1727,7 @@ describe('TerminalPane', () => {
     const renderCodex = (id, overrides = {}) => {
       const props = buildProps({ pane: { id: 'pane-1', sessionId: id }, sessions: [codexSession(id)], sessionAiTypes: {},
         projects: [{ path: '/repo/other', name: 'Other project' }], recentFolders: ['/repo/current'],
-        onStartProjectChat: vi.fn(), onStartWorkspaceTask: vi.fn(), ...overrides });
+        onStartWorkspaceTask: vi.fn(), ...overrides });
       return { props, view: render(<TerminalPane {...props} />) };
     };
     const modelTrigger = () => screen.findByRole('button', { name: /^Codex model GPT-5\.5/ });
