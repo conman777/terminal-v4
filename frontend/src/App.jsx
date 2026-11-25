@@ -1182,14 +1182,18 @@ function AppContent({ serverControl }) {
 
   // Opening a push notification lands on its thread, whether it launched the app or not.
   const [launchThread, setLaunchThread] = useState(() => takeLaunchThread());
-  const openNotificationThreadRef = useRef(handleSelectHistorySession);
-  openNotificationThreadRef.current = handleSelectHistorySession;
+  const openNotificationThread = useCallback(async (sessionId) => {
+    await handleSelectHistorySession(sessionId);
+    if (isMobile) setMobileView('terminal');
+  }, [handleSelectHistorySession, isMobile]);
+  const openNotificationThreadRef = useRef(openNotificationThread);
+  openNotificationThreadRef.current = openNotificationThread;
   useEffect(() => onNotificationThread(id => { void openNotificationThreadRef.current(id); }), []);
   useEffect(() => {
     if (!launchThread || loadingSessions || sessionLoadError) return;
     setLaunchThread(null);
-    void handleSelectHistorySession(launchThread);
-  }, [launchThread, loadingSessions, sessionLoadError, handleSelectHistorySession]);
+    void openNotificationThread(launchThread);
+  }, [launchThread, loadingSessions, sessionLoadError, openNotificationThread]);
   useEffect(() => startPresenceReporting(), []);
 
   const handleSelectHistoryResult = useCallback(async row => {

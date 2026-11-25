@@ -120,11 +120,22 @@ export async function reportPresence(visible, env = browser()) {
   await pushRequest('/api/push/presence', { method: 'POST', body: { endpoint: subscription.endpoint, visible } }).catch(() => {});
 }
 
+// Keeps this device's flag and the server's copy in step with the browser's real subscription:
+// a lapsed one clears the flag (so in-page notices return), a live one is re-sent in case the
+// server dropped it.
+export async function syncPushSubscription(env = browser()) {
+  if (!pushSubscribedHere()) return;
+  const subscription = await currentPushSubscription(env).catch(() => null);
+  if (!subscription) { rememberSubscribed(false); return; }
+  const { endpoint, keys } = subscription.toJSON();
+  await pushRequest('/api/push/subscription', { method: 'PUT', body: { endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } } }).catch(() => {});
+}
+
 export function startPresenceReporting(env = browser()) {
   const doc = env.window?.document;
   if (!doc) return () => {};
   const report = () => reportPresence(doc.visibilityState === 'visible', env);
-  report();
+  syncPushSubscription(env).then(report, report);
   const timer = env.window.setInterval(() => { if (doc.visibilityState === 'visible') report(); }, PRESENCE_INTERVAL_MS);
   doc.addEventListener('visibilitychange', report);
   env.window.addEventListener('pagehide', report);

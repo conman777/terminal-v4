@@ -4,7 +4,7 @@ const apiFetch = vi.fn();
 vi.mock('./api', () => ({ apiFetch: (...args) => apiFetch(...args) }));
 
 const {
-  disablePush, enablePush, onNotificationThread, pushSubscribedHere, pushSupport, takeLaunchThread, urlBase64ToUint8Array,
+  disablePush, enablePush, onNotificationThread, pushSubscribedHere, pushSupport, syncPushSubscription, takeLaunchThread, urlBase64ToUint8Array,
 } = await import('./pushNotifications');
 
 const PUBLIC_KEY = 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4';
@@ -100,5 +100,25 @@ describe('onNotificationThread', () => {
     listener({ data: { type: 'v4-open-thread', sessionId: 3 } });
     stop();
     expect([opened, serviceWorker.removeEventListener.mock.calls.length]).toEqual([['s1'], 1]);
+  });
+});
+
+describe('syncPushSubscription', () => {
+  it('clears the flag when the browser subscription has lapsed', async () => {
+    const { env } = environment({ permission: 'granted' });
+    localStorage.setItem('tv4PushSubscribed', 'on');
+    await syncPushSubscription(env);
+    expect([pushSubscribedHere(), apiFetch.mock.calls.length]).toEqual([false, 0]);
+  });
+
+  it('re-sends a live subscription so a server that dropped it hears it again', async () => {
+    apiFetch.mockImplementation(() => json({ subscriptions: 1 }));
+    const { env, subscription } = environment({ permission: 'granted' });
+    env.navigator.serviceWorker.getRegistration = vi.fn(async () => ({ pushManager: { getSubscription: async () => subscription } }));
+    localStorage.setItem('tv4PushSubscribed', 'on');
+    await syncPushSubscription(env);
+    expect([pushSubscribedHere(), apiFetch.mock.calls]).toEqual([true, [
+      ['/api/push/subscription', { method: 'PUT', home: true, body: { endpoint: subscription.endpoint, keys: { p256dh: 'p', auth: 'a' } } }],
+    ]]);
   });
 });
