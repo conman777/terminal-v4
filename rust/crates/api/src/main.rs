@@ -1,9 +1,27 @@
+use std::time::Duration;
 use terminal_v4_api::{app, ApiState};
 use terminal_v4_core::AppConfig;
 use tracing_subscriber::EnvFilter;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+// The Mac app force-kills the server 15 seconds after SIGTERM. Cleanup,
+// connection drain and runtime teardown together stay inside that window, so
+// shutdown ends on our terms; agents it cannot stop in time are swept on the
+// next start.
+const SHUTDOWN_CLEANUP_BUDGET: Duration = Duration::from_secs(10);
+const SHUTDOWN_DRAIN_BUDGET: Duration = Duration::from_secs(2);
+const RUNTIME_SHUTDOWN_BUDGET: Duration = Duration::from_secs(1);
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(run());
+    // Blocking work still running (a stuck file or process call) must not hold the exit.
+    runtime.shutdown_timeout(RUNTIME_SHUTDOWN_BUDGET);
+    result
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if arguments
         .first()
@@ -45,12 +63,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(address = %config.bind_addr(), "Rust API listening");
 
     let shutdown_state = state.clone();
-    axum::serve(listener, app(state))
-        .with_graceful_shutdown(async move {
-            shutdown_signal().await;
-            terminal_v4_api::shutdown_services(&shutdown_state).await;
-        })
-        .await?;
+    let (cleaned, cleanup_done) = tokio::sync::oneshot::channel();
+    let server = axum::serve(listener, app(state)).with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        if tokio::time::timeout(
+            SHUTDOWN_CLEANUP_BUDGET,
+            terminal_v4_api::shutdown_services(&shutdown_state),
+        )
+        .await
+        .is_err()
+        {
+            tracing::warn!("Shutdown cleanup did not finish in time; leftover agents are stopped on the next start");
+        }
+        let _ = cleaned.send(());
+    });
+    // Graceful shutdown otherwise waits for every open request, including a
+    // stalled client or a long-held approval call.
+    let drain_deadline = async {
+        if cleanup_done.await.is_ok() {
+            tokio::time::sleep(SHUTDOWN_DRAIN_BUDGET).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        result = server => result?,
+        () = drain_deadline => tracing::warn!("Open connections did not close in time; exiting"),
+    }
 
     Ok(())
 }
