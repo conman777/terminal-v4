@@ -22,6 +22,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use uuid::Uuid;
 
 mod history;
+mod selective_commit;
 
 const PATCH_LIMIT: usize = 200_000;
 const LIST_LIMIT: usize = 2_000_000;
@@ -977,6 +978,8 @@ struct CommitInput {
     message: String,
     #[serde(default)]
     push: bool,
+    /// Commit only these paths; everything is staged and committed when omitted.
+    files: Option<Vec<String>>,
 }
 async fn commit_route(
     State(state): State<AppState>,
@@ -984,7 +987,12 @@ async fn commit_route(
     Json(input): Json<CommitInput>,
 ) -> Result<Json<Value>, ApiError> {
     authorize_workspace_path(&state, &user, &input.path).await?;
-    let (commit, branch) = commit_all(&input.path, &input.message).await?;
+    let (commit, branch) = match &input.files {
+        Some(files) => {
+            selective_commit::commit_selected(&input.path, &input.message, files).await?
+        }
+        None => commit_all(&input.path, &input.message).await?,
+    };
     let pushed = if input.push {
         Some(push_branch(&input.path).await?)
     } else {
