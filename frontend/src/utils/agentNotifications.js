@@ -1,3 +1,5 @@
+import { pushSubscribedHere } from './pushNotifications';
+
 const KEY = 'tv4AgentNotifications';
 const MIN_WORK_MS = 5000;
 const BODIES = { finished: 'Finished and ready for you.', approval: 'Needs your approval or an answer.' };
@@ -20,6 +22,8 @@ export async function requestAgentNotifications() {
 // A system notification for agent work, shown only while the user is looking elsewhere.
 export function notifyAgent(kind, title) {
   if (!agentNotificationsEnabled() || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  // A device subscribed to push already hears about this from the server.
+  if (pushSubscribedHere()) return;
   if (document.visibilityState === 'visible' && document.hasFocus()) return;
   try { new Notification(title || 'Terminal v4', { body: BODIES[kind] || BODIES.finished, tag: `${kind}:${title}` }); } catch { /* notifications unavailable */ }
 }

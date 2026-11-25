@@ -20,6 +20,14 @@ describe('notifyAgent', () => {
     notifyAgent('finished', 'Fix login');
     expect(shown).toEqual([['Fix login', 'Finished and ready for you.'], ['Fix login', 'Needs your approval or an answer.']]);
   });
+
+  it('leaves the notice to push when this device is subscribed, so it is not shown twice', () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    setAgentNotificationsEnabled(true);
+    localStorage.setItem('tv4PushSubscribed', 'on');
+    notifyAgent('approval', 'Fix login');
+    expect(shown).toEqual([]);
+  });
 });
 
 describe('busyTransitions', () => {

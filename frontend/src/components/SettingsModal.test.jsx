@@ -269,7 +269,7 @@ describe('SettingsModal', () => {
       within(within(nav).getByRole('group', { name: 'General' }))
         .getAllByRole('button')
         .map(btn => btn.textContent)
-    ).toEqual(['Workspace', 'Terminal', 'Interface', 'Keyboard shortcuts']);
+    ).toEqual(['Workspace', 'Terminal', 'Interface', 'Notifications', 'Keyboard shortcuts']);
 
     expect(
       within(within(nav).getByRole('group', { name: 'Agents' }))
