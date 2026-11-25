@@ -1399,6 +1399,32 @@ impl AppState {
         Ok(())
     }
 
+    /// Like `validate_auth_generation`, but the token's account must also exist.
+    pub(crate) fn validate_account_generation(
+        &self,
+        user_id: &str,
+        generation: i64,
+    ) -> Result<(), String> {
+        let connection = self.lock_db()?;
+        let (exists, current): (bool, i64) = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM users WHERE id = ?1),
+                        COALESCE((SELECT generation FROM auth_generations WHERE user_id = ?1), 0)",
+                params![user_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|error| error.to_string())?;
+        #[cfg(test)]
+        let exists = exists || crate::auth::is_test_account(&self.inner.config.jwt_secret, user_id);
+        if !exists {
+            return Err("Unknown account".into());
+        }
+        if current != generation {
+            return Err("Token has been revoked".into());
+        }
+        Ok(())
+    }
+
     #[cfg(unix)]
     pub(crate) fn accept_with_local_authority<T, E>(
         &self,
