@@ -1,6 +1,5 @@
-# Dependencies
-node_modules/
-package-lock.json
+# Dependencies (no trailing slash, so symlinked node_modules in worktrees are ignored too)
+node_modules
 
 # Environment variables
 .env

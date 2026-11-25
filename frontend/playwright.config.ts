@@ -6,7 +6,7 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
   workers: process.env.CI ? 1 : undefined,
-  reporter: 'html',
+  reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'html',
   use: {
     baseURL: process.env.BASE_URL || 'http://localhost:3020',
     trace: 'on-first-retry',
@@ -17,7 +17,6 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'] },
     },
   ],
-  // Use production server at localhost:3020 instead of starting dev server
-  // Set BASE_URL=http://localhost:5173 to use dev server instead
-  webServer: process.env.BASE_URL ? undefined : undefined,
+  // No webServer: specs run against BASE_URL (default: a server already on
+  // 3020). `npm run test:e2e:isolated` starts a throwaway server and sets it.
 });

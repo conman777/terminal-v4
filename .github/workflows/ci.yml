@@ -1,0 +1,156 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      e2e_specs:
+        description: Playwright spec paths (relative to frontend/) for the isolated e2e job
+        required: false
+        default: e2e/local-testing.spec.ts
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '22.23.1'
+  RUST_TOOLCHAIN: '1.99.1'
+  CARGO_TERM_COLOR: always
+
+jobs:
+  frontend-unit:
+    name: Frontend unit tests and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm --prefix frontend ci
+      - run: npm run test:browser-runtime
+      - run: npm run test:providers
+      - run: npm run test:local-dev
+      - run: npm run frontend:test
+      - run: npm run frontend:build
+
+  frontend-lint:
+    name: Frontend lint (non-blocking)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # TODO: make blocking once the existing warnings are triaged.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm --prefix frontend ci
+      - run: npm --prefix frontend run lint
+
+  frontend-browser:
+    name: Frontend browser tests (Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm --prefix frontend ci
+      - name: Cache managed browser runtime
+        uses: actions/cache@v4
+        with:
+          path: .runtime/browser
+          key: browser-runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/prepare-browser-runtime.cjs') }}
+      - name: Install Chromium system libraries
+        working-directory: frontend
+        run: npx playwright install-deps chromium
+      - run: npm run browser:install
+      - name: Run browser tests
+        run: npm run frontend:test:browser
+        env:
+          V4_BROWSER_TEST_WORKERS: '2'
+
+  rust:
+    name: Rust fmt, clippy and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+      # Workspace browser integration tests drive the app-owned Chromium runtime.
+      - run: npm ci --ignore-scripts
+      - name: Cache managed browser runtime
+        uses: actions/cache@v4
+        with:
+          path: .runtime/browser
+          key: browser-runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/prepare-browser-runtime.cjs') }}
+      - name: Install Chromium system libraries
+        run: npx playwright install-deps chromium
+      - run: npm run browser:install
+      - run: npm run rust:fmt:check
+      - name: Clippy (non-blocking)
+        # TODO: make blocking with `-- -D warnings` once the existing warnings are fixed.
+        continue-on-error: true
+        run: npm run rust:clippy
+      - run: npm run rust:test
+
+  e2e-isolated:
+    name: E2E against an isolated server (manual)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - run: npm --prefix frontend ci
+      - name: Install Playwright Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Run e2e specs
+        env:
+          E2E_SPECS: ${{ inputs.e2e_specs }}
+        # Word splitting on E2E_SPECS is intended: it is a list of spec paths.
+        run: npm run test:e2e:isolated -- $E2E_SPECS --workers=1
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: frontend/playwright-report
+          retention-days: 7

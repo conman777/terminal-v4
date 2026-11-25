@@ -1,8 +1,7 @@
 import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
-import { chromium } from '@playwright/test';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { managedChromiumPath } from '../test/managedChromium';
+import { launchSharedChromium } from '../test/sharedChromium';
 
 let browser, server, origin;
 beforeAll(async () => {
@@ -45,7 +44,7 @@ beforeAll(async () => {
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({ executablePath: await managedChromiumPath(), headless: true });
+  browser = await launchSharedChromium();
 }, 60000);
 afterAll(async () => {
   await browser?.close();
