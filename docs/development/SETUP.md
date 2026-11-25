@@ -584,8 +584,11 @@ Port 443 on this Mac already forwards to another service, so V4 uses 8443:
 4. On the phone, open `https://<device>.ts.net:8443` and sign in again. It is a new
    origin, so the old sign-in and saved settings from the `:8080` address do not
    carry over.
-5. Once everything works over HTTPS, you can remove the old route with
-   `tailscale serve --http=8080 off`.
+5. Add V4 to the Home Screen from that address (see below) and sign in once more
+   inside the installed app. On iOS it keeps its own storage, separate from Safari.
+6. Once everything works over HTTPS, remove the old route with
+   `tailscale serve --http=8080 off` (check the exact form with
+   `tailscale serve --help` first), and update the phone URL in `CLAUDE.md`.
 
 ### Phone app and push notifications
 
@@ -607,8 +610,11 @@ them with the app page.
   notification carries the thread title and what it needs, never tool input. Each
   thread sends at most one notification every 30 seconds. An approval or question
   that lands inside that window is sent when the window ends, unless you answer it
-  first. A device that is on screen (it reports this every 20 seconds) is skipped.
-  Tapping a notification opens its thread.
+  first. A device that is on screen (it reports this every 20 seconds) is skipped,
+  but other devices are not, so the phone still hears about a finished turn while
+  you are at the Mac. Delegated child threads notify like any other thread. Tapping
+  a notification opens its thread. Rejected pushes are logged with the push
+  service's host and HTTP status, and "Send a test" shows that answer.
 - **Server side.** The VAPID key lives at `<data dir>/web-push/vapid-private.pem`
   (0600, created once). If it is damaged the server reports an error and does not
   make a new one, because a new key would cut off every subscribed device. Device
