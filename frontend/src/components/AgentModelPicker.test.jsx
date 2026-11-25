@@ -74,6 +74,46 @@ describe('AgentModelPicker', () => {
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
   });
 
+  it('continues a thread in another ready provider only after a confirm step, leaving the current model alone', async () => {
+    const structured = { capabilities: { structured: true }, runtime: 'native' };
+    apiFetchMock.mockResolvedValue({ ok: true, json: async () => ({ agents: [
+      { ...CATALOG.agents[0], ...structured },
+      { ...CATALOG.agents[1], ...structured, authenticated: true, status: 'ready' },
+      { id: 'gemini', label: 'Gemini', available: false, ...structured, models: [] },
+    ] }) });
+    const onChange = vi.fn();
+    let finish;
+    const onContinueIn = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+    render(<AgentModelPicker compact agentId="codex" syncSelection={false} value={{ model: 'gpt-5.5', reasoning: 'high' }} onChange={onChange} onContinueIn={onContinueIn} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Codex model GPT-5.5/ }));
+    const tabs = screen.getByRole('tablist', { name: 'Providers (another provider continues in a new thread)' });
+    expect([...tabs.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)).toEqual(['Codex', 'Claude Code']);
+    fireEvent.click(screen.getByRole('tab', { name: 'Claude Code' }));
+    expect(screen.queryByRole('option', { name: 'GPT-5.5' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('option', { name: 'Opus' }));
+    expect(onContinueIn).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Continue in Claude Code' }));
+    expect(screen.getByRole('button', { name: 'Starting…' })).toBeDisabled();
+    finish();
+    await waitFor(() => expect(screen.getByRole('option', { name: 'GPT-5.5' })).toBeInTheDocument());
+    expect({ continued: onContinueIn.mock.calls, changed: onChange.mock.calls }).toEqual({
+      continued: [[{ agentId: 'claude', selection: { model: 'opus', reasoning: 'high', available: true } }]],
+      changed: [],
+    });
+  });
+
+  it('keeps the confirm open with the reason when continuing fails', async () => {
+    const structured = { capabilities: { structured: true }, runtime: 'native' };
+    apiFetchMock.mockResolvedValue({ ok: true, json: async () => ({ agents: CATALOG.agents.map(agent => ({ ...agent, ...structured })) }) });
+    const onContinueIn = vi.fn().mockRejectedValue(new Error('Claude Code is not signed in.'));
+    render(<AgentModelPicker compact agentId="codex" syncSelection={false} value={{ model: 'gpt-5.5', reasoning: 'high' }} onChange={vi.fn()} onContinueIn={onContinueIn} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Codex model GPT-5.5/ }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Claude Code' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Sonnet' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue in Claude Code' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Claude Code is not signed in.');
+  });
+
   it.each([false, true])('suppresses unsupported speed controls with menuControls=%s', async menuControls => {
     const onChange = vi.fn();
     render(<AgentModelPicker compact menuControls={menuControls} showSpeed={false} agentId="codex" syncSelection={false}

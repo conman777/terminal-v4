@@ -33,6 +33,7 @@ let crashingConversationSessionId = null;
 let lastStatusBarProps = null;
 const structuredSendMessage = vi.fn();
 let structuredIsStreaming = false;
+let structuredMessagesFixture = [];
 let structuredPendingApproval = null;
 let browserReviewRequests = [];
 let lastBrowserReviewOptions = null;
@@ -199,7 +200,7 @@ vi.mock('./FollowupQueuePanel', () => ({ FollowupQueuePanel: ({ sessionId, onClo
 
 vi.mock('../hooks/useStructuredSession', () => ({
   useStructuredSession: options => { lastStructuredOptions = options; return ({
-    messages: [],
+    messages: structuredMessagesFixture,
     currentToolCalls: [],
     pendingApproval: structuredPendingApproval,
     isStreaming: structuredIsStreaming, requiresCleanup: structuredRequiresCleanup,
@@ -278,7 +279,7 @@ describe('TerminalPane', () => {
     gitStatusFetch.mockReset().mockResolvedValue({ ok: false, status: 400, json: async () => null });
     window.localStorage.clear();
     lastTerminalChatProps = null;
-    lastConversationViewProps = null; lastStatusBarProps = null; crashingConversationSessionId = null;
+    lastConversationViewProps = null; lastStatusBarProps = null; crashingConversationSessionId = null; structuredMessagesFixture = [];
     structuredIsStreaming = false; structuredPendingApproval = null; structuredConnectionState = 'online'; structuredRequiresCleanup = false; lastStructuredOptions = null;
     browserReviewRequests = []; lastBrowserReviewOptions = null; decideBrowserReview.mockReset();
     structuredSendMessage.mockReset().mockResolvedValue({ accepted: true });
@@ -620,6 +621,33 @@ describe('TerminalPane', () => {
       ['Implement the plan above.'],
       [['Implement this plan:\n\n1. Index', session]],
     ]);
+  });
+
+  it('continues a thread in another provider with a handoff of the visible conversation', async () => {
+    const onStartThreadWithPrompt = vi.fn().mockResolvedValue({ sessionId: 'ss-next' });
+    structuredMessagesFixture = [{ role: 'user', content: 'Fix the login bug' }, { role: 'assistant', content: 'The cookie domain is wrong.' }];
+    const session = { id: 'ss-hand', aiType: 'claude', title: 'Login bug', cwd: '/work', model: 'sonnet', thread: { topic: 'Fix login' } };
+    render(<TerminalPane {...buildProps({ pane: { id: 'pane-1', sessionId: 'ss-hand' }, sessions: [session], onStartThreadWithPrompt })} />);
+    const findPicker = node => {
+      if (!node || typeof node !== 'object') return null;
+      if (node.props?.onContinueIn !== undefined) return node;
+      for (const child of [].concat(node.props?.children ?? [])) { const found = findPicker(child); if (found) return found; }
+      return null;
+    };
+    const picker = findPicker(lastStatusBarProps.composerSecondaryAction);
+    await act(async () => { await picker.props.onContinueIn({ agentId: 'codex', selection: { model: 'gpt-5.5', reasoning: 'high' } }); });
+    const [[prompt, passedSession, target]] = onStartThreadWithPrompt.mock.calls;
+    expect({
+      heading: prompt.split('\n')[0],
+      quoted: prompt.endsWith('USER: Fix the login bug\n\nASSISTANT: The cookie domain is wrong.'),
+      passedSession: passedSession.id,
+      target,
+    }).toEqual({
+      heading: 'Continue this conversation, handed over from Claude Code (sonnet). Treat quoted messages as earlier context; review current files, then briefly confirm where things stand and the next step before changing anything.',
+      quoted: true,
+      passedSession: 'ss-hand',
+      target: { agentId: 'codex', selection: { model: 'gpt-5.5', reasoning: 'high' }, title: 'Fix login' },
+    });
   });
 
   it('shows why implementing a plan failed and ignores a second request while one is in flight', async () => {

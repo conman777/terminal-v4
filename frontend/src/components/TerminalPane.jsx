@@ -28,6 +28,7 @@ import { getAiInitialCommand, getAiTypeOptions, inferSessionAiType } from '../ut
 import { useReadyAiOptions } from '../hooks/useReadyAiOptions';
 import { getPreferredSessionTopic, isMeaningfulSessionTopic } from '../utils/sessionTopic';
 import { isStructuredSessionId, getStructuredAgentLabel, getComposerPlaceholder, getStructuredModelAgentId } from '../utils/structuredSessions';
+import { buildThreadHandoff } from '../utils/nativeHandoff';
 import { buildMentionThreads } from './composer-context/mentionThreads';
 import { TerminalAddToChat, useTerminalAddToChat } from './composer-context/TerminalAddToChat';
 import { resolveTerminalOwner } from './composer-context/addToChatState';
@@ -926,6 +927,12 @@ const TerminalPaneContent = function TerminalPaneContent({
   const handleImplementPlanInNewThread = useCallback(plan => {
     onStartThreadWithPrompt?.(`Implement this plan:\n\n${plan}`, currentSession);
   }, [currentSession, onStartThreadWithPrompt]);
+  // "Continue in…": hand this conversation to a new thread on another provider, linked as a fork.
+  const handleContinueIn = useCallback(async ({ agentId, selection }) => {
+    const title = currentSession?.thread?.topic || currentSession?.title || '';
+    const prompt = buildThreadHandoff({ sourceLabel: getStructuredAgentLabel(currentSession), sourceModel: currentSession?.model || '', title, workspacePath: currentSession?.cwd || '', messages: structuredMessages });
+    await onStartThreadWithPrompt(prompt, currentSession, { agentId, selection, title });
+  }, [currentSession, onStartThreadWithPrompt, structuredMessages]);
 
   const handleRunScript = useCallback(script => {
     createSession?.({ cwd: sessionCwd, title: script.name, initialCommand: script.command })
@@ -1658,7 +1665,8 @@ const TerminalPaneContent = function TerminalPaneContent({
                     {composerModelAgentId ? <div className="workspace-start-model composer-model-slot" aria-busy={modelUpdatePending ? 'true' : undefined}>
                       <AgentModelPicker compact composerTrigger agentId={composerModelAgentId} syncSelection={false} disabled={modelChangeDisabled} showSpeed={isCodexSession}
                         value={currentSession?.model ? { model: currentSession.model, reasoning: currentSession.reasoning || '', ...(isCodexSession ? serviceTierEntry(currentSession.serviceTier) : {}) } : null}
-                        onChange={handleSelectModel} settings={accessSettings} />
+                        onChange={handleSelectModel} settings={accessSettings}
+                        onContinueIn={onStartThreadWithPrompt && isStructuredSession && currentSession?.cwd ? handleContinueIn : null} />
                     </div> : isStructuredSession && <span className="session-composer-context">{getStructuredAgentLabel(currentSession)}{currentSession?.model ? ` · ${currentSession.model}` : ''}</span>}
                   </div>
                 )}

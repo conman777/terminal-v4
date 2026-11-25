@@ -4,7 +4,9 @@ import './AgentModelPicker.css';
 
 const reasoningLabel = level => level === 'xhigh' ? 'Extra high' : level ? level.charAt(0).toUpperCase() + level.slice(1) : 'Default';
 
-export function AgentModelMenu({ agent, agentId = 'codex', providers = [], onSelectProvider, showSpeed = agentId === 'codex' || agent?.runtime === 'codex', selection, reasoningLevels, loading, error, disabled, onRetry, onSelectModel, onChange }) {
+// `handoff` is set while browsing another provider from inside a thread: picking a model there
+// asks to continue the conversation in a new thread instead of switching in place.
+export function AgentModelMenu({ agent, agentId = 'codex', providers = [], onSelectProvider, showSpeed = agentId === 'codex' || agent?.runtime === 'codex', selection, reasoningLevels, loading, error, disabled, onRetry, onSelectModel, onChange, handoff = null, handoffAvailable = false }) {
   const [view, setView] = useState('models');
   const [search, setSearch] = useState('');
   const [customModel, setCustomModel] = useState('');
@@ -65,7 +67,7 @@ export function AgentModelMenu({ agent, agentId = 'codex', providers = [], onSel
 
   return <div className="agent-model-menu" ref={rootRef} onKeyDown={handleKeys}>
     {view === 'models' && providers.length > 1 && onSelectProvider && (
-      <div className="agent-model-provider-strip" role="tablist" aria-label="Providers">
+      <div className="agent-model-provider-strip" role="tablist" aria-label={handoffAvailable ? 'Providers (another provider continues in a new thread)' : 'Providers'}>
         {providers.map(provider => (
           <button
             key={provider.id}
@@ -81,11 +83,26 @@ export function AgentModelMenu({ agent, agentId = 'codex', providers = [], onSel
         ))}
       </div>
     )}
-    {view === 'models' ? <label className="agent-model-menu-search">
+    {handoff && view === 'models' && <div className="agent-model-handoff" role="group" aria-label={`Continue in ${providerLabel}`}>
+      {handoff.pending ? <>
+        <strong>Continue in {providerLabel}?</strong>
+        <p>Starts a new {providerLabel} thread{handoff.pending.label ? ` on ${handoff.pending.label}` : ''} with a summary of this conversation. This thread stays as it is.</p>
+        {handoff.error && <p role="alert" className="agent-model-handoff-error">{handoff.error}</p>}
+        <div className="agent-model-handoff-actions">
+          <button type="button" className="agent-model-handoff-confirm" disabled={handoff.busy} onClick={handoff.onConfirm}>{handoff.busy ? 'Starting…' : `Continue in ${providerLabel}`}</button>
+          <button type="button" disabled={handoff.busy} onClick={handoff.onCancel}>Back</button>
+        </div>
+      </> : <>
+        <strong>Continue in {providerLabel}</strong>
+        <p>Pick a model to hand this conversation to a new {providerLabel} thread.</p>
+        {!loading && !agent?.models?.length && <button type="button" className="agent-model-handoff-default" disabled={disabled} onClick={() => onSelectModel({ id: '' })}>Use {providerLabel} default model</button>}
+      </>}
+    </div>}
+    {handoff?.pending && view === 'models' ? null : view === 'models' ? <label className="agent-model-menu-search">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
       <input ref={searchRef} type="search" aria-label={`Search ${providerLabel} models`} placeholder="Search models…" value={search} onChange={event => setSearch(event.target.value)} />
     </label> : <button type="button" className="agent-model-menu-back" onClick={back}><span aria-hidden="true">‹</span> {title}</button>}
-    {view === 'custom' ? <div className="agent-model-menu-custom">
+    {handoff?.pending && view === 'models' ? null : view === 'custom' ? <div className="agent-model-menu-custom">
       <label>Custom model ID<input aria-label="Custom model ID" value={customModel} onChange={event => setCustomModel(event.target.value)} maxLength={200} placeholder="provider/model" /></label>
       <button type="button" disabled={disabled || !agent || !customModel.trim()} onClick={() => { onSelectModel({ id: customModel.trim() }); setCustomModel(''); back(); }}>Use custom model</button>
     </div> : <div className="agent-model-menu-list" role="listbox" aria-label={title} aria-busy={loading || undefined}>
@@ -97,7 +114,7 @@ export function AgentModelMenu({ agent, agentId = 'codex', providers = [], onSel
       {!loading && !error && !options.length && <p className="agent-model-menu-state">{search ? 'No models match your search.' : 'No models available.'}</p>}
     </div>}
     {error && <div className="agent-model-menu-error" role="alert">{error}<button type="button" onClick={onRetry}>Try again</button></div>}
-    <div className="agent-model-menu-footer">
+    {!handoff && <div className="agent-model-menu-footer">
       <button type="button" aria-label={`Reasoning: ${reasoningLabel(selection?.reasoning)}`} aria-pressed={view === 'reasoning'} disabled={isDisabled || !selection || !reasoningLevels.length} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setSearch(''); setView('reasoning'); }}>
         <span>Reasoning</span> {reasoningLabel(selection?.reasoning)} <span aria-hidden="true">⌄</span>
       </button>
@@ -105,6 +122,6 @@ export function AgentModelMenu({ agent, agentId = 'codex', providers = [], onSel
         <span>Speed</span> {speed?.label || 'Default'} <span aria-hidden="true">⌄</span>
       </button>}
       {agent && <button type="button" aria-label="Enter custom model ID" disabled={disabled} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setView('custom'); }}>Custom model…</button>}
-    </div>
+    </div>}
   </div>;
 }

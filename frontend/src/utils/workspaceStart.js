@@ -101,7 +101,7 @@ export async function startWorkspacePrompt(prompt, options, { customAiProviders,
   const launch = await resolveAgentSessionLaunch(options.agentId || 'codex', options.selection, customAiProviders);
   assertScope();
   if (launch.kind !== 'structured') throw new Error('Use New terminal for this agent. Select Codex or a supported conversation agent here.');
-  const title = splitContext(text).text.trim().slice(0, 80) || undefined;
+  const title = (typeof options.title === 'string' && options.title.trim().slice(0, 80)) || splitContext(text).text.trim().slice(0, 80) || undefined;
   const session = await createStructuredSession({ cwd, provider: launch.provider, model: launch.model, reasoning: launch.reasoning, serviceTier: launch.serviceTier, title });
   assertScope();
   if (!session?.id) throw new Error('The agent session could not be created.');
