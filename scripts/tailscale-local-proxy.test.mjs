@@ -232,3 +232,31 @@ test('opaque resource reads forward only scoped-ticket carrier and strip all bro
   assert.equal((await request(port, { path: `/preview/4173/module.js?previewToken=${resource}`, requestHeaders, method: 'POST' })).status, 403);
   assert.equal((await request(port, { path: '/preview/4173/module.js?previewToken=not-resource-jwt', requestHeaders })).status, 403);
 });
+
+test('HTTPS Serve on port 8443 is a valid same-device origin with its exact authority', async t => {
+  const secure = `https://${externalHost}:8443`;
+  let observed;
+  const { port } = await fixture(t, (incoming, response) => { observed = incoming.headers; response.end('secure'); }, { externalOrigin: secure });
+  const requestHeaders = { ...headers, Host: `${externalHost}:8443`, Origin: secure };
+  assert.equal((await request(port, { method: 'POST', requestHeaders })).body, 'secure');
+  assert.deepEqual([observed['x-forwarded-host'], observed['x-forwarded-proto'], observed['x-terminal-preview-controller-origin']], [`${externalHost}:8443`, 'https', secure]);
+  assert.equal((await request(port, { method: 'POST', requestHeaders: { ...requestHeaders, Host: externalHost } })).status, 403);
+  await assert.rejects(createGateway({ allowedLogin, externalHost, externalOrigin: `https://${externalHost}:8444`, port: 0 }));
+  await assert.rejects(createGateway({ allowedLogin, externalHost, externalOrigin: `http://${externalHost}:8443`, port: 0 }));
+});
+
+test('several Serve origins work side by side during migration, each with its own forwarded authority', async t => {
+  const secure = `https://${externalHost}:8443`;
+  const legacy = `http://${externalHost}:8080`;
+  const observed = [];
+  const { port } = await fixture(t, (incoming, response) => { observed.push(incoming.headers); response.end('ok'); }, { externalOrigin: secure, externalOrigins: [legacy] });
+  for (const [host, origin] of [[`${externalHost}:8443`, secure], [`${externalHost}:8080`, legacy]]) {
+    assert.equal((await request(port, { method: 'POST', requestHeaders: { ...headers, Host: host, Origin: origin } })).status, 200, origin);
+  }
+  assert.deepEqual(observed.map(seen => [seen['x-forwarded-host'], seen['x-forwarded-proto'], seen['x-terminal-preview-controller-origin']]), [
+    [`${externalHost}:8443`, 'https', secure],
+    [`${externalHost}:8080`, 'http', legacy],
+  ]);
+  assert.equal((await request(port, { requestHeaders: { ...headers, Host: externalHost } })).status, 403);
+  await assert.rejects(createGateway({ allowedLogin, externalHost, externalOrigin: secure, externalOrigins: ['https://other-device.synthetic-tail.ts.net:8443'], port: 0 }));
+});
