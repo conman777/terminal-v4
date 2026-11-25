@@ -125,6 +125,8 @@ export function OrchestraIdeasPanel({
     tasks,
     loading,
     error,
+    notice,
+    dismissNotice,
     unusedCount,
     modelOptions,
     selectedModel,
@@ -348,6 +350,14 @@ export function OrchestraIdeasPanel({
           </button>
         </div>
 
+        {notice && (
+          <div className="orc-ideas-alert orc-ideas-notice" role="alert">
+            <span>{notice}</span>
+            {dismissNotice && (
+              <button type="button" className="orc-ideas-notice-dismiss" aria-label="Dismiss notice" onClick={dismissNotice}>×</button>
+            )}
+          </div>
+        )}
         {error && <div className="orc-ideas-alert" role="alert">{error}</div>}
         {breakdownError && tab === 'tasks' && <div className="orc-ideas-alert" role="alert">{breakdownError}</div>}
         {planError && tab === 'tasks' && <div className="orc-ideas-alert" role="alert">{planError}</div>}

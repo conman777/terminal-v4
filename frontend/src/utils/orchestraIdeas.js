@@ -181,25 +181,35 @@ export function buildPlanIdeasPrompt(selectedTasks) {
   return `${heading}\n${lines.join('\n')}`;
 }
 
+const isAssistantRole = role => role === undefined || role === null || role === 'assistant';
+
+/** Completed assistant replies, newest first (plan steps, reasoning and tool output are skipped). */
+export function extractAssistantReplyTexts(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return [];
+  const replies = [];
+  const collect = (items, isReply) => {
+    if (!Array.isArray(items)) return;
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      const item = items[index];
+      if (isReply(item) && typeof item.content === 'string' && item.content.trim()) replies.push(item.content);
+    }
+  };
+  collect(snapshot.events, event => event?.type === 'message_completed' && isAssistantRole(event.role));
+  if (!replies.length) collect(snapshot.messages, message => message?.role === 'assistant');
+  return replies;
+}
+
 export function extractAssistantReplyText(snapshot) {
-  if (!snapshot || typeof snapshot !== 'object') return '';
-  if (Array.isArray(snapshot.events)) {
-    for (let index = snapshot.events.length - 1; index >= 0; index -= 1) {
-      const event = snapshot.events[index];
-      if (event?.type === 'message_completed' && typeof event.content === 'string' && event.content.trim()) {
-        return event.content;
-      }
-    }
+  return extractAssistantReplyTexts(snapshot)[0] || '';
+}
+
+/** Tasks from the newest assistant reply that contains a parseable ideas block. */
+export function parseIdeasFromSnapshot(snapshot, sourceThoughts = []) {
+  for (const reply of extractAssistantReplyTexts(snapshot)) {
+    const tasks = parseIdeasBreakdownReply(reply, sourceThoughts);
+    if (tasks.length) return tasks;
   }
-  if (Array.isArray(snapshot.messages)) {
-    for (let index = snapshot.messages.length - 1; index >= 0; index -= 1) {
-      const message = snapshot.messages[index];
-      if (message?.role === 'assistant' && typeof message.content === 'string' && message.content.trim()) {
-        return message.content;
-      }
-    }
-  }
-  return '';
+  return [];
 }
 
 export function buildBreakdownModelOptions(catalogAgents = [], currentSession = null) {
@@ -263,4 +273,86 @@ export function buildBreakdownModelOptions(catalogAgents = [], currentSession = 
   }
 
   return options.slice(0, 12);
+}
+
+// Keep in step with MAX_THOUGHTS / MAX_TASKS in rust/crates/api/src/workspace_ideas.rs.
+export const IDEAS_LIMITS = Object.freeze({ thoughts: 500, tasks: 300 });
+// Revision the server reports when no ideas file exists (never saved, or moved aside as unreadable).
+export const MISSING_IDEAS_REVISION = 'none';
+
+function sameValue(left, right) {
+  if (left === right) return true;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right)
+      && left.length === right.length
+      && left.every((item, index) => sameValue(item, right[index]));
+  }
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+  for (const key of keys) {
+    if (!sameValue(left[key], right[key])) return false;
+  }
+  return true;
+}
+
+export function ideasContentEqual(left, right) {
+  return sameValue(left?.thoughts || [], right?.thoughts || [])
+    && sameValue(left?.tasks || [], right?.tasks || []);
+}
+
+function mergeItem(base, local, remote) {
+  if (!base) return local;
+  const merged = {};
+  for (const key of new Set([...Object.keys(local), ...Object.keys(remote)])) {
+    const value = sameValue(local[key], base[key]) ? remote[key] : local[key];
+    if (value !== undefined) merged[key] = value;
+  }
+  return merged;
+}
+
+function mergeList(base, local, remote) {
+  const baseById = base ? new Map(base.map(item => [item.id, item])) : null;
+  const localById = new Map(local.map(item => [item.id, item]));
+  const remoteIds = new Set(remote.map(item => item.id));
+  const merged = [];
+  for (const remoteItem of remote) {
+    const localItem = localById.get(remoteItem.id);
+    const baseItem = baseById?.get(remoteItem.id);
+    if (localItem) merged.push(mergeItem(baseItem, localItem, remoteItem));
+    else if (!baseItem) merged.push(remoteItem);
+  }
+  for (const localItem of local) {
+    if (remoteIds.has(localItem.id) || baseById?.has(localItem.id)) continue;
+    merged.push(localItem);
+  }
+  return merged;
+}
+
+/**
+ * Three-way merge of the ideas pad by item id: additions from both sides are kept,
+ * deletions from either side stick, and an edited field wins over an unchanged one
+ * (this device wins when both edited the same field). With no usable base (first load,
+ * or the stored file vanished or was moved aside) it is a union and nothing is deleted.
+ */
+export function mergeIdeas(base, local, remote) {
+  const resetRemotely = base && remote?.revision === MISSING_IDEAS_REVISION && base.revision !== MISSING_IDEAS_REVISION;
+  const usableBase = base && !resetRemotely ? base : null;
+  const list = (doc, key) => (Array.isArray(doc?.[key]) ? doc[key] : []);
+  const thoughts = mergeList(usableBase && list(usableBase, 'thoughts'), list(local, 'thoughts'), list(remote, 'thoughts'));
+  const thoughtIds = new Set(thoughts.map(item => item.id));
+  const tasks = mergeList(usableBase && list(usableBase, 'tasks'), list(local, 'tasks'), list(remote, 'tasks'))
+    .map(task => (Array.isArray(task.from) && task.from.some(id => !thoughtIds.has(id))
+      ? { ...task, from: task.from.filter(id => thoughtIds.has(id)) }
+      : task));
+  return { thoughts, tasks };
+}
+
+export function ideasLimitMessage({ thoughts = [], tasks = [] } = {}) {
+  if (thoughts.length > IDEAS_LIMITS.thoughts) {
+    return `This pad holds up to ${IDEAS_LIMITS.thoughts} thoughts. Delete some to keep saving.`;
+  }
+  if (tasks.length > IDEAS_LIMITS.tasks) {
+    return `This pad holds up to ${IDEAS_LIMITS.tasks} potential tasks. Plan or discard some to keep saving.`;
+  }
+  return '';
 }
