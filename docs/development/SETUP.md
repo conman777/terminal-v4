@@ -74,8 +74,10 @@ Notes:
   by an older build keeps its old environment until it is restarted.
 - CORS answers only the origin the browser addressed (same origin), the desktop
   webview (`tauri://localhost`, `http(s)://tauri.localhost`), `TAILSCALE_APP_ORIGIN`
-  when set, and `TERMINAL_V4_ALLOWED_ORIGINS`. The Vite proxy and the Tailscale
-  gateway are same-origin and need nothing extra.
+  when set, and `TERMINAL_V4_ALLOWED_ORIGINS`. A proxied `preview-PORT.` host also
+  accepts its sibling preview hosts and the app origin, so a previewed app can
+  call another previewed port. The Vite proxy and the Tailscale gateway are
+  same-origin and need nothing extra.
 - Set `TERMINAL_DATA_DIR` explicitly if you want repo-local data during dev or
   a custom persistent location in production.
 

@@ -10,7 +10,8 @@ const DESKTOP_WEBVIEW_ORIGINS: [&str; 3] = [
 
 /// Cross-origin reads are limited to the origin the browser addressed (same-origin), the
 /// desktop webview and origins listed in `TERMINAL_V4_ALLOWED_ORIGINS` (comma-separated)
-/// or `TAILSCALE_APP_ORIGIN`.
+/// or `TAILSCALE_APP_ORIGIN`. A proxied preview host also accepts its sibling preview
+/// hosts and the app origin, so a previewed app can call another previewed port.
 pub(crate) fn layer() -> CorsLayer {
     let configured = configured_origins(
         std::env::var("TERMINAL_V4_ALLOWED_ORIGINS").ok().as_deref(),
@@ -23,9 +24,12 @@ pub(crate) fn layer() -> CorsLayer {
                     .headers
                     .get(header::HOST)
                     .and_then(|value| value.to_str().ok());
-                origin
-                    .to_str()
-                    .is_ok_and(|origin| origin_allowed(origin, host, &configured))
+                origin.to_str().is_ok_and(|origin| {
+                    origin_allowed(origin, host, &configured)
+                        || (crate::preview_subdomain_port(&parts.headers).is_some()
+                            && crate::request_host(&parts.headers)
+                                .is_some_and(|host| preview_sibling(origin, &host)))
+                })
             },
         ))
         .allow_methods(AllowMethods::mirror_request())
@@ -66,6 +70,22 @@ fn normalized_origin(value: &str) -> Option<String> {
             .then(|| format!("tauri://{}", url.host_str().unwrap_or_default()));
     }
     Some(origin.ascii_serialization())
+}
+
+/// The origin is the app or another `preview-PORT.` host on the preview host's own base.
+fn preview_sibling(origin: &str, preview_host: &str) -> bool {
+    let Ok(origin) = url::Url::parse(origin) else {
+        return false;
+    };
+    let Some(host) = origin.host_str() else {
+        return false;
+    };
+    let authority = match origin.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    };
+    crate::preview::strip_preview_subdomain(&authority)
+        .eq_ignore_ascii_case(crate::preview::strip_preview_subdomain(preview_host.trim()))
 }
 
 fn same_authority(origin: &str, request_host: &str) -> bool {
@@ -135,6 +155,51 @@ mod tests {
                 "{origin} for {host:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn previewed_apps_may_call_sibling_preview_ports_but_the_api_may_not() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = crate::state::AppState::new(terminal_v4_core::AppConfig {
+            data_dir: directory.path().into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let mut answers = Vec::new();
+        for (host, origin) in [
+            (
+                "preview-3002.localhost:3030",
+                "http://preview-5173.localhost:3030",
+            ),
+            ("preview-3002.localhost:3030", "http://localhost:3030"),
+            ("preview-3002.localhost:3030", "https://evil.example"),
+            (
+                "preview-3002.localhost:3030",
+                "http://preview-5173.other.example:3030",
+            ),
+            ("localhost:3030", "http://preview-5173.localhost:3030"),
+        ] {
+            let response = crate::app(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .method("OPTIONS")
+                        .uri("/api/data")
+                        .header(header::HOST, host)
+                        .header(header::ORIGIN, origin)
+                        .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                        .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "content-type")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            answers.push(
+                response
+                    .headers()
+                    .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN),
+            );
+        }
+        assert_eq!(answers, [true, true, false, false, false]);
     }
 
     #[tokio::test]
