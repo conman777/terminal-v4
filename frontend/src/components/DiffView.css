@@ -164,3 +164,55 @@
 }
 .diff-comment .diff-comment-send:hover:not(:disabled) { background: var(--accent-fill-hover, var(--accent-fill)); }
 .diff-comment button:disabled { opacity: .55; cursor: default; }
+.diff-view {
+  --syntax-keyword: #c792ea;
+  --syntax-type: #82aaff;
+  --syntax-function: #7fd6c2;
+  --syntax-string: #c3e88d;
+  --syntax-number: #f78c6c;
+  --syntax-comment: #7f8a99;
+}
+[data-theme="light"] .diff-view {
+  --syntax-keyword: #8a2bb5;
+  --syntax-type: #1f5fbf;
+  --syntax-function: #0b7a68;
+  --syntax-string: #2f7a12;
+  --syntax-number: #b4500e;
+  --syntax-comment: #6a7280;
+}
+.syntax-keyword { color: var(--syntax-keyword); }
+.syntax-type { color: var(--syntax-type); }
+.syntax-function { color: var(--syntax-function); }
+.syntax-string { color: var(--syntax-string); }
+.syntax-number { color: var(--syntax-number); }
+.syntax-comment { color: var(--syntax-comment); font-style: italic; }
+.diff-view-truncated {
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
+  border-radius: var(--ui-control-radius, 8px);
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+  color: var(--text-primary);
+  font: 12px/1.4 var(--font-ui);
+}
+.diff-view-fill {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  min-height: 0;
+  height: 100%;
+}
+.diff-view-fill .diff-view-scroll { max-height: none; min-height: 0; }
+.diff-virtual-list { contain: strict; }
+.diff-virtual-row {
+  display: grid;
+  grid-template-columns: var(--diff-gutter) minmax(0, 1fr) 34px;
+  align-items: stretch;
+  box-sizing: border-box;
+  white-space: pre;
+}
+.diff-view-split .diff-virtual-row { grid-template-columns: var(--diff-gutter) minmax(0, 1fr) var(--diff-gutter) minmax(0, 1fr) 34px; }
+.diff-virtual-row > span { padding: 1px 10px; overflow: hidden; text-overflow: ellipsis; }
+.diff-virtual-row > .diff-number { width: auto; min-width: 0; padding: 1px 8px 1px 4px; }
+.diff-virtual-row > .diff-actions { width: auto; padding: 0 6px; display: flex; align-items: center; }
+.diff-virtual-row.diff-hunk-row { display: flex; align-items: center; padding: 0 10px; border-block: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-secondary); font-size: 12px; }
+.diff-virtual-row:hover .diff-comment-button,
+.diff-virtual-row:focus-within .diff-comment-button { opacity: 1; }
