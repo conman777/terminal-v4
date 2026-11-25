@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  IDEAS_LIMITS,
+  MISSING_IDEAS_REVISION,
   buildBreakdownModelOptions,
   buildIdeasBreakdownPrompt,
   buildPlanIdeasPrompt,
   countActiveIdeas,
   createIdeaThought,
   formatIdeaTime,
+  ideasLimitMessage,
+  mergeIdeas,
   parseIdeasBreakdownReply,
 } from './orchestraIdeas';
 
@@ -101,6 +105,62 @@ describe('orchestraIdeas', () => {
     expect(models.map(item => [item.provider, item.label, item.badge])).toEqual([
       ['codex', 'GPT-5.4', 'This thread'],
       ['claude', 'Claude Opus 4.6', 'Claude Code'],
+    ]);
+  });
+});
+
+const thought = (id, text, extra = {}) => ({ id, text, createdAt: '2026-11-23T10:00:00Z', used: false, ...extra });
+const task = (id, title, extra = {}) => ({ id, title, brief: '', size: 's', from: [], selected: false, ...extra });
+
+describe('mergeIdeas', () => {
+  it('keeps additions from both devices and respects deletions made on either side', () => {
+    const base = { revision: 'r1', thoughts: [thought('t1', 'Shared'), thought('t2', 'Deleted on phone'), thought('t3', 'Deleted here')], tasks: [] };
+    const local = { thoughts: [thought('t1', 'Shared'), thought('t2', 'Deleted on phone'), thought('t5', 'Added here')], tasks: [] };
+    const remote = { revision: 'r2', thoughts: [thought('t1', 'Shared'), thought('t3', 'Deleted here'), thought('t4', 'Added on phone')], tasks: [] };
+
+    expect(mergeIdeas(base, local, remote)).toEqual({
+      thoughts: [thought('t1', 'Shared'), thought('t4', 'Added on phone'), thought('t5', 'Added here')],
+      tasks: [],
+    });
+  });
+
+  it('merges field edits on the same item, letting this device win a same-field clash', () => {
+    const base = { revision: 'r1', thoughts: [], tasks: [task('k1', 'Original', { selected: false, size: 's' })] };
+    const local = { thoughts: [], tasks: [task('k1', 'Renamed here', { selected: false, size: 'l' })] };
+    const remote = { revision: 'r2', thoughts: [], tasks: [task('k1', 'Renamed on phone', { selected: true, size: 's' })] };
+
+    expect(mergeIdeas(base, local, remote).tasks).toEqual([task('k1', 'Renamed here', { selected: true, size: 'l' })]);
+  });
+
+  it('unions both sides without inferring deletions when there is no base or the stored file was reset', () => {
+    const local = { thoughts: [thought('t1', 'Only in memory here')], tasks: [] };
+    const remote = { revision: MISSING_IDEAS_REVISION, thoughts: [thought('t2', 'Fresh on server')], tasks: [] };
+    const staleBase = { revision: 'r9', thoughts: [thought('t1', 'Only in memory here')], tasks: [] };
+    const expected = { thoughts: [thought('t2', 'Fresh on server'), thought('t1', 'Only in memory here')], tasks: [] };
+
+    expect([mergeIdeas(null, local, remote), mergeIdeas(staleBase, local, remote)]).toEqual([expected, expected]);
+  });
+
+  it('drops task links to thoughts that no longer exist after the merge', () => {
+    const base = { revision: 'r1', thoughts: [thought('t1', 'Gone')], tasks: [] };
+    const local = { thoughts: [], tasks: [] };
+    const remote = { revision: 'r2', thoughts: [thought('t1', 'Gone')], tasks: [task('k1', 'From phone', { from: ['t1'] })] };
+
+    expect(mergeIdeas(base, local, remote)).toEqual({ thoughts: [], tasks: [task('k1', 'From phone', { from: [] })] });
+  });
+});
+
+describe('ideasLimitMessage', () => {
+  it('reports when a list is over its cap and is quiet at the cap', () => {
+    const many = (count, make) => Array.from({ length: count }, (_, index) => make(`x${index}`, 'item'));
+    expect([
+      ideasLimitMessage({ thoughts: many(IDEAS_LIMITS.thoughts, thought), tasks: many(IDEAS_LIMITS.tasks, task) }),
+      ideasLimitMessage({ thoughts: many(IDEAS_LIMITS.thoughts + 1, thought), tasks: [] }),
+      ideasLimitMessage({ thoughts: [], tasks: many(IDEAS_LIMITS.tasks + 1, task) }),
+    ]).toEqual([
+      '',
+      `This pad holds up to ${IDEAS_LIMITS.thoughts} thoughts. Delete some to keep saving.`,
+      `This pad holds up to ${IDEAS_LIMITS.tasks} potential tasks. Plan or discard some to keep saving.`,
     ]);
   });
 });

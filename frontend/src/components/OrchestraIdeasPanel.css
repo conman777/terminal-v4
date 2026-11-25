@@ -213,6 +213,28 @@
   font-size: 12px;
 }
 
+.orc-ideas-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.orc-ideas-notice > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.orc-ideas-notice-dismiss {
+  flex: none;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
 .orc-ideas-body {
   flex: 1;
   min-height: 0;

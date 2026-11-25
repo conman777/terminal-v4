@@ -113,6 +113,15 @@ describe('OrchestraIdeasPanel', () => {
     expect(ideas.markPlanned).toHaveBeenCalledWith(['k1']);
   });
 
+  it('shows a recovery notice that can be dismissed', () => {
+    const ideas = makeIdeas({ notice: 'Saved ideas could not be read.', dismissNotice: vi.fn() });
+    render(<OrchestraIdeasPanel open workspacePath="/repo/terminal-v4" ideas={ideas} onPlanTasks={vi.fn()} onClose={vi.fn()} />);
+
+    expect(screen.getByText('Saved ideas could not be read.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss notice' }));
+    expect(ideas.dismissNotice).toHaveBeenCalledTimes(1);
+  });
+
   it('renders the Ideas toggle button with badge count', () => {
     const onClick = vi.fn();
     render(<OrchestraIdeasButton count={4} open={false} onClick={onClick} />);
