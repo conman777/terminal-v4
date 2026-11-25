@@ -301,7 +301,8 @@ fn shared_browser_keeps_native_permissions_and_adds_only_its_named_mcp_server() 
     assert_eq!(
         serde_json::from_str::<Value>(&config[1]).unwrap(),
         json!({"mcpServers": {"terminal_v4_browser": {
-            "type": "http", "url": browser.url, "headers": {"Authorization": format!("Bearer {}", browser.token)}
+            "type": "http", "url": browser.url, "headers": {"Authorization": format!("Bearer {}", browser.token)},
+            "timeout": CLAUDE_BROWSER_MCP_TIMEOUT_MS
         }}})
     );
     assert!(args
@@ -1701,6 +1702,103 @@ async fn claude_tools_allowed_for_the_session_are_not_asked_about_again() {
         .filter(|event| matches!(event, StructuredSessionEvent::ApprovalRequired { .. }))
         .count();
     assert_eq!((first, again, asked), (true, true, 1));
+}
+
+#[tokio::test]
+async fn an_unanswered_claude_approval_expires_visibly_instead_of_being_declined() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let manager = StructuredSessionManager::new(AppConfig {
+        data_dir: data.path().into(),
+        ..Default::default()
+    });
+    let session = manager
+        .create_session(
+            "owner",
+            workspace.path().to_str().unwrap(),
+            Some("claude"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let mut asking = tokio::spawn({
+        let manager = manager.clone();
+        let id = session.id.clone();
+        async move {
+            manager
+                .request_claude_permission_within(
+                    "owner",
+                    &id,
+                    "Bash",
+                    json!({"command": "ls"}),
+                    std::time::Duration::from_millis(300),
+                )
+                .await
+        }
+    });
+    let early = tokio::time::timeout(std::time::Duration::from_millis(100), &mut asking).await;
+    let outcome = asking.await.unwrap();
+    let resolved: Vec<_> = manager
+        .get_session("owner", &session.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .events
+        .into_iter()
+        .filter_map(|event| match event {
+            StructuredSessionEvent::ApprovalResolved {
+                approved, reason, ..
+            } => Some((approved, reason)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        (early.is_err(), outcome, resolved),
+        (
+            true,
+            Err(CLAUDE_APPROVAL_EXPIRED.to_owned()),
+            vec![(false, Some("Approval expired".to_owned()))]
+        )
+    );
+    // The old ten-minute auto-deny must not fire while the user is away.
+    assert!(CLAUDE_APPROVAL_WINDOW >= std::time::Duration::from_secs(24 * 3600));
+}
+
+#[test]
+fn claude_browser_mcp_calls_outlast_the_approval_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let browser = crate::workspace_browser::agent_connection(
+        &AppConfig {
+            data_dir: dir.path().into(),
+            ..Default::default()
+        },
+        "owner",
+        "claude:fixture:turn",
+    )
+    .unwrap();
+    let options = StructuredSpawnOptions {
+        prompt: "Inspect".into(),
+        cwd: String::new(),
+        session_id: None,
+        model: None,
+        reasoning: None,
+        service_tier: None,
+        access_mode: Some("supervised".into()),
+        plan: false,
+        turn_id: None,
+        browser: Some(browser),
+    };
+    let args = ClaudeStructuredProvider::args(&options, false);
+    let config: Value = args
+        .iter()
+        .position(|arg| arg == "--mcp-config")
+        .map(|index| serde_json::from_str(&args[index + 1]).unwrap())
+        .unwrap();
+    let timeout = config["mcpServers"]["terminal_v4_browser"]["timeout"]
+        .as_u64()
+        .unwrap();
+    assert!(u128::from(timeout) > CLAUDE_APPROVAL_WINDOW.as_millis());
 }
 
 #[test]

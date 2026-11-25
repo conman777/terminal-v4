@@ -523,6 +523,15 @@ pub(crate) struct StructuredSpawnOptions {
 }
 
 const CLAUDE_EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+/// How long a Claude approval card waits for the user. It is only a memory
+/// bound: an unanswered request expires visibly instead of being declined.
+pub(crate) const CLAUDE_APPROVAL_WINDOW: std::time::Duration =
+    std::time::Duration::from_secs(24 * 3600);
+pub(crate) const CLAUDE_APPROVAL_EXPIRED: &str =
+    "The approval request expired before anyone answered it. Ask again if the action is still needed.";
+/// Claude Code's per-call timeout for the owned MCP server, so Claude never
+/// abandons a permission prompt before the server's approval window ends.
+const CLAUDE_BROWSER_MCP_TIMEOUT_MS: u64 = 25 * 3600 * 1000;
 pub(crate) const ACCESS_MODES: [&str; 3] = ["supervised", "auto-edit", "full"];
 /// Messages sent from the composer's Plan mode start with this marker.
 pub(crate) const PLAN_MARKER: &str = "[Plan] ";
@@ -2907,6 +2916,18 @@ impl StructuredSessionManager {
         tool_name: &str,
         input: Value,
     ) -> Result<bool, String> {
+        self.request_claude_permission_within(user_id, id, tool_name, input, CLAUDE_APPROVAL_WINDOW)
+            .await
+    }
+
+    async fn request_claude_permission_within(
+        &self,
+        user_id: &str,
+        id: &str,
+        tool_name: &str,
+        input: Value,
+        window: std::time::Duration,
+    ) -> Result<bool, String> {
         let session = self
             .owned_session(user_id, id)
             .await?
@@ -2973,13 +2994,12 @@ impl StructuredSessionManager {
                 },
             )
             .await;
-        let approved = match shown {
-            Ok(()) => tokio::time::timeout(std::time::Duration::from_secs(600), receive)
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or(false),
-            Err(_) => false,
+        let (approved, expired) = match shown {
+            Ok(()) => match tokio::time::timeout(window, receive).await {
+                Ok(decision) => (decision.unwrap_or(false), false),
+                Err(_) => (false, true),
+            },
+            Err(_) => (false, false),
         };
         if let Ok(mut pending) = self.inner.claude_permissions.lock() {
             pending.remove(&approval_id);
@@ -3002,10 +3022,13 @@ impl StructuredSessionManager {
                     approval_id,
                     turn_id: String::new(),
                     approved,
-                    reason: None,
+                    reason: expired.then(|| "Approval expired".to_owned()),
                 },
             )
             .await;
+        if expired {
+            return Err(CLAUDE_APPROVAL_EXPIRED.into());
+        }
         // The final hold read is serialized with logout by the auth fence. It
         // is the decision's admission point; an already admitted tool may run
         // after a later logout. Do not await between this check and returning.
@@ -8649,7 +8672,8 @@ impl ClaudeStructuredProvider {
                 serde_json::json!({"mcpServers": {"terminal_v4_browser": {
                     "type": "http",
                     "url": browser.url,
-                    "headers": {"Authorization": format!("Bearer {}", browser.token)}
+                    "headers": {"Authorization": format!("Bearer {}", browser.token)},
+                    "timeout": CLAUDE_BROWSER_MCP_TIMEOUT_MS
                 }}})
                 .to_string(),
             );

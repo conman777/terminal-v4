@@ -1,4 +1,6 @@
-use super::interaction::{now_ms, ActionScope, ApprovalRequest, Cancellation, Interaction};
+use super::interaction::{
+    user_response_deadline, ActionScope, ApprovalRequest, Cancellation, Interaction,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -151,7 +153,7 @@ pub(super) async fn execute(
             tool_name: "ask_user".into(),
             tool_input: input.clone(),
             description: "The agent has a question for you.".into(),
-            expires_at: now_ms() + 300_000,
+            expires_at: user_response_deadline(),
         })
         .await?;
     cancel.check()?;
@@ -193,6 +195,33 @@ mod tests {
             self.requests.lock().unwrap().push(request);
             Ok(Some(json!({"target":["Phone"]})))
         }
+    }
+    #[tokio::test]
+    async fn a_question_waits_a_day_for_the_user() {
+        let responder = Respond {
+            requests: Mutex::new(vec![]),
+        };
+        let scope = ActionScope {
+            owner: "owner".into(),
+            session_id: "session".into(),
+            turn_id: "turn".into(),
+        };
+        let window = super::super::interaction::USER_RESPONSE_WINDOW_MS;
+        let asked_at = super::super::interaction::now_ms();
+        execute(
+            &questions(),
+            &scope,
+            "call",
+            &responder,
+            &Cancellation::default(),
+        )
+        .await
+        .unwrap();
+        let waits = responder.requests.lock().unwrap()[0].expires_at - asked_at;
+        assert!(
+            (window..window + 60_000).contains(&waits) && window >= 24 * 3600 * 1000,
+            "question waits {waits}ms"
+        );
     }
     #[test]
     fn rejects_ambiguous_questions_and_incomplete_or_extraneous_answers() {

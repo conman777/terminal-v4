@@ -372,7 +372,7 @@ pub(super) async fn execute(
             tool_name: NAME.into(),
             tool_input: input.clone(),
             description: approval_description(root, policy, script),
-            expires_at: super::interaction::now_ms() + 300_000,
+            expires_at: super::interaction::user_response_deadline(),
         }))
         .await?;
     cancel.check()?;

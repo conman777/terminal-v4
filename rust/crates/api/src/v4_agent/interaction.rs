@@ -994,6 +994,14 @@ pub(crate) fn now_ms() -> i64 {
     (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
 }
 
+/// How long an approval or question that only the user can answer waits. It
+/// bounds memory, not attention: an unanswered request expires visibly.
+pub(crate) const USER_RESPONSE_WINDOW_MS: i64 = 24 * 3600 * 1000;
+
+pub(crate) fn user_response_deadline() -> i64 {
+    now_ms().saturating_add(USER_RESPONSE_WINDOW_MS)
+}
+
 pub(super) struct CliInteraction {
     pub(super) session_id: String,
     pub(super) interactive: bool,

@@ -434,6 +434,12 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
           try { void approvalStore().clear(event.approvalId).catch(() => setApprovalError('Approval recovery could not be cleared. Reopen the conversation to check it.')); }
           catch { setApprovalError('Approval recovery could not be cleared. Reopen the conversation to check it.'); }
         }
+        if (event.type === 'approval_resolved' && event.approved === false && event.reason === 'Approval expired') {
+          // An unanswered request timed out; say so rather than letting it read as a refusal.
+          const toolName = pendingApprovalRef.current?.approvalId === event.approvalId ? pendingApprovalRef.current.toolName : '';
+          const content = `The ${toolName ? `${toolName} ` : ''}approval expired before anyone answered it. Ask again if it is still needed.`;
+          setMessages(previous => insertMessage(previous, { role: 'error', content, ts: event.ts, ...messageIdentity }));
+        }
         if (event.approvalId && pendingApprovalRef.current?.approvalId === event.approvalId) {
           pendingApprovalRef.current = null; setPendingApproval(null); setApprovalError('');
         }
