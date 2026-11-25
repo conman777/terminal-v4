@@ -1,45 +1,55 @@
 use super::*;
 
-#[cfg(all(unix, feature = "native-codex-queue-preview"))]
-const ENABLE_VARIABLE: &str = "TERMINAL_V4_NATIVE_CODEX_QUEUE";
+/// Kill switches: `TERMINAL_V4_NATIVE_QUEUE=0` turns the server-owned queue off for both
+/// native providers; the per-provider variables turn it off for one.
+#[cfg(unix)]
+const DISABLE_VARIABLE: &str = "TERMINAL_V4_NATIVE_QUEUE";
+#[cfg(unix)]
+const CODEX_VARIABLE: &str = "TERMINAL_V4_NATIVE_CODEX_QUEUE";
+#[cfg(unix)]
+const CLAUDE_VARIABLE: &str = "TERMINAL_V4_NATIVE_CLAUDE_QUEUE";
 
-#[cfg(all(unix, feature = "native-codex-queue-preview"))]
-const CLAUDE_ENABLE_VARIABLE: &str = "TERMINAL_V4_NATIVE_CLAUDE_QUEUE";
+#[cfg(all(unix, test))]
+static DISABLED_FOR_TEST: std::sync::Mutex<Vec<(String, String)>> =
+    std::sync::Mutex::new(Vec::new());
 
-#[cfg(all(unix, feature = "native-codex-queue-preview", test))]
-static OPTED_IN: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
-
-#[cfg(all(unix, feature = "native-codex-queue-preview", test))]
-pub(super) fn opt_in(owner: &str, session: &str) {
-    OPTED_IN
+#[cfg(all(unix, test))]
+pub(super) fn disable_for_test(owner: &str, session: &str) {
+    DISABLED_FOR_TEST
         .lock()
         .unwrap()
         .push((owner.to_owned(), session.to_owned()));
 }
 
-#[cfg(all(unix, feature = "native-codex-queue-preview"))]
+/// On by default for native Codex and Claude conversations that have a durable incarnation.
+/// Older conversations without one keep the browser-side queue.
+#[cfg(unix)]
 pub(super) fn enabled_for(state: &StructuredSessionState) -> bool {
     let variable = match state.provider.as_str() {
-        "codex" => ENABLE_VARIABLE,
-        "claude" if !crate::v4_agent::supports(&state.provider) => CLAUDE_ENABLE_VARIABLE,
+        "codex" => CODEX_VARIABLE,
+        "claude" if !crate::v4_agent::supports(&state.provider) => CLAUDE_VARIABLE,
         _ => return false,
     };
-    if std::env::var(variable).is_ok_and(|value| value == "1") {
-        return true;
+    if state.session_incarnation.is_none() {
+        return false;
+    }
+    let off = |name: &str| std::env::var(name).is_ok_and(|value| value == "0");
+    if off(DISABLE_VARIABLE) || off(variable) {
+        return false;
     }
     #[cfg(test)]
-    if OPTED_IN
+    if DISABLED_FOR_TEST
         .lock()
         .unwrap()
         .iter()
         .any(|(owner, session)| *owner == state.user_id && *session == state.id)
     {
-        return true;
+        return false;
     }
-    false
+    true
 }
 
-#[cfg(not(all(unix, feature = "native-codex-queue-preview")))]
+#[cfg(not(unix))]
 pub(super) fn enabled_for(_state: &StructuredSessionState) -> bool {
     false
 }
@@ -92,11 +102,11 @@ thread_local! {
     static FALLBACK: std::cell::Cell<std::time::Duration> =
         const { std::cell::Cell::new(std::time::Duration::from_secs(60)) };
 }
-#[cfg(all(test, unix, feature = "native-codex-queue-preview"))]
+#[cfg(all(test, unix))]
 pub(super) fn set_fallback_for_test(value: std::time::Duration) {
     FALLBACK.with(|cell| cell.set(value));
 }
-#[cfg(all(test, unix, feature = "native-codex-queue-preview"))]
+#[cfg(all(test, unix))]
 pub(super) fn retrying_for_test(data_dir: &Path) -> usize {
     RETRYING
         .lock()

@@ -4536,8 +4536,8 @@ mod tests {
         assert!(!data.path().join("followup-queues").exists());
     }
     #[tokio::test]
-    async fn native_session_has_no_fake_model_followup_queue() {
-        let (data, workspace, manager, _id) = setup(false).await;
+    async fn native_session_has_a_server_queue_unless_turned_off() {
+        let (_data, workspace, manager, _id) = setup(false).await;
         let native = manager
             .create_session(
                 "owner",
@@ -4548,15 +4548,26 @@ mod tests {
             )
             .await
             .unwrap();
+        assert!(manager.queue_snapshot("owner", &native.id).await.is_ok());
+        let disabled = manager
+            .create_session(
+                "owner",
+                workspace.path().to_str().unwrap(),
+                Some("claude"),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        super::super::native_queue::disable_for_test("owner", &disabled.id);
         assert_eq!(
             manager
-                .queue_snapshot("owner", &native.id)
+                .queue_snapshot("owner", &disabled.id)
                 .await
                 .unwrap_err()
                 .code,
             "conflict"
         );
-        assert!(!data.path().join("followup-queues").exists());
     }
     #[tokio::test]
     async fn queueing_during_active_turn_creates_only_durable_queue_receipt() {

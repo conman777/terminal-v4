@@ -128,7 +128,6 @@ async fn fixture_for(guarded: bool, provider_id: &'static str) -> Fixture {
         .await
         .unwrap()
         .id;
-    native_queue::opt_in("owner", &id);
     Fixture {
         data,
         workspace,
@@ -243,7 +242,20 @@ async fn idle(fx: &Fixture) {
 }
 
 #[tokio::test]
-async fn sessions_without_runtime_opt_in_have_no_native_queue() {
+async fn native_sessions_get_a_server_queue_by_default() {
+    for provider_id in ["codex", "claude"] {
+        let fx = fixture_for(false, provider_id).await;
+        let snapshot = fx.manager.queue_snapshot("owner", &fx.id).await.unwrap();
+        assert_eq!(
+            (snapshot.mode, snapshot.hold_reason, snapshot.order.len()),
+            (QueueMode::Held, Some(HoldReason::New), 0),
+            "{provider_id}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_disabled_session_has_no_native_queue() {
     let data = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let manager =
@@ -259,6 +271,7 @@ async fn sessions_without_runtime_opt_in_have_no_native_queue() {
         .await
         .unwrap()
         .id;
+    native_queue::disable_for_test("owner", &id);
     assert!(manager.queue_snapshot("owner", &id).await.is_err());
     queue::hold_session(&manager, "owner", &id).await.unwrap();
     assert!(!data.path().join("followup-queues").exists());
@@ -395,7 +408,7 @@ async fn workspace_activity_fence_defers_the_drain_until_released() {
 }
 
 #[tokio::test]
-async fn missing_incarnation_holds_the_queue_and_is_never_recreated() {
+async fn a_conversation_without_an_incarnation_has_no_server_queue_and_never_dispatches() {
     let fx = fixture(false).await;
     fx.enqueue("needs identity");
     let session = fx
@@ -409,6 +422,14 @@ async fn missing_incarnation_holds_the_queue_and_is_never_recreated() {
         state.session_incarnation = None;
         state.generation
     };
+    assert_eq!(
+        fx.manager
+            .queue_snapshot("owner", &fx.id)
+            .await
+            .unwrap_err()
+            .code,
+        "conflict"
+    );
     queue::drain(
         fx.manager.clone(),
         "owner".into(),
@@ -419,18 +440,8 @@ async fn missing_incarnation_holds_the_queue_and_is_never_recreated() {
     .unwrap();
     let queue = fx.on_disk();
     assert_eq!(
-        (
-            queue.mode,
-            queue.hold_reason,
-            queue.items[0].state,
-            fx.provider.starts()
-        ),
-        (
-            QueueMode::Held,
-            Some(HoldReason::Manual),
-            ItemState::Pending,
-            0
-        )
+        (queue.items[0].state, fx.provider.starts()),
+        (ItemState::Pending, 0)
     );
     assert!(session.state.lock().await.session_incarnation.is_none());
 }
@@ -472,7 +483,6 @@ async fn crash_after_reservation_without_acceptance_is_held_and_never_replayed()
     let provider = provider();
     let restarted =
         StructuredSessionManager::new_with_providers(config(data.path()), vec![provider.clone()]);
-    native_queue::opt_in("owner", &id);
     let snapshot = restarted.queue_snapshot("owner", &id).await.unwrap();
     assert_eq!(
         (
@@ -542,7 +552,6 @@ async fn crash_after_acceptance_reconciles_to_accepted_without_a_second_start() 
     let provider = provider();
     let restarted =
         StructuredSessionManager::new_with_providers(config(data.path()), vec![provider.clone()]);
-    native_queue::opt_in("owner", &id);
     let snapshot = restarted.queue_snapshot("owner", &id).await.unwrap();
     assert_eq!(snapshot.items[0].state, ItemState::Accepted);
     assert_eq!(
@@ -1181,7 +1190,6 @@ async fn claude_crash_with_ledger_intent_but_no_message_is_absent_held_and_not_r
     let provider = provider_for("claude");
     let restarted =
         StructuredSessionManager::new_with_providers(config(data.path()), vec![provider.clone()]);
-    native_queue::opt_in("owner", &id);
     let snapshot = restarted.queue_snapshot("owner", &id).await.unwrap();
     assert_eq!(
         (
@@ -1240,7 +1248,6 @@ async fn claude_crash_after_the_message_was_journaled_reconciles_to_accepted() {
     let provider = provider_for("claude");
     let restarted =
         StructuredSessionManager::new_with_providers(config(data.path()), vec![provider.clone()]);
-    native_queue::opt_in("owner", &id);
     let snapshot = restarted.queue_snapshot("owner", &id).await.unwrap();
     let receipt = snapshot.items[0].accepted_receipt.clone().unwrap();
     assert_eq!(
@@ -1459,7 +1466,6 @@ async fn graceful_shutdown_keeps_native_queue_pending_and_held_for_the_next_proc
             config(data.path()),
             vec![provider.clone()],
         );
-        native_queue::opt_in("owner", &id);
         let snapshot = restarted.queue_snapshot("owner", &id).await.unwrap();
         let _ = workspace;
         assert_eq!(
@@ -1494,7 +1500,6 @@ async fn native_queue_crash_child_fixture() {
         .await
         .unwrap()
         .id;
-    native_queue::opt_in("owner", &id);
     manager
         .submit(
             "owner",
@@ -1577,7 +1582,6 @@ async fn abrupt_process_exit_holds_native_queues_without_replaying_them() {
             config(data.path()),
             vec![provider.clone()],
         );
-        native_queue::opt_in("owner", id);
         let snapshot = manager.queue_snapshot("owner", id).await.unwrap();
         assert_eq!(
             (

@@ -28,7 +28,7 @@ mod logout_regressions;
 #[cfg(unix)]
 mod native_launch;
 mod native_queue;
-#[cfg(all(test, unix, feature = "native-codex-queue-preview"))]
+#[cfg(all(test, unix))]
 mod native_queue_tests;
 #[cfg(all(test, unix))]
 mod owner_admission;
