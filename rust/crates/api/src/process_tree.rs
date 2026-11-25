@@ -147,6 +147,28 @@ mod unix {
     #[derive(Clone)]
     pub(crate) struct ProcessTree {
         guard: Arc<Guard>,
+        group: Option<i32>,
+    }
+
+    /// The birth time of a live process, used to tell it apart from a later
+    /// process that reuses its PID.
+    pub(crate) fn process_birth(pid: u32) -> Option<(u64, u64)> {
+        i32::try_from(pid)
+            .ok()
+            .and_then(process_info)
+            .map(|identity| identity.born)
+    }
+
+    /// Whether a process group recorded with its leader's birth time still has
+    /// members. A reused leader PID means the recorded group is gone.
+    pub(crate) fn group_alive(group: i32, born: (u64, u64)) -> bool {
+        match inspect_process(group) {
+            Some(leader) if leader.born != born => false,
+            Some(leader) if leader.alive => true,
+            _ => group_pids(group)
+                .into_iter()
+                .any(|pid| process_info(pid).is_some_and(|member| member.group == group)),
+        }
     }
 
     impl ProcessTree {
@@ -290,7 +312,62 @@ mod unix {
                     }
                 });
             }
-            Ok(Self { guard })
+            Ok(Self {
+                guard,
+                group: own_group.then_some(pid),
+            })
+        }
+
+        /// The process group this tree owns, when it was attached as a new group.
+        pub(crate) fn owned_group_id(&self) -> Option<u32> {
+            self.group.and_then(|group| u32::try_from(group).ok())
+        }
+
+        /// Takes ownership of a process group an earlier server started and could
+        /// not stop. The group is identified by its leader's PID and birth time;
+        /// a reused leader PID is never adopted. While any member remains, the
+        /// group ID cannot be reused, so members of a dead leader's group qualify.
+        pub(crate) fn adopt_orphaned_group(group: i32, born: (u64, u64)) -> Option<Self> {
+            if group <= 1 || group == std::process::id() as i32 {
+                return None;
+            }
+            let leader = inspect_process(group);
+            if leader.is_some_and(|now| now.born != born) {
+                return None;
+            }
+            let mut members: HashMap<i32, Identity> = group_pids(group)
+                .into_iter()
+                .filter_map(|pid| process_info(pid).filter(|member| member.group == group))
+                .map(|member| (member.pid, member))
+                .collect();
+            if let Some(leader) = leader.filter(|leader| leader.alive) {
+                members.insert(group, leader);
+            }
+            if members.is_empty() {
+                return None;
+            }
+            let recorded = Identity {
+                pid: group,
+                parent: 0,
+                born,
+                alive: false,
+                group,
+            };
+            let guard = Arc::new(Guard {
+                tracked: Mutex::new(Tracked {
+                    members,
+                    owned_group: Some(OwnedGroup {
+                        id: group,
+                        leader: Some(leader.unwrap_or(recorded)),
+                        unreaped: false,
+                    }),
+                }),
+                stopping: Mutex::new(()),
+            });
+            Some(Self {
+                guard,
+                group: Some(group),
+            })
         }
 
         pub(crate) fn try_wait(
@@ -755,7 +832,7 @@ while True: time.sleep(1)
 }
 
 #[cfg(unix)]
-pub(crate) use unix::ProcessTree;
+pub(crate) use unix::{group_alive, process_birth, ProcessTree};
 
 #[cfg(windows)]
 #[derive(Clone)]

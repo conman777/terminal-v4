@@ -117,6 +117,19 @@ use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 pub use state::AppState as ApiState;
 
 pub fn start_services(state: &AppState) {
+    #[cfg(unix)]
+    {
+        let data_dir = state.config().data_dir.clone();
+        tokio::spawn(async move {
+            let stopped = structured::agent_processes::recover_orphaned(&data_dir).await;
+            if stopped > 0 {
+                tracing::info!(
+                    stopped,
+                    "Stopped agent processes left running by an earlier server"
+                );
+            }
+        });
+    }
     workspace_browser::register_host(state);
     state.stats_collector().start_background_collection();
     device_relay::start(state);

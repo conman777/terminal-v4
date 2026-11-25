@@ -1,5 +1,7 @@
 #[cfg(unix)]
 mod actor_admission;
+#[cfg(unix)]
+pub(crate) mod agent_processes;
 #[cfg(all(test, unix))]
 mod auth_integration_tests;
 #[cfg(all(test, unix))]
@@ -664,6 +666,12 @@ pub(crate) trait StructuredProcessController: Send + Sync {
         check()
     }
     async fn send_input(&self, text: &str) -> Result<(), String>;
+    /// The agent's own process group, recorded so a later server can stop it
+    /// if this one is killed before cleanup.
+    #[cfg(unix)]
+    fn process_group(&self) -> Option<u32> {
+        None
+    }
     #[cfg(unix)]
     async fn send_input_before_expiry(
         &self,
@@ -3160,6 +3168,14 @@ impl StructuredSessionManager {
                 turn_id: turn_id.map(str::to_owned),
                 browser: Some(browser),
             })
+        })
+        .inspect(|spawned| {
+            #[cfg(unix)]
+            if let Some(group) = spawned.controller.process_group() {
+                agent_processes::track(&self.inner.config.data_dir, &state.provider, group);
+            }
+            #[cfg(not(unix))]
+            let _ = spawned;
         })
     }
 
@@ -8827,6 +8843,10 @@ impl ClaudeStructuredProcessController {
 
 #[async_trait]
 impl StructuredProcessController for ClaudeStructuredProcessController {
+    #[cfg(unix)]
+    fn process_group(&self) -> Option<u32> {
+        self.tree.owned_group_id()
+    }
     fn is_blocked(&self) -> bool {
         self.blocked.load(Ordering::SeqCst)
     }
