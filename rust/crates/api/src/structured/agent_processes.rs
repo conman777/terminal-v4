@@ -67,13 +67,17 @@ pub(crate) fn write_record(
 
 /// Records a newly started agent group and removes the record once the group
 /// has no members left. Recording is best effort: a failure only loses the
-/// crash-recovery sweep for this agent, never the agent itself.
+/// crash-recovery sweep for this agent, never the agent itself. The file is
+/// written off the caller's path, which holds the session lease.
 pub(super) fn track(data_dir: &Path, provider: &str, group: u32) {
     let Ok(group_id) = i32::try_from(group) else {
         return;
     };
     let (Some(born), Some(server_born)) = (process_birth(group), process_birth(std::process::id()))
     else {
+        return;
+    };
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return;
     };
     let record = AgentProcessRecord {
@@ -83,20 +87,21 @@ pub(super) fn track(data_dir: &Path, provider: &str, group: u32) {
         server_pid: std::process::id(),
         server_born,
     };
-    let path = match write_record(data_dir, &record) {
-        Ok(path) => path,
-        Err(error) => {
-            tracing::warn!(%error, "Agent process was not recorded for crash recovery");
-            return;
-        }
-    };
-    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-        return;
-    };
+    let data_dir = data_dir.to_path_buf();
     runtime.spawn(async move {
+        let (group, born) = (record.group, record.born);
+        let path = match tokio::task::spawn_blocking(move || write_record(&data_dir, &record)).await
+        {
+            Ok(Ok(path)) => path,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "Agent process was not recorded for crash recovery");
+                return;
+            }
+            Err(_) => return,
+        };
         loop {
             tokio::time::sleep(WATCH_INTERVAL).await;
-            if !group_alive(record.group, record.born) {
+            if !group_alive(group, born) {
                 let _ = fs::remove_file(&path);
                 break;
             }
@@ -261,6 +266,36 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!((stopped, process_birth(child)), (1, None));
+    }
+
+    #[tokio::test]
+    async fn a_tracked_group_is_recorded_for_this_server_and_left_alone_by_its_sweep() {
+        let data = tempfile::tempdir().unwrap();
+        let mut agent = sleeper();
+        track(data.path(), "codex", agent.id());
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let record = loop {
+            let found = fs::read_dir(directory(data.path()))
+                .ok()
+                .and_then(|mut entries| entries.next())
+                .and_then(|entry| read_record(&entry.ok()?.path()));
+            if let Some(record) = found {
+                break record;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no record was written"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let stopped = recover_orphaned(data.path()).await;
+        let alive = agent.try_wait().unwrap().is_none();
+        agent.kill().unwrap();
+        agent.wait().unwrap();
+        assert_eq!(
+            (record.server_pid, record.group, stopped, alive),
+            (std::process::id(), agent.id() as i32, 0, true)
+        );
     }
 
     #[tokio::test]
