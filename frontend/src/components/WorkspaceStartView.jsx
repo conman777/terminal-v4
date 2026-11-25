@@ -3,7 +3,7 @@ import { apiFetch } from '../utils/api';
 import { loadWorkspaceProfile } from '../utils/workspaceProfile';
 import { AgentModelPicker } from './AgentModelPicker';
 import { ComposerPicker } from './ComposerPicker';
-import { SetupChecklist } from './SetupChecklist';
+import { WelcomePanel } from './WelcomePanel';
 import { loadSavedAgentSelection, saveAgentSelection } from '../utils/agentSelection';
 import { isConversationAgent } from '../utils/agentLauncher';
 import { getActiveEnvironment, getEnvironmentSignal, subscribeEnvironment } from '../utils/remoteEnvironments';
@@ -186,6 +186,8 @@ export function WorkspaceStartView({
   onAddWorkspace,
   onSelectSession,
   onSelectHistorySession,
+  onLaunchProviderTerminal,
+  onOpenSettings,
 }) {
   const environment = useSyncExternalStore(subscribeEnvironment, getActiveEnvironment);
   const environmentSignal = useSyncExternalStore(subscribeEnvironment, getEnvironmentSignal, getEnvironmentSignal);
@@ -550,7 +552,8 @@ export function WorkspaceStartView({
         </header>
 
         {!canCreateSession && <p className="remote-readonly-notice" role="status">This environment is read-only. Select an existing thread to view its output.</p>}
-        {canCreateSession && <SetupChecklist welcome />}
+        {canCreateSession && <WelcomePanel hasThreads={sessions.length > 0} projectPath={selectedPath} onLaunchProviderTerminal={onLaunchProviderTerminal}
+          onOpenSettings={onOpenSettings} onAddWorkspace={onAddWorkspace} onInsertPrompt={setComposerValue} />}
         <div className="workspace-start-context-bar" role="group" aria-label="Workspace and placement">
           <div className="workspace-start-context-pill" data-placement={placement}>
             <ComposerPicker label="Project" value={selectedPath} placeholder="Choose project" disabled={starting}

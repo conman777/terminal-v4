@@ -2135,6 +2135,8 @@ function AppContent({ serverControl }) {
                       onOpenImageConversation={handleOpenWorkspaceImageConversation}
                       onReviewImageConversation={handleSelectHistorySession}
                       onAddWorkspace={openAddProjectModal}
+                      onLaunchProviderTerminal={handleLaunchProviderTerminal}
+                      onOpenSettings={handleOpenSettings}
                     />
                   ) : (
                     <ErrorBoundary name="terminal" resetKey={activeSessionId}>
