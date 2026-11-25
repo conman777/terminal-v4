@@ -10,11 +10,39 @@ This document describes how to run and extend the project’s automated tests.
 | Legacy Fastify type checks/build | `backend/` | `npm run build` | `tsup` compile (type errors fail) |
 | Active Rust API unit/integration | `rust/` | `cargo test` | Axum route/store tests |
 | Rust API formatting | `rust/` | `cargo fmt --all --check` | Required before commits |
-| Frontend unit tests | `frontend/` | `npm test` | Vitest + React Testing Library |
+| Frontend unit tests | `frontend/` | `npm test` | Vitest + React Testing Library (jsdom); excludes real-Chromium files |
+| Frontend browser tests | `frontend/` | `npm run test:browser` | Real-Chromium Vitest files in their own capped pass (see below) |
+| Frontend lint | `frontend/` | `npm run lint` | ESLint flat config (`frontend/eslint.config.js`); non-blocking in CI |
+| Rust lint | project root | `npm run rust:clippy` | Clippy for `terminal-v4-api`; non-blocking in CI |
+| E2E (isolated server) | project root | `npm run test:e2e:isolated -- <specs>` | Builds and starts a throwaway API + frontend, then runs Playwright against it |
 | E2E (root wrapper) | project root | `npm run test:e2e` | Delegates to `frontend/`; runs `frontend/e2e/` with `frontend/playwright.config.ts` |
 | E2E (frontend) | `frontend/` | `npx playwright test` | Uses `frontend/playwright.config.ts` |
 | Local app smoke | project root | `npm run app:verify` | Checks requirements, API health, production UI, and optional Vite dev UI |
 | Local development wiring | project root | `npm run test:local-dev` | Real Vite HTTP proxy requests and root Playwright discovery; no browser tests executed |
+
+## Continuous Integration
+
+`.github/workflows/ci.yml` runs on every push and pull request (Ubuntu):
+
+- **Frontend unit tests and build**: `npm ci` (root and `frontend/`), the root
+  node script tests, `npm run frontend:test`, `npm run frontend:build`.
+- **Frontend browser tests**: installs Chromium system libraries and the
+  managed runtime (`npm run browser:install`, cached), then
+  `npm run frontend:test:browser` with `V4_BROWSER_TEST_WORKERS=2`.
+- **Rust**: toolchain 1.99.1, `npm run rust:fmt:check`, clippy (non-blocking),
+  `npm run rust:test`. The managed browser runtime is installed first because
+  the workspace-browser integration tests drive it.
+- **Frontend lint** (non-blocking).
+- **E2E against an isolated server**: manual only. Run the workflow with
+  "Run workflow" (`workflow_dispatch`) and optionally pass spec paths; it runs
+  `npm run test:e2e:isolated` with one worker.
+
+npm and Cargo caches are keyed on the committed lockfiles. Keep
+`package-lock.json`, `frontend/package-lock.json`, `desktop/tauri/package-lock.json`
+and `rust/Cargo.lock` committed and in sync, or `npm ci` fails.
+
+Clippy and lint are non-blocking until their existing warnings are fixed;
+then drop `continue-on-error` and add `-- -D warnings` to clippy.
 
 ## Legacy Fastify Backend Testing
 
@@ -51,12 +79,81 @@ cargo test -p terminal-v4-api --lib -- --test-threads=1
 This can reduce concurrent process launches; it does not diagnose or fix a
 macOS service stall. Investigate any failures that reproduce on the serial run.
 
+The workspace-browser integration tests resolve the app-owned browser runtime
+(`.runtime/browser`, or `TERMINAL_V4_BROWSER_RUNTIME_DIR`). In a fresh worktree
+without it they fail with "App-owned browser runtime is missing"; run
+`npm run browser:install` or point the variable at a provisioned runtime.
+
+Clippy: `npm run rust:clippy` (warnings only for now). On the owner's Mac, the
+cached agent toolchain includes clippy when rustup is pointed at it:
+
+```bash
+export PATH=$HOME/.cache/terminal-v4-codex-rust/rustup/toolchains/1.99.1-aarch64-apple-darwin/bin:$PATH \
+  CARGO_HOME=$HOME/.cache/terminal-v4-codex-rust/cargo \
+  RUSTUP_HOME=$HOME/.cache/terminal-v4-codex-rust/rustup \
+  RUSTUP_TOOLCHAIN=1.99.1-aarch64-apple-darwin
+cargo clippy --offline -p terminal-v4-api --manifest-path rust/Cargo.toml
+```
+
 Guidelines:
 - Keep route coverage in `rust/crates/api/src/lib.rs` tests unless a helper is reusable enough to justify a colocated module test.
 - Prefer spawning the Axum router and exercising authenticated HTTP/WebSocket flows over mocking internals.
 - On Windows, install Strawberry Perl and ensure `C:\Strawberry\perl\bin` is on `PATH` before running Cargo commands that build the passkey/OpenSSL stack.
 
+## Frontend Browser Tests
+
+Files named `*.browser.test.*`, `*.browser-layout.test.*` and
+`*.pending-layout.test.*` drive a real Chromium and are excluded from the
+jsdom pass (`npm test`). They run separately:
+
+```bash
+cd frontend
+npm run test:browser                 # all browser files
+npm run test:browser -- src/components/ThreadReorder.browser.test.jsx
+npm run test:all                     # unit pass, then browser pass
+```
+
+Root equivalents: `npm run frontend:test:browser`; root `npm test` and
+`npm run verify` run both passes. The pattern list lives in
+`frontend/vitest.browserTests.js` and the pass in
+`frontend/vitest.browser.config.js`:
+
+- **Worker cap**: 4 locally, 2 under `CI`; override with `V4_BROWSER_TEST_WORKERS`.
+- **Timeouts**: 30s per test and 120s per hook by default. Explicit per-test
+  timeouts and `page.setDefaultTimeout(...)` calls in a file still win.
+- **Retry**: one retry by default (`V4_BROWSER_TEST_RETRY=0` disables it), so a
+  timing failure on a loaded machine does not fail the run; a real regression
+  still fails both attempts.
+- **Shared Chromium**: a global setup starts one managed Chromium server per
+  run. Files that call `launchSharedChromium()` from `src/test/sharedChromium.js`
+  connect to it instead of launching their own browser (closing it only
+  disconnects). Outside this pass the helper launches a private browser. Use it
+  in new browser tests; files that pass custom launch options keep launching
+  their own.
+
+Running a browser file through the default config (`npx vitest run X.browser.test.jsx`)
+finds no tests; use `npm run test:browser -- <file>` instead. The managed runtime
+comes from `npm run browser:install` (or `TERMINAL_V4_BROWSER_RUNTIME_DIR`).
+
 ## E2E Testing
+
+### Isolated server (recommended)
+```bash
+npm run test:e2e:isolated -- e2e/local-testing.spec.ts
+```
+`scripts/e2e-isolated.cjs` builds the debug API (`cargo build -p terminal-v4-api`)
+and the frontend (`vite build` into a temp dir), starts the API on a free
+loopback port with a temporary `TERMINAL_DATA_DIR` and HOME,
+`TERMINAL_V4_LOCAL_TESTING=1`, random `JWT_SECRET`/`VAULT_ENCRYPTION_KEY` and
+`TERMINAL_V4_FRONTEND_DIR` pointing at the build, waits for `/api/health`, then
+runs Playwright with `BASE_URL` set to it (and `E2E_LOCAL_TESTING=1`). Arguments
+are passed to `playwright test`. The temp dir is removed afterwards, or kept and
+printed (with `api.log`) when Playwright fails.
+
+Options: `E2E_SKIP_BUILD=1` reuses an existing debug binary, `E2E_API_BINARY`
+runs a given binary, `E2E_FRONTEND_DIR` serves an existing build,
+`E2E_KEEP_TMP=1` always keeps the temp dir. Other opt-in flags (`E2E_*`) pass
+through to the specs. It never touches ports 3030/3040 or the installed app's data.
 
 ### Root wrapper (frontend suite)
 ```bash

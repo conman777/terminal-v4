@@ -25,13 +25,20 @@ npm run api:dev        # Rust API on 3020
 npm run frontend:dev   # Vite on 5173, proxies /api to the API
 
 # Tests and checks
-npm run frontend:test
+npm run frontend:test           # Vitest jsdom pass (excludes real-Chromium files)
+npm run frontend:test:browser   # Real-Chromium Vitest files, capped workers, shared browser
 npm run rust:test
 npm run rust:fmt:check
+npm run rust:clippy             # warnings only for now
+npm run lint                    # ESLint (frontend); warnings only for now
+npm run test:e2e:isolated -- e2e/local-testing.spec.ts   # Playwright vs a throwaway server
+npm run verify                  # everything CI-like, locally
 
 # Production build (browser runtime, frontend, API binary)
 npm run app:build
 ```
+
+CI (`.github/workflows/ci.yml`) runs these on every push and PR; see `docs/development/TESTING_GUIDE.md`. Keep the npm lockfiles committed and in sync.
 
 Release builds: `cargo build --release -p terminal-v4-api --manifest-path rust/Cargo.toml`, binary at `rust/target/release/terminal-v4-api`.
 
