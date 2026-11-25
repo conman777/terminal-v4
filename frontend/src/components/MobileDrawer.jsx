@@ -12,6 +12,9 @@ import { normalizeProjectPath } from '../utils/projectPaths';
 import { useThreadOrder } from '../hooks/useThreadOrder';
 import { useTouchReorder } from '../hooks/useTouchReorder';
 import ThreadLineageDialog from './ThreadLineageDialog';
+import { DiffCounts, PullRequestChip, ThreadProviderMark } from './ThreadRowMeta';
+import { useProjectGitSummary } from '../hooks/useProjectBranches';
+import { gitFactOwners, rowGitPath } from '../utils/threadRowInfo';
 import './MobileUI.css';
 import './ThreadRelations.css';
 
@@ -294,6 +297,11 @@ export function MobileDrawer({
       .filter((group) => group.sessions.length > 0);
   }, [sessionsGroupedByProject, activeSessions, threadSearch, threadOrder.orders]);
 
+  const gitSessions = useMemo(() => visibleThreadGroups.flatMap(group => group.sessions), [visibleThreadGroups]);
+  const gitPaths = useMemo(() => gitSessions.map(rowGitPath), [gitSessions]);
+  const { details: gitDetails } = useProjectGitSummary(gitPaths, { enabled: isOpen });
+  const gitOwners = useMemo(() => gitFactOwners(gitSessions), [gitSessions]);
+
   const projectIdsByKey = useMemo(() => {
     const ids = new Map();
     for (const group of sessionsGroupedByProject || []) {
@@ -574,6 +582,8 @@ export function MobileDrawer({
           const isBusy = typeof sessionActivity?.[session.id]?.isBusy === 'boolean' ? sessionActivity[session.id].isBusy : Boolean(session.isBusy);
           const needsRecovery = ['cleanup_required', 'reconciliation_required'].includes(session.status) || session.threadLifecycle?.requiresAttention === true;
           const title = display.primaryLabel;
+          const gitPath = gitOwners.get(session.id);
+          const git = gitPath ? gitDetails[gitPath] : null;
           return <div key={session.id} className={`md-thread-row${armed ? ' thread-reorder-armed thread-reorder-active' : ''}${mark ? ` thread-reorder-over-${mark}` : ''}`} data-reorder-id={session.id} {...(canReorder ? touchReorder.bind(session.id, siblings) : {})}>
             <div className="md-thread-row-main"><button ref={node => {
             const previous = threadNodesRef.current.get(session.id);
@@ -585,7 +595,12 @@ export function MobileDrawer({
           }} type="button" className={`mobile-drawer-thread-item-modern${isActive ? ' active' : ''}`} aria-current={isActive ? 'true' : undefined} onClick={() => handleSelectSession(session.id)}>
             <div className="thread-item-main-modern">
               <span id={`md-thread-title-${session.id}`} className="thread-item-title-modern">{display.primaryLabel}</span>
-              {subtitle && <span className="thread-item-subtitle-modern">{subtitle}</span>}
+              <span className="thread-item-subtitle-modern md-thread-facts">
+                <ThreadProviderMark session={session} decorative />
+                {subtitle && <span className="md-thread-subtitle-text">{subtitle}</span>}
+                <PullRequestChip pullRequest={git?.pullRequest} linked={false} />
+                <DiffCounts diff={git?.diff} />
+              </span>
             </div>
             <div className="thread-item-meta-modern">
               {session.thread?.pinned && <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" role="img" aria-label="Pinned thread"><title>Pinned thread</title><path d="m16 3 5 5-4 1-3 5v4l-3-3-6 6 6-6-3-3h4l5-3z" /></svg>}
@@ -804,7 +819,12 @@ export function MobileDrawer({
               </section>}
               {visibleThreadGroups.length === 0 && !sessionLoadError && sessionsLoading && <div className="md-empty-state" role="status">Loading threads…</div>}
               {visibleThreadGroups.length === 0 && !sessionLoadError && !sessionsLoading && (
-                <div className="md-empty-state">{threadSearch.trim() ? 'No matching active thread names or projects' : 'No active threads'}</div>
+                threadSearch.trim() || !onCreateSession
+                  ? <div className="md-empty-state">{threadSearch.trim() ? 'No matching active thread names or projects' : 'No active threads'}</div>
+                  : <div className="md-empty-state md-empty-start">
+                    <p>{archivedSessions.length ? 'No active threads' : 'No threads yet'}</p>
+                    <button type="button" className="md-empty-start-button" onClick={() => openAction(onCreateSession)}>Start a thread</button>
+                  </div>
               )}
               {visibleArchived.length > 0 && <section className="md-shelf-section" aria-label="Archived threads">
                 <button type="button" className="mobile-drawer-section-collapsible-modern" aria-expanded={showArchivedThreads} onClick={() => searchingThreads ? setSearchArchivedExpanded(value => !value) : setArchivedExpanded(value => !value)}>

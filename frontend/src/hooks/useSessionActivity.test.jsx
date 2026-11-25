@@ -50,8 +50,22 @@ describe('useSessionActivity', () => {
       hasUnread: false,
       needsAttention: false,
       lastActivity: 0,
-      isBusy: false
+      isBusy: false,
+      busySince: 0
     });
+  });
+
+  it('remembers when a busy stretch started across heartbeats and forgets it once idle', () => {
+    vi.setSystemTime(1_000_000);
+    const { result } = renderHook(() => useSessionActivity());
+    act(() => { result.current.setBusy('ss-a', true, { persistent: true }); });
+    act(() => { vi.advanceTimersByTime(90_000); });
+    act(() => { result.current.markActivity('ss-a'); result.current.setBusy('ss-a', true, { persistent: true }); });
+    const during = result.current.activity['ss-a'].busySince;
+    act(() => { result.current.setBusy('ss-a', false, { persistent: false }); });
+    const after = result.current.activity['ss-a'].busySince;
+    act(() => { result.current.setBusy('ss-a', true, { persistent: true }); });
+    expect([during, after, result.current.activity['ss-a'].busySince]).toEqual([1_000_000, 0, 1_090_000]);
   });
 
   it('does not create activity for repeated idle snapshots without backend timestamps', () => {

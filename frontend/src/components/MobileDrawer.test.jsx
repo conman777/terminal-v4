@@ -107,8 +107,28 @@ describe('MobileDrawer', () => {
     expect(screen.queryByText('No active threads')).not.toBeInTheDocument();
     expect(screen.queryByText('0 active')).not.toBeInTheDocument();
     rerender(<MobileDrawer {...props} sessionsLoading={false} />);
-    expect(screen.getByText('No active threads')).toBeVisible();
+    expect(screen.getByText('No threads yet')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Start a thread' }));
+    expect(props.onCreateSession).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('Loading threads…')).not.toBeInTheDocument();
+  });
+  it('shows pull request and change counts compactly, only while the drawer is open', async () => {
+    apiFetchMock.mockReset();
+    apiFetchMock.mockImplementation(async url => (url === '/api/workspace/git/branches'
+      ? { ok: true, json: async () => ({ branches: { '/repo': 'feat' }, details: { '/repo': { diff: { files: 1, added: 4, removed: 2 }, pullRequest: { number: 9, url: 'https://github.com/a/b/pull/9', title: 'Rows', state: 'MERGED', isDraft: false, checks: {} } } } }) }
+      : { ok: false, json: async () => ({}) }));
+    const session = { id: 'ss-1', title: 'Row work', runtime: 'codex', cwd: '/repo', updatedAt: '2026-03-05T18:00:00.000Z', thread: { topic: 'Row work', projectPath: '/repo' } };
+    const props = buildProps({ isOpen: false, activeSessions: [session], sessionsGroupedByProject: [{ projectName: 'repo', projectPath: '/repo', sessions: [session] }] });
+    const view = render(<MobileDrawer {...props} />);
+    const requestsWhileClosed = apiFetchMock.mock.calls.filter(([url]) => url === '/api/workspace/git/branches').length;
+    view.rerender(<MobileDrawer {...props} isOpen />);
+    const chip = await screen.findByRole('img', { name: 'Pull request #9 is merged: Rows' });
+    expect({
+      requestsWhileClosed,
+      inRow: chip.closest('button')?.textContent.includes('Row work'),
+      diff: Boolean(screen.getByRole('img', { name: '1 file with uncommitted changes: 4 lines added, 2 removed' })),
+      links: chip.closest('button').querySelectorAll('a').length,
+    }).toEqual({ requestsWhileClosed: 0, inRow: true, diff: true, links: 0 });
   });
   it('does not present a failed session inventory as an empty thread list', () => {
     const props = buildProps({ activeSessions: [], sessionsGroupedByProject: [], sessionLoadError: true });

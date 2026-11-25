@@ -742,3 +742,13 @@
   opacity: 0.75;
 }
 .mobile-shell.mobile-ui .mobile-thread-terminal { position: relative; }
+/* Thread facts on the second line: provider mark, subtitle, then pull request and changes when known. */
+.mobile-drawer-modern.mobile-ui .md-thread-facts { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.mobile-drawer-modern.mobile-ui .md-thread-facts .thread-provider-mark { width: 12px; height: 12px; }
+.mobile-drawer-modern.mobile-ui .md-thread-subtitle-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mobile-drawer-modern.mobile-ui .md-empty-start { display: grid; justify-items: center; gap: 10px; }
+.mobile-drawer-modern.mobile-ui .md-empty-start p { margin: 0; }
+.mobile-drawer-modern.mobile-ui .md-empty-start-button {
+  min-height: 40px; padding: 0 16px; border: 0; border-radius: 10px;
+  background: var(--accent-fill, var(--accent-primary)); color: var(--accent-fill-foreground, #fff); font: 500 13px/1 var(--font-ui);
+}
