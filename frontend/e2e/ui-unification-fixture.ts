@@ -17,7 +17,7 @@ const catalog = { agents: [
 ] };
 
 export const toolTabs = ['Git & worktrees', 'History', 'Rewind', 'Tasks & schedules', 'Learning', 'Installed skills', 'File transfers', 'Share workspace', 'Session replay'];
-export const settingsSections = ['Workspace', 'Terminal', 'Interface', 'Provider connections', 'MCP servers', 'Agent browser', 'Account knowledge', 'Voice', 'Processes'];
+export const settingsSections = ['Workspace', 'Terminal', 'Interface', 'Providers', 'MCP servers', 'Agent browser', 'Account knowledge', 'Voice', 'Processes'];
 
 /** Every real write is allowlisted here. Structured sessions never reach a server. */
 export async function installFixture(page: Page, testInfo: TestInfo) {

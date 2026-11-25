@@ -41,7 +41,6 @@ const SETTINGS_NAV_GROUPS = [
     label: 'Agents',
     items: [
       { id: 'providers', label: 'Providers' },
-      { id: 'connections', label: 'Provider connections' },
       { id: 'mcp', label: 'MCP servers' },
       { id: 'browser', label: 'Agent browser' },
       { id: 'knowledge', label: 'Account knowledge' },
@@ -703,8 +702,10 @@ export function SettingsModal({
           <section className="session-settings-section" hidden={activeSection !== 'mcp'}><MountOnFirstOpen isOpen={activeSection === 'mcp'}><McpSettingsPanel isActive={activeSection === 'mcp'} onDirtyChange={dirtyHandlers.mcp} /></MountOnFirstOpen></section>
           <section className="session-settings-section" hidden={activeSection !== 'browser'}><MountOnFirstOpen isOpen={activeSection === 'browser'}><AgentBrowserSettingsPanel onDirtyChange={dirtyHandlers.browser} /></MountOnFirstOpen></section>
           <section className="session-settings-section" hidden={activeSection !== 'knowledge'}><MountOnFirstOpen isOpen={activeSection === 'knowledge'}><AccountKnowledgePanel onDirtyChange={dirtyHandlers.knowledge} /></MountOnFirstOpen></section>
-          <section className="session-settings-section" hidden={activeSection !== 'providers'}><MountOnFirstOpen isOpen={activeSection === 'providers'}><ProvidersPanel onDirtyChange={dirtyHandlers.providers} onLaunchProviderTerminal={onLaunchProviderTerminal} /></MountOnFirstOpen></section>
-          <section className="session-settings-section" hidden={activeSection !== 'connections'}><MountOnFirstOpen isOpen={activeSection === 'connections'}><ProviderConnectionsPanel onDirtyChange={dirtyHandlers.connections} /></MountOnFirstOpen></section>
+          <section className="session-settings-section" hidden={activeSection !== 'providers'}><MountOnFirstOpen isOpen={activeSection === 'providers'}>
+            <ProvidersPanel onDirtyChange={dirtyHandlers.providers} onLaunchProviderTerminal={onLaunchProviderTerminal} />
+            <ProviderConnectionsPanel onDirtyChange={dirtyHandlers.connections} />
+          </MountOnFirstOpen></section>
 
           <section className="session-settings-section" hidden={activeSection !== 'voice' && activeSection !== 'processes'}>
             <div className="session-settings-section-heading">
