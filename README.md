@@ -147,7 +147,8 @@ terminal-v4/
 - `HOST` - Backend server host (default: `127.0.0.1`)
 - `LOG_LEVEL` - Logging level (default: `info`)
 - `TERMINAL_DATA_DIR` - Override backend data directory (default: platform app data, e.g. `%LOCALAPPDATA%/terminal-v4` on Windows)
-- `JWT_SECRET` - JWT signing secret (required for non-loopback binds; loopback-only dev can use the built-in default)
+- `JWT_SECRET` / `JWT_SECRET_FILE` - JWT signing secret; when neither is set the API generates one and keeps it at `<data_dir>/jwt-secret.key`
+- `TERMINAL_V4_ALLOWED_ORIGINS` - extra origins allowed to call the API cross-origin (comma-separated)
 - `REFRESH_SECRET` - Refresh token signing secret (required in production)
 - `ALLOWED_USERNAME` - Only this username is allowed to authenticate
 - `UNRESTRICTED_PREVIEW` - When set to `true`, removes preview port limits (use with care on exposed deployments)

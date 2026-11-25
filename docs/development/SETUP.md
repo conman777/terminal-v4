@@ -44,7 +44,9 @@ configuration. Desktop startup separately reads `backend/.env`.
 | `ANTHROPIC_API_KEY` | Passed to Claude CLI as env | *(unset)* |
 | `OPENAI_API_KEY` | Fallback API key for OpenAI routes | *(unset)* |
 | `GROQ_API_KEY` | Fallback API key for voice transcription | *(unset)* |
-| `JWT_SECRET` | JWT signing secret | *(dev default only allowed on loopback binds)* |
+| `JWT_SECRET` | JWT signing secret | protected random key at `<data_dir>/jwt-secret.key` |
+| `JWT_SECRET_FILE` | File holding the JWT signing secret (trimmed); used when `JWT_SECRET` is unset | *(unset)* |
+| `TERMINAL_V4_ALLOWED_ORIGINS` | Comma-separated extra origins allowed to call the API cross-origin | *(unset: same origin and the desktop webview only)* |
 | `VAULT_ENCRYPTION_KEY` | Private stable vault key override; preserve it when moving existing data | protected random key at `<data_dir>/vault-encryption.key` |
 | `REFRESH_SECRET` | Refresh token signing secret | *(dev default if unset)* |
 | `ALLOWED_USERNAME` | Restrict logins to a single username | *(unset)* |
@@ -55,9 +57,25 @@ Notes:
   terminal/Claude Code sessions, bookmarks, notes, and preview cookies.
   Default is the platform app data directory plus `terminal-v4`
   (for example `%LOCALAPPDATA%\terminal-v4` on Windows).
-- The Rust API refuses to start with the built-in development `JWT_SECRET`
-  unless `HOST` stays on a loopback address. Set `JWT_SECRET` explicitly before
-  binding to `0.0.0.0` or any other non-loopback interface.
+- Signing key: `JWT_SECRET`, else the file named by `JWT_SECRET_FILE`, else a
+  random key the API generates on first start and keeps (0600) at
+  `<data_dir>/jwt-secret.key`. A `JWT_SECRET_FILE` that cannot be read or is
+  empty stops startup (the Mac app refuses to start its server too), and the old
+  published development secret is refused on every host. Back up
+  `jwt-secret.key` with the database; deleting it signs everyone out.
+- Access tokens only work for accounts that exist in the database.
+- The API strips `JWT_SECRET`, `JWT_SECRET_FILE`, `VAULT_ENCRYPTION_KEY`,
+  `STORAGE_DATABASE_URL`, `GROQ_API_KEY`, `TERMINAL_V4_RELAY_KEY` and
+  `TERMINAL_V4_RELAY_SERVER_KEY` from its own environment at startup, so
+  terminals, tmux, agents and their tools never inherit them. Only a V4 runtime
+  task it launches directly receives `VAULT_ENCRYPTION_KEY`. Agents still run as
+  your OS user and can read files in the data directory; this keeps secrets out of
+  environment dumps and transcripts, it is not a sandbox. A tmux server started
+  by an older build keeps its old environment until it is restarted.
+- CORS answers only the origin the browser addressed (same origin), the desktop
+  webview (`tauri://localhost`, `http(s)://tauri.localhost`), `TAILSCALE_APP_ORIGIN`
+  when set, and `TERMINAL_V4_ALLOWED_ORIGINS`. The Vite proxy and the Tailscale
+  gateway are same-origin and need nothing extra.
 - Set `TERMINAL_DATA_DIR` explicitly if you want repo-local data during dev or
   a custom persistent location in production.
 
@@ -70,8 +88,10 @@ The former public development key is accepted only to read old `enc:v1` data;
 setting that literal now selects the protected installation key for new writes.
 Both old Rust hex and Fastify base64 `enc:v1` records remain readable. A successful
 vault reveal migrates the row to `enc:v2` using a guarded update after decryption;
-failed decrypts preserve the original row. Paired-device credentials retain their
-existing separate JWT-derived key contract.
+failed decrypts preserve the original row. Paired-device credentials are sealed
+with the same vault key; credentials written by older builds (vault key or its
+public default joined to the JWT secret or its old default) stay readable and are
+resealed with the vault key the first time they are used.
 
 Notes and bookmarks live under `<data_dir>/users/<id>/`. The bookmark seed is
 created only when the file is absent, so deletion and repurposing persist. A
@@ -114,6 +134,7 @@ Frontend configuration (set in `frontend/.env` or your shell):
 | --- | --- | --- |
 | `VITE_API_URL` | API base URL for the frontend | *(empty = same origin)* |
 | `TERMINAL_V4_API_PROXY_TARGET` | Vite dev-server upstream, set in its launch shell for a custom API port | `http://127.0.0.1:3020` |
+| `TERMINAL_V4_FRONTEND_HOST` | Vite dev-server listen address; anything non-loopback lets other devices reach the API through the proxy as a local caller | `127.0.0.1` |
 
 Notes:
 - In local browser development, loopback `VITE_API_URL` values are normalized to the current page origin so Vite can proxy `/api/*` and `/preview/*` to the backend even if the configured loopback port is stale.
@@ -371,7 +392,10 @@ testing locally. For the production-style development build:
 TERMINAL_V4_LOCAL_TESTING=1 HOST=127.0.0.1 PORT=3030 rust/target/debug/terminal-v4-api
 ```
 
-Open `http://127.0.0.1:3030`, enter a name, and choose **Open workspace**. The
+Open `http://127.0.0.1:3030`, enter a name, and choose **Open workspace**.
+Username sign-in only accepts connections whose socket peer is this computer
+(loopback), whatever the `Host` header says. The Vite dev proxy and the Tailscale
+gateway connect from loopback; the gateway admits only the owner's Tailscale login. The
 account is created on first use and reused thereafter, including after a restart.
 Names are case-insensitive ASCII letters, numbers, dots, underscores or hyphens,
 up to 48 characters. Different names have separate owned settings and histories.
