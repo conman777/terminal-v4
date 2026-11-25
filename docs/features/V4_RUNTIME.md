@@ -289,6 +289,16 @@ after the active turn is gone, an answer retry cannot be verified and is rejecte
 check the conversation before retrying. CLI and unattended runs cannot answer
 this tool and report it as unavailable.
 
+A message that starts with the Plan marker (`[Plan] `, sent by the composer's
+Plan mode and by the Orchestra Ideas pad breakdown) runs as a read-only plan
+turn. The turn is offered only the read-only file, search, conversation and
+skill tools that delegated children get, its system prompt asks for a numbered
+plan, and any other tool the model calls anyway (file writes, `run_command`,
+`execute_code`, background actions, integrations) is refused with
+"Tool denied: this is a read-only plan turn" before it runs. This mirrors
+Claude's plan mode and Codex's read-only sandbox. Tests:
+`v4_agent::read_only_tests`.
+
 On Unix, `delegate_task` can start an approved read-only investigation in a
 separate V4 conversation context using the parent’s provider and model. The
 approval identifies the exact prompt, workspace and model, and the parent waits
