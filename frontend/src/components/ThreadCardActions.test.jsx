@@ -48,7 +48,7 @@ describe('ThreadGitActions', () => {
     expect([
       screen.queryByLabelText('Commit message'),
       screen.getAllByRole('button').map(button => button.textContent),
-    ]).toEqual([null, ['Commit, push & PR', 'Push branch', 'Create pull request']]);
+    ]).toEqual([null, ['Commit, push & PR', '▸ Pull request text', 'Push branch', 'Create pull request']]);
   });
 
   it('shows why a git action failed', async () => {
@@ -57,6 +57,91 @@ describe('ThreadGitActions', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Commit, push & PR' }));
     fireEvent.click(screen.getByRole('button', { name: 'Push branch' }));
     expect((await screen.findByRole('alert')).textContent).toBe('This repository has no remote to push to');
+  });
+});
+
+const CHANGED = { branch: BRANCH, files: [
+  { path: 'src/app.js', status: 'M', added: 3, removed: 1, binary: false },
+  { path: 'notes.md', status: '?', added: null, removed: 0, binary: false },
+] };
+
+function routeApi({ generate } = {}) {
+  vi.mocked(apiGet).mockImplementation(async (url) => (url.startsWith('/api/workspace/git/status?') ? CHANGED : {}));
+  vi.mocked(apiPost).mockImplementation(async (url, body) => {
+    if (url.endsWith('/generate')) return generate(body);
+    if (url.endsWith('/commit')) return { commit: 'abc', branch: BRANCH, pushed: body.push };
+    return { url: 'https://github.com/acme/repo/pull/9' };
+  });
+}
+
+describe('ThreadGitActions file selection and drafting', () => {
+  it('lists the uncommitted files and commits only the ticked ones', async () => {
+    routeApi();
+    render(<ThreadGitActions cwd={REPO} branch={BRANCH} files={2} onChanged={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Commit, push & PR' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'notes.md' }));
+    fireEvent.change(screen.getByLabelText('Commit message'), { target: { value: 'fix: app' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Commit' }));
+    await screen.findByText(`Committed to ${BRANCH}`);
+    expect([vi.mocked(apiGet).mock.calls[0][0], vi.mocked(apiPost).mock.calls]).toEqual([
+      '/api/workspace/git/status?path=%2Fwork%2Frepo&mode=uncommitted',
+      [['/api/workspace/git/commit', { path: REPO, message: 'fix: app', push: false, files: ['src/app.js'] }]],
+    ]);
+  });
+
+  it('cannot commit with no file ticked and can tick them all again', async () => {
+    routeApi();
+    render(<ThreadGitActions cwd={REPO} branch={BRANCH} files={2} onChanged={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Commit, push & PR' }));
+    const all = await screen.findByRole('checkbox', { name: 'All files (2)' });
+    fireEvent.change(screen.getByLabelText('Commit message'), { target: { value: 'fix: app' } });
+    fireEvent.click(all);
+    const disabledWithNone = screen.getByRole('button', { name: 'Commit' }).disabled;
+    fireEvent.click(all);
+    expect([disabledWithNone, screen.getByRole('button', { name: 'Commit' }).disabled,
+      screen.getAllByRole('checkbox').map(box => box.checked)]).toEqual([true, false, [true, true, true]]);
+  });
+
+  it('drafts the commit message from the ticked files, the thread request and agent', async () => {
+    const generate = vi.fn(async () => ({ title: 'feat(app): add the pane', body: 'Adds a diff pane.' }));
+    routeApi({ generate });
+    render(<ThreadGitActions cwd={REPO} branch={BRANCH} files={2} onChanged={vi.fn()} agent="codex" getLatestRequest={() => 'Add a diff pane'} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Commit, push & PR' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'src/app.js' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate commit message' }));
+    await waitFor(() => expect(screen.getByLabelText('Commit message').value).toBe('feat(app): add the pane\n\nAdds a diff pane.'));
+    expect(generate.mock.calls).toEqual([[{ path: REPO, kind: 'commit', files: ['notes.md'], request: 'Add a diff pane', provider: 'codex' }]]);
+  });
+
+  it('drafts pull request text and opens the pull request with it', async () => {
+    const generate = vi.fn(async ({ kind }) => (kind === 'commit'
+      ? { title: 'fix: app', body: '' }
+      : { title: 'Fix the app', body: '## Changes\n- app' }));
+    routeApi({ generate });
+    render(<ThreadGitActions cwd={REPO} branch={BRANCH} files={2} onChanged={vi.fn()} agent="claude" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Commit, push & PR' }));
+    await screen.findByRole('checkbox', { name: 'notes.md' });
+    fireEvent.click(screen.getByRole('button', { name: 'Generate commit message' }));
+    await waitFor(() => expect(screen.getByLabelText('Commit message').value).toBe('fix: app'));
+    fireEvent.click(screen.getByText('Pull request text'));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate pull request text' }));
+    await waitFor(() => expect(screen.getByLabelText('Pull request title').value).toBe('Fix the app'));
+    fireEvent.click(screen.getByRole('button', { name: 'Commit, push & create PR' }));
+    await screen.findByRole('link', { name: 'Open pull request' });
+    expect([generate.mock.calls[1][0], vi.mocked(apiPost).mock.calls.slice(-1)[0]]).toEqual([
+      { path: REPO, kind: 'pullRequest', files: ['src/app.js', 'notes.md'], provider: 'claude' },
+      ['/api/workspace/git/pull-request', { path: REPO, title: 'Fix the app', body: '## Changes\n- app' }],
+    ]);
+  });
+
+  it('shows why drafting failed and keeps what the user typed', async () => {
+    routeApi({ generate: async () => { throw new Error('Install Claude Code or Codex on this host to generate text'); } });
+    render(<ThreadGitActions cwd={REPO} branch={BRANCH} files={2} onChanged={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Commit, push & PR' }));
+    fireEvent.change(screen.getByLabelText('Commit message'), { target: { value: 'mine' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Generate commit message' }));
+    expect([(await screen.findByRole('alert')).textContent, screen.getByLabelText('Commit message').value])
+      .toEqual(['Install Claude Code or Codex on this host to generate text', 'mine']);
   });
 });
 

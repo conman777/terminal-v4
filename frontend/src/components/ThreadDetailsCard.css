@@ -53,6 +53,42 @@ a.thread-details-row:focus-visible,
 .thread-git-note { margin: 0; color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
 .thread-git-note a { color: var(--accent-primary); }
 .thread-git-error { color: var(--error); }
+.thread-git-files { display: grid; gap: 2px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.thread-git-files ul { display: grid; gap: 1px; max-height: 176px; margin: 0; padding: 0; overflow: auto; list-style: none; }
+.thread-git-label { color: var(--text-secondary); font-size: 12px; font-weight: 500; }
+.thread-git-files legend { padding: 0 0 4px; }
+.thread-git-file { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 26px; padding: 2px 6px; border-radius: 6px; font-size: 12px; cursor: pointer; }
+.thread-git-file:hover { background: var(--bg-hover); }
+.thread-git-file input { flex-shrink: 0; margin: 0; accent-color: var(--accent-primary); }
+.thread-git-all { color: var(--text-secondary); }
+.thread-git-status { flex-shrink: 0; width: 1.4ch; color: var(--text-secondary); font: 600 11px var(--font-mono, ui-monospace, monospace); text-align: center; }
+.thread-git-status-new, .thread-git-status-a { color: var(--success); }
+.thread-git-status-d { color: var(--error); }
+.thread-git-status-m { color: var(--warning, var(--text-secondary)); }
+.thread-git-path { flex: 1; min-width: 0; overflow: hidden; color: var(--text-primary); font-family: var(--font-mono, ui-monospace, monospace); text-overflow: ellipsis; white-space: nowrap; }
+.thread-git-delta { flex-shrink: 0; font: 11px var(--font-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; }
+.thread-git-added { color: var(--success); }
+.thread-git-removed { color: var(--error); }
+.thread-git-field { display: grid; gap: 6px; }
+.thread-git-field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 26px; }
+.thread-git-form input[type="text"] {
+  box-sizing: border-box; width: 100%; min-height: 32px; padding: 6px 10px;
+  border: 1px solid var(--border-default); border-radius: 8px; background: var(--bg-base); color: var(--text-primary); font: inherit;
+}
+.thread-git-form input[type="text"]:focus { outline: none; border-color: var(--accent-primary); }
+.thread-git-generate {
+  display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; min-height: 26px; padding: 3px 9px;
+  border: 1px solid var(--border-default); border-radius: 999px; background: var(--bg-elevated); color: var(--text-primary);
+  font: 500 12px/1.2 var(--font-ui); cursor: pointer;
+}
+.thread-git-generate svg { color: var(--accent-primary); }
+.thread-git-generate:hover:not(:disabled) { background: var(--bg-hover); }
+.thread-git-generate:disabled { opacity: .55; cursor: default; }
+.thread-git-pr { display: grid; gap: 6px; }
+.thread-git-disclosure { justify-self: start; padding: 2px 0; border: 0; background: transparent; color: var(--text-secondary); font: 500 12px var(--font-ui); cursor: pointer; }
+.thread-git-disclosure:hover { color: var(--text-primary); }
+.thread-git-form :is(button, input, textarea):focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
+@media (pointer: coarse) { .thread-git-file { min-height: 40px; } .thread-git-generate { min-height: 36px; } }
 .project-script { display: flex; align-items: stretch; gap: 4px; }
 .project-script-run { display: grid; flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--border-default); border-radius: 8px; background: var(--bg-elevated); color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; }
 .project-script-run:hover { background: var(--bg-hover); }
