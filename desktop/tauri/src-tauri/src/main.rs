@@ -628,7 +628,10 @@ fn keep_running<R: tauri::Runtime>(
 struct GatewaySettings {
     allowed_login: String,
     external_host: String,
+    /// The preferred origin: HTTPS when Serve offers it, since phones need a secure context.
     origin: String,
+    /// Other Serve routes to the gateway that keep working (e.g. the older HTTP port).
+    other_origins: Vec<String>,
 }
 
 fn gateway_settings(
@@ -641,26 +644,37 @@ fn gateway_settings(
     let user_id = own["UserID"].as_u64()?.to_string();
     let allowed_login = status["User"][&user_id]["LoginName"].as_str()?.to_string();
     let target = format!("http://127.0.0.1:{gateway_port}");
-    let served = serve["Web"].as_object()?.iter().find(|(_, web)| {
-        web["Handlers"].as_object().is_some_and(|handlers| {
-            handlers
-                .values()
-                .any(|handler| handler["Proxy"] == target.as_str())
+    let mut origins: Vec<(u8, String)> = serve["Web"]
+        .as_object()?
+        .iter()
+        .filter(|(_, web)| {
+            web["Handlers"].as_object().is_some_and(|handlers| {
+                handlers
+                    .values()
+                    .any(|handler| handler["Proxy"] == target.as_str())
+            })
         })
-    })?;
-    let (served_host, port) = served.0.rsplit_once(':')?;
-    if served_host != host {
-        return None;
-    }
-    let origin = match port {
-        "443" => format!("https://{host}"),
-        "8080" => format!("http://{host}:8080"),
-        _ => return None,
-    };
+        .filter_map(|(served, _)| {
+            let (served_host, port) = served.rsplit_once(':')?;
+            if served_host != host {
+                return None;
+            }
+            match port {
+                "443" => Some((0, format!("https://{host}"))),
+                "8443" => Some((1, format!("https://{host}:8443"))),
+                "8080" => Some((2, format!("http://{host}:8080"))),
+                _ => None,
+            }
+        })
+        .collect();
+    origins.sort();
+    let mut origins = origins.into_iter().map(|(_, origin)| origin);
+    let origin = origins.next()?;
     Some(GatewaySettings {
         allowed_login,
         external_host: host,
         origin,
+        other_origins: origins.collect(),
     })
 }
 
@@ -727,6 +741,7 @@ fn spawn_gateway<R: tauri::Runtime>(app_handle: &AppHandle<R>) -> Result<Child> 
         .env("TAILSCALE_ALLOWED_LOGIN", settings.allowed_login)
         .env("TAILSCALE_EXTERNAL_HOST", settings.external_host)
         .env("TAILSCALE_APP_ORIGIN", settings.origin)
+        .env("TAILSCALE_APP_ORIGINS", settings.other_origins.join(","))
         .env("TAILSCALE_UPSTREAM_PORT", DESKTOP_PORT.to_string())
         .env("TAILSCALE_GATEWAY_PORT", GATEWAY_PORT.to_string())
         .stdin(Stdio::null())
@@ -902,9 +917,33 @@ mod tests {
                     allowed_login: "me@example.com".into(),
                     external_host: "mac.tail1.ts.net".into(),
                     origin: "http://mac.tail1.ts.net:8080".into(),
+                    other_origins: vec![],
                 }),
                 None
             )
+        );
+    }
+
+    #[test]
+    fn prefers_https_serve_and_keeps_the_http_route_working_during_migration() {
+        let status = serde_json::json!({
+            "Self": {"DNSName": "mac.tail1.ts.net.", "UserID": 42},
+            "User": {"42": {"LoginName": "me@example.com"}}
+        });
+        let serve = serde_json::json!({"Web": {
+            "mac.tail1.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:9000"}}},
+            "mac.tail1.ts.net:8080": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3040"}}},
+            "mac.tail1.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3040"}}},
+            "other.tail1.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3040"}}}
+        }});
+        assert_eq!(
+            gateway_settings(&status, &serve, 3040),
+            Some(GatewaySettings {
+                allowed_login: "me@example.com".into(),
+                external_host: "mac.tail1.ts.net".into(),
+                origin: "https://mac.tail1.ts.net:8443".into(),
+                other_origins: vec!["http://mac.tail1.ts.net:8080".into()],
+            })
         );
     }
 

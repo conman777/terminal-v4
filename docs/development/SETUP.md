@@ -549,13 +549,85 @@ checks. Set `TAILSCALE_ALLOWED_LOGIN` to the exact Tailscale owner login,
 `127.0.0.1:3040` and checks identity, authority and browser origin before forwarding
 HTTP or WebSockets. Direct LAN/tailnet binding and Funnel are unsupported.
 
-The preferred `TAILSCALE_APP_ORIGIN` is `https://<device>.ts.net`, with
-`tailscale serve --bg --https=443 http://127.0.0.1:3040`. HTTPS can require one-time
-Tailscale account setup. The explicit private fallback origin is
-`http://<device>.ts.net:8080`, with
-`tailscale serve --bg --http=8080 http://127.0.0.1:3040`. HTTP lacks a browser secure
-context; use HTTPS for microphone and other APIs requiring it. Preserve unrelated
-Serve routes when changing this configuration.
+Use HTTPS. Phones block the microphone, clipboard, notifications and "Add to Home
+Screen" on plain HTTP. The gateway accepts these own-device origins:
+
+| Origin | Serve command |
+| --- | --- |
+| `https://<device>.ts.net` | `tailscale serve --bg --https=443 http://127.0.0.1:3040` |
+| `https://<device>.ts.net:8443` | `tailscale serve --bg --https=8443 http://127.0.0.1:3040` |
+| `http://<device>.ts.net:8080` (old, insecure) | `tailscale serve --bg --http=8080 http://127.0.0.1:3040` |
+
+`TAILSCALE_APP_ORIGIN` is the main origin and `TAILSCALE_APP_ORIGINS` (comma-separated)
+lists extra ones, so the old HTTP URL can keep working while you move over. Each
+request's `Origin` must belong to the same origin as its `Host`. The Mac app reads
+`tailscale serve status --json`, picks HTTPS when Serve forwards an HTTPS port to the
+gateway (443 first, then 8443), and passes every other route in
+`TAILSCALE_APP_ORIGINS`. HTTPS uses Tailscale's own certificates. It needs HTTPS
+certificates turned on once for the tailnet (admin console, DNS page). Never use
+Funnel. Preserve unrelated Serve routes when changing this configuration.
+
+### Switching this Mac to HTTPS (owner steps)
+
+Port 443 on this Mac already forwards to another service, so V4 uses 8443:
+
+1. Rebuild and reinstall the Mac app so it bundles the new gateway script (see
+   "Restarting the Server" in `CLAUDE.md`). Packaged builds run the bundled copy, not
+   the checkout's.
+2. Add the HTTPS route next to the existing one, without `tailscale serve reset`:
+   `tailscale serve --bg --https=8443 http://127.0.0.1:3040`.
+   Check with `tailscale serve status`: `:8443` and `:8080` both proxy to
+   `http://127.0.0.1:3040`, and `:443` still serves the other app.
+3. Quit V4 (⌘Q) and reopen it. A gateway that is already healthy on 3040 is reused
+   with its old origin, so the restart is what picks up 8443. The log line
+   `Starting Tailscale gateway for https://<device>.ts.net:8443` confirms it.
+4. On the phone, open `https://<device>.ts.net:8443` and sign in again. It is a new
+   origin, so the old sign-in and saved settings from the `:8080` address do not
+   carry over.
+5. Add V4 to the Home Screen from that address (see below) and sign in once more
+   inside the installed app. On iOS it keeps its own storage, separate from Safari.
+6. Once everything works over HTTPS, remove the old route with
+   `tailscale serve --http=8080 off` (check the exact form with
+   `tailscale serve --help` first), and update the phone URL in `CLAUDE.md`.
+
+### Phone app and push notifications
+
+V4 ships a web app manifest (`frontend/public/manifest.webmanifest`), icons, and a
+small service worker (`frontend/public/sw.js`). The service worker only shows push
+notifications and opens the thread you tap. It has no fetch handler, so it never
+caches the app or the API, and a reload always shows the latest build. The server
+returns `sw.js` and the manifest with `Cache-Control: no-cache` and never answers
+them with the app page.
+
+- **Add to the Home Screen.** iPhone: open the HTTPS address in Safari, tap Share,
+  then Add to Home Screen. Android Chrome: menu, then Install app.
+- **Turn on notifications.** Open Settings, then Notifications, then "Push
+  notifications on this device", and choose On. On iPhone and iPad this only works
+  inside the Home Screen app (iOS 16.4 or later). In a Safari tab the setting tells
+  you to install first. Allow the system prompt, then use "Send a test".
+- **What notifies.** A thread waiting for an approval, a question (`ask_user`), a
+  plan that is ready (a plan-mode turn finished), or a finished or failed turn. A
+  notification carries the thread title and what it needs, never tool input. Each
+  thread sends at most one notification every 30 seconds. An approval or question
+  that lands inside that window is sent when the window ends, unless you answer it
+  first. A device that is on screen (it reports this every 20 seconds) is skipped,
+  but other devices are not, so the phone still hears about a finished turn while
+  you are at the Mac. Delegated child threads notify like any other thread. Tapping
+  a notification opens its thread. Rejected pushes are logged with the push
+  service's host and HTTP status, and "Send a test" shows that answer.
+- **Server side.** The VAPID key lives at `<data dir>/web-push/vapid-private.pem`
+  (0600, created once). If it is damaged the server reports an error and does not
+  make a new one, because a new key would cut off every subscribed device. Device
+  subscriptions are stored per user in `<data dir>/web-push/subscriptions/` (0600).
+  The server only posts to HTTPS endpoints of the browser push services (Google,
+  Apple, Mozilla, Microsoft). It drops a device when its push service says the
+  device is gone. Set `TERMINAL_V4_PUSH_SUBJECT` (`mailto:` or `https://`) to give
+  push services a contact address. It defaults to `mailto:web-push@example.com`.
+- **API.** `GET /api/push` (public key, device count), `PUT`/`DELETE
+  /api/push/subscription`, `POST /api/push/presence`, `POST /api/push/test`.
+- **Limits.** Threads on a paired environment record events on that host, so they
+  do not push from this one. A device's push subscription belongs to the origin it
+  was made on, so subscribe again after moving from `:8080` to `:8443`.
 
 Login refresh uses Web Locks when available. On HTTP, it serializes refreshes
 with a dedicated IndexedDB transaction instead. Keep first-party storage enabled;

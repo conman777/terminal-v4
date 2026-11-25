@@ -207,3 +207,21 @@ test('opaque preview reads carry only the scoped credential and reject broader r
   assert.equal((await rawRequest(port, foreign, { target: `/preview/4173/main.js?previewToken=${resource}` })).status, 403);
   assert.equal(observed.length, acceptedHits);
 });
+
+test('with several configured origins, an Origin must belong to the same authority as Host', async t => {
+  const upstream = http.createServer((request, response) => response.end('reached'));
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const secure = `https://${externalHost}:8443`;
+  const legacy = `http://${externalHost}:8080`;
+  const gateway = await createGateway({ allowedLogin, externalHost, externalOrigin: secure, externalOrigins: [legacy], upstreamPort: upstream.address().port, port: 0 });
+  t.after(async () => {
+    await new Promise(resolve => gateway.close(resolve));
+    await new Promise(resolve => upstream.close(resolve));
+  });
+  const login = ['Tailscale-User-Login', allowedLogin];
+  for (const [host, origin] of [[`${externalHost}:8443`, legacy], [`${externalHost}:8080`, secure]]) {
+    assert.equal((await rawRequest(gateway.address().port, [['Host', host], login, ['Origin', origin]], { method: 'POST' })).status, 403, `${host} ${origin}`);
+    assert.equal((await rawRequest(gateway.address().port, [['Host', host], login, ['Origin', origin]], { upgrade: true })).status, 403, `upgrade ${host} ${origin}`);
+  }
+});

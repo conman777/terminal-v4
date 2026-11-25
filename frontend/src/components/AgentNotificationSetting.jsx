@@ -13,7 +13,7 @@ export function AgentNotificationSetting() {
   const turnOff = () => { setAgentNotificationsEnabled(false); setEnabled(false); setNote(''); };
   return (
     <div className="form-group session-settings-field">
-      <label>Agent Notifications</label>
+      <label>Notifications in this window</label>
       <div className="mode-toggle" role="group" aria-label="Agent notifications">
         <button type="button" className={`mode-btn ${enabled ? 'active' : ''}`} aria-pressed={enabled} onClick={turnOn}>On</button>
         <button type="button" className={`mode-btn ${!enabled ? 'active' : ''}`} aria-pressed={!enabled} onClick={turnOff}>Off</button>

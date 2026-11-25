@@ -1,4 +1,5 @@
 import { AgentNotificationSetting } from './AgentNotificationSetting';
+import { PushNotificationSetting } from './PushNotificationSetting';
 import { AppearanceSetting } from './AppearanceSetting';
 import { SetupChecklist } from './SetupChecklist';
 import { KeyboardShortcutsSetting } from './KeyboardShortcutsSetting';
@@ -31,6 +32,7 @@ const SETTINGS_NAV_GROUPS = [
       { id: 'workspace', label: 'Workspace' },
       { id: 'terminal', label: 'Terminal' },
       { id: 'interface', label: 'Interface' },
+      { id: 'notifications', label: 'Notifications' },
       { id: 'shortcuts', label: 'Keyboard shortcuts' },
     ],
   },
@@ -65,7 +67,7 @@ const SETTINGS_NAV_GROUPS = [
 ];
 
 const OWN_SAVE_SECTIONS = ['mcp', 'browser', 'knowledge', 'connections', 'providers'];
-const INSTANT_SAVE_SECTIONS = new Set(['terminal', 'interface', 'shortcuts', 'messaging']);
+const INSTANT_SAVE_SECTIONS = new Set(['terminal', 'interface', 'notifications', 'shortcuts', 'messaging']);
 
 function filterSettingsNavGroups(groups, rawQuery) {
   const query = rawQuery.trim().toLocaleLowerCase();
@@ -586,6 +588,24 @@ export function SettingsModal({
             {activeSection === 'setup' && <SetupChecklist />}
           </section>
 
+          <section className="session-settings-section" hidden={activeSection !== 'notifications'}>
+            <div className="session-settings-section-heading session-settings-section-heading-row">
+              <div className="session-settings-section-heading-copy">
+                <span className="session-settings-section-kicker">Notifications</span>
+                <h3>Know when a thread needs you</h3>
+              </div>
+              <InstantSavePill active={activeSection === 'notifications'} />
+            </div>
+            {activeSection === 'notifications' && <div className="session-settings-grid">
+              <div className="session-settings-panel session-settings-panel-compact">
+                <PushNotificationSetting />
+              </div>
+              <div className="session-settings-panel session-settings-panel-compact">
+                <AgentNotificationSetting />
+              </div>
+            </div>}
+          </section>
+
           <section className="session-settings-section" hidden={activeSection !== 'interface'}>
             <div className="session-settings-section-heading session-settings-section-heading-row">
               <div className="session-settings-section-heading-copy">
@@ -595,9 +615,6 @@ export function SettingsModal({
               <InstantSavePill active={activeSection === 'interface'} />
             </div>
             <div className="session-settings-grid">
-              <div className="session-settings-panel session-settings-panel-compact">
-                <AgentNotificationSetting />
-              </div>
               <div className="session-settings-panel session-settings-panel-compact">
                 <AppearanceSetting />
               </div>
