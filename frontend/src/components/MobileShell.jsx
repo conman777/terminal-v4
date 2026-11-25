@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { LazyTerminalChat } from './LazyTerminalChat';
 import { LazyDesktopConversationView } from './LazyDesktopConversationView';
 import { FollowupQueueButton } from './FollowupQueueButton';
+import { RemoteDraftNotice } from './RemoteDraftNotice';
 import { getNativeFollowupQueue } from '../utils/nativeFollowupQueue';
 import { useServerFollowupQueue } from '../hooks/useServerFollowupQueue';
 import { useStructuredComposerSubmit } from '../hooks/useStructuredComposerSubmit';
@@ -694,6 +695,7 @@ function MobileShellContent({
       {isStructuredSession && (structuredIsInterrupting || structuredRequiresCleanup) && <p role="status" aria-label="Response cancellation" className="remote-readonly-notice">{structuredIsInterrupting ? 'Stopping response…' : sessionInputAllowed ? 'Cancellation is not confirmed. Retry cancellation before sending another message.' : 'Cancellation is not confirmed. Ask the session owner to retry cancellation before sending another message.'}</p>}
       {isStructuredSession && !structuredHistoryOnly && resolvedConnectionState !== 'online' && <p role="status" className="remote-readonly-notice">{resolvedConnectionState === 'unavailable' ? 'Conversation unavailable.' : resolvedConnectionState === 'offline' ? 'Conversation offline. Reconnecting…' : 'Connecting to conversation…'}{structuredReconnect && <> <button type="button" className="remote-readonly-notice-action" onClick={structuredReconnect}>Reconnect</button></>}</p>}
       {composerDraftError && composerDraftError !== structuredActionError && <p role="alert" className="remote-readonly-notice">{composerDraftError}</p>}
+      <RemoteDraftNotice store={composerStore} />
       {attachmentDraftError && <AttachmentDraftStatus error={attachmentDraftError} conflict={attachmentConflict} currentItems={composerAttachments} onRetry={retryAttachmentDraft} onUseSaved={useSavedAttachments} />}
       {attachmentDraftSaving && <p role="status" className="remote-readonly-notice">Saving file selections…</p>}
       {restoredAttachments && !attachmentDraftError && <p role="status" className="remote-readonly-notice">Restored file selections. Check the files before sending; they may have changed.</p>}

@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
+import { getComposerDraftStore } from '../utils/composerDraftStore';
 import { captureAuthScope, subscribeAuth } from '../utils/auth';
 import { getEnvironmentCacheScope, getEnvironmentSignal, getEnvironmentStorage, subscribeEnvironment } from '../utils/remoteEnvironments';
 import { withAttachmentWriteLock } from '../utils/attachmentWriteLock';
@@ -212,5 +213,11 @@ export function useComposerFileAttachments(sessionId) {
   const store = useMemo(() => attachmentStore(environment, account, sessionId), [environment, account, sessionId]);
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const setAttachments = useCallback(update => store.set(update), [store]);
+  // File references travel with the server draft so they follow the user between devices.
+  useEffect(() => (sessionId && store !== emptyStore ? getComposerDraftStore(sessionId).bindAttachments?.({
+    get: () => store.getSnapshot().items.map(({ name, path }) => ({ name, path })),
+    adopt: items => store.set(items),
+    subscribe: store.subscribe,
+  }) : undefined), [sessionId, store, environment]);
   return [snapshot.items, setAttachments, snapshot.error, store.retry, snapshot.restored, snapshot.conflict, store.useSaved, store.validate, store.selectionToken, store.isSelectionCurrent, Boolean(snapshot.pending), store.dispatch, store.waitForSaves];
 }
