@@ -2,15 +2,25 @@ use terminal_v4_api::{app, ApiState};
 use terminal_v4_core::AppConfig;
 use tracing_subscriber::EnvFilter;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    if arguments
+    let agent = arguments
         .first()
-        .is_some_and(|argument| argument == "agent")
-    {
-        let config = AppConfig::from_env();
-        let outcome = terminal_v4_api::v4_agent::run(&config.data_dir, &arguments[1..]).await;
+        .is_some_and(|argument| argument == "agent");
+    let mut config = AppConfig::from_env();
+    if !agent {
+        config.jwt_secret = terminal_v4_api::server_secrets::resolve_jwt_secret(&config.data_dir)?;
+    }
+    // Before any thread starts: terminals, agents and their tools must not inherit secrets.
+    terminal_v4_api::server_secrets::withhold_from_children();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    if agent {
+        let outcome = runtime.block_on(terminal_v4_api::v4_agent::run(
+            &config.data_dir,
+            &arguments[1..],
+        ));
         let exit_code = match outcome {
             Ok(code) => code,
             Err(message) => {
@@ -20,6 +30,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         std::process::exit(exit_code);
     }
+    runtime.block_on(serve(config))
+}
+
+async fn serve(config: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()
@@ -27,7 +41,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
 
-    let config = AppConfig::from_env();
     config.validate_runtime()?;
     let state = ApiState::new_runtime(config.clone())?;
     #[cfg(all(unix, feature = "supervised-input-preview"))]

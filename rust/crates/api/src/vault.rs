@@ -7,7 +7,7 @@ use std::path::Path;
 
 const ENCRYPTION_PREFIX: &str = "enc:v2:";
 const LEGACY_PREFIX: &str = "enc:v1:";
-const LEGACY_PUBLIC_KEY: &str = "dev-vault-key-change-in-production";
+pub(crate) const LEGACY_PUBLIC_KEY: &str = "dev-vault-key-change-in-production";
 
 pub struct VaultCipher {
     write_key: String,
@@ -16,7 +16,7 @@ pub struct VaultCipher {
 
 impl VaultCipher {
     pub fn load(data_dir: &Path) -> Result<Self, String> {
-        let configured = match std::env::var("VAULT_ENCRYPTION_KEY") {
+        let configured = match crate::server_secrets::var("VAULT_ENCRYPTION_KEY") {
             Ok(key) => Some(key),
             Err(std::env::VarError::NotPresent) => None,
             Err(_) => return Err("VAULT_ENCRYPTION_KEY must be valid Unicode".into()),
@@ -27,7 +27,7 @@ impl VaultCipher {
     /// Read an existing vault key without creating or replacing key material.
     #[cfg(unix)]
     pub(crate) fn load_existing(data_dir: &Path) -> Result<Self, String> {
-        let configured = match std::env::var("VAULT_ENCRYPTION_KEY") {
+        let configured = match crate::server_secrets::var("VAULT_ENCRYPTION_KEY") {
             Ok(key) => Some(key),
             Err(std::env::VarError::NotPresent) => None,
             Err(_) => return Err("VAULT_ENCRYPTION_KEY must be valid Unicode".into()),

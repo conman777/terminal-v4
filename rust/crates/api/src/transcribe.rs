@@ -16,7 +16,7 @@ impl TranscribeConfig {
                 .filter(|key| !key.trim().is_empty())
                 .map(str::to_owned)
                 .or_else(|| {
-                    std::env::var("GROQ_API_KEY")
+                    crate::server_secrets::var("GROQ_API_KEY")
                         .ok()
                         .filter(|key| !key.trim().is_empty())
                 }),

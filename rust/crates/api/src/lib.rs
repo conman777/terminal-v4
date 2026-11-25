@@ -32,6 +32,7 @@ mod remote_desktop;
 mod remote_permissions;
 mod remote_tunnels;
 pub mod screenshots;
+pub mod server_secrets;
 mod system_doctor;
 mod telegram_gateway;
 mod workspace_files;
@@ -3619,13 +3620,6 @@ async fn delete_vault_key(
             message: "Key not found".to_string(),
         })
     }
-}
-
-// Compatibility only for paired_environments' existing vault-key + JWT derivation.
-// Vault and provider credentials must use VaultCipher with their runtime data directory.
-fn vault_encryption_key() -> String {
-    std::env::var("VAULT_ENCRYPTION_KEY")
-        .unwrap_or_else(|_| "dev-vault-key-change-in-production".to_string())
 }
 
 fn iso_timestamp() -> String {

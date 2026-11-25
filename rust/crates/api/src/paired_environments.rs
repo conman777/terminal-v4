@@ -546,12 +546,49 @@ fn client() -> Result<reqwest::Client, ApiError> {
         .build()
         .map_err(|_| ApiError::internal("Remote transport unavailable"))
 }
-fn encryption_key(state: &AppState) -> String {
-    format!(
-        "{}:{}",
-        crate::vault_encryption_key(),
-        state.config().jwt_secret
-    )
+fn credential_cipher(state: &AppState) -> Result<crate::vault::VaultCipher, ApiError> {
+    crate::vault::VaultCipher::load(&state.config().data_dir)
+        .map_err(|_| ApiError::internal("Unable to unlock paired environment credentials"))
+}
+/// Keys older builds sealed credentials with: the vault key (or its public default) joined to
+/// the JWT secret, which may itself have been the public default before it was generated.
+fn legacy_credential_keys(state: &AppState) -> Vec<String> {
+    let vault = crate::server_secrets::var("VAULT_ENCRYPTION_KEY")
+        .unwrap_or_else(|_| crate::vault::LEGACY_PUBLIC_KEY.to_string());
+    let mut keys = vec![format!("{vault}:{}", state.config().jwt_secret)];
+    let public = format!("{vault}:{}", terminal_v4_core::DEFAULT_JWT_SECRET);
+    if !keys.contains(&public) {
+        keys.push(public);
+    }
+    keys
+}
+/// Opens a stored credential; one sealed with a legacy key is resealed with the vault key.
+fn unlock_credential(
+    state: &AppState,
+    owner: &str,
+    id: &str,
+    stored: &str,
+) -> Result<String, ApiError> {
+    let cipher = credential_cipher(state)?;
+    let unavailable = || ApiError::internal("Unable to unlock paired environment credential");
+    if stored.starts_with("enc:v2:") {
+        return cipher.decrypt(stored).map_err(|_| unavailable());
+    }
+    let credential = legacy_credential_keys(state)
+        .iter()
+        .find_map(|key| crate::vault::decrypt_secret(stored, key).ok())
+        .ok_or_else(unavailable)?;
+    if let Ok(resealed) = cipher.encrypt(&credential) {
+        // Compare-and-swap: a concurrent rewrite of this row wins unchanged.
+        let _ = storage(state).and_then(|db| {
+            db.execute(
+                "UPDATE paired_environments SET credential=?1 WHERE id=?2 AND owner=?3 AND credential=?4",
+                params![resealed, id, owner, stored],
+            )
+            .map_err(|error| ApiError::internal(error.to_string()))
+        });
+    }
+    Ok(credential)
 }
 fn private_json(value: Value) -> Response {
     (
@@ -781,8 +818,8 @@ fn load_environment(
     if item.expires_at <= now() {
         return Err(unauthorized());
     }
-    item.credential = crate::vault::decrypt_secret(&item.credential, &encryption_key(state))
-        .map_err(|_| ApiError::internal("Unable to unlock paired environment credential"))?;
+    drop(db);
+    item.credential = unlock_credential(state, &user.user_id, id, &item.credential)?;
     normalized_destination(&item.url, item.insecure_transport).map_err(ApiError::bad_request)?;
     Ok(item)
 }
@@ -904,7 +941,8 @@ async fn connect(
         created_at: now(),
         expires_at: result.expires_at,
         insecure_transport: input.allow_insecure_http,
-        credential: crate::vault::encrypt_secret(&result.credential, &encryption_key(&state))
+        credential: credential_cipher(&state)?
+            .encrypt(&result.credential)
             .map_err(|error| ApiError::internal(error.to_string()))?,
         grant_id: result.grant_id,
         profile: result.profile,
@@ -1842,6 +1880,59 @@ mod transport_tests {
     }
 
     #[tokio::test]
+    async fn credentials_sealed_with_legacy_public_keys_unlock_and_are_resealed() {
+        let host = server().await;
+        let user = AuthenticatedUser {
+            user_id: "owner".into(),
+            username: "owner".into(),
+        };
+        drop(storage(&host.state).unwrap());
+        let legacy_vault = crate::vault::LEGACY_PUBLIC_KEY;
+        let keys = [
+            format!("{legacy_vault}:{}", terminal_v4_core::DEFAULT_JWT_SECRET),
+            format!("{legacy_vault}:{}", host.state.config().jwt_secret),
+        ];
+        for (index, key) in keys.iter().enumerate() {
+            let id = format!("legacy-{index}");
+            let sealed = crate::vault::encrypt_secret("tv4pair.synthetic", key).unwrap();
+            host.state
+                .lock_db()
+                .unwrap()
+                .execute(
+                    "INSERT INTO paired_environments (id,owner,label,url,credential,grant_id,created,expires,insecure) VALUES (?1,'owner','Legacy','https://remote.example',?2,?3,?4,?5,0)",
+                    params![id, sealed, uuid::Uuid::new_v4().to_string(), now(), now() + 3600],
+                )
+                .unwrap();
+            let first = load_environment(&host.state, &user, &id)
+                .unwrap()
+                .credential;
+            let stored: String = host
+                .state
+                .lock_db()
+                .unwrap()
+                .query_row(
+                    "SELECT credential FROM paired_environments WHERE id=?1",
+                    [&id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let second = load_environment(&host.state, &user, &id)
+                .unwrap()
+                .credential;
+            assert_eq!(
+                (
+                    first.as_str(),
+                    second.as_str(),
+                    stored.starts_with("enc:v2:")
+                ),
+                ("tv4pair.synthetic", "tv4pair.synthetic", true),
+                "{id}"
+            );
+            assert!(crate::vault::decrypt_secret(&stored, key).is_err());
+        }
+    }
+
+    #[tokio::test]
     async fn legacy_pairing_rows_migrate_to_operator_without_desktop_or_tunnels() {
         let host = server().await;
         let credential = format!("tv4pair.{}", random_secret());
@@ -2007,7 +2098,12 @@ mod transport_tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert!(stored.starts_with("enc:v1:"));
+        assert!(stored.starts_with("enc:v2:"));
+        assert!(credential_cipher(&home.state)
+            .unwrap()
+            .decrypt(&stored)
+            .unwrap()
+            .starts_with("tv4pair."));
         assert_eq!(
             client
                 .get(format!("{proxy}/api/terminal"))

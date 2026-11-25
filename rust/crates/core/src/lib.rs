@@ -74,9 +74,9 @@ impl AppConfig {
                 "Username-only testing requires a loopback host and local account storage".into(),
             );
         }
-        if !self.host.is_loopback() && self.jwt_secret == DEFAULT_JWT_SECRET {
+        if self.jwt_secret.trim() == DEFAULT_JWT_SECRET {
             return Err(
-                "Refusing to start with the default JWT secret on a non-loopback host. Set JWT_SECRET to a strong random value."
+                "Refusing to start with the published default JWT secret. Unset JWT_SECRET to use a generated key, or set it to a strong random value."
                     .to_string(),
             );
         }
@@ -614,6 +614,7 @@ mod tests {
         assert!(!AppConfig::default().local_testing_login);
         let config = AppConfig {
             local_testing_login: true,
+            jwt_secret: "custom-secret".into(),
             ..AppConfig::default()
         };
         assert!(config.validate_runtime().is_ok());
@@ -650,8 +651,19 @@ mod tests {
     }
 
     #[test]
-    fn validate_runtime_allows_default_secret_on_loopback() {
-        assert!(AppConfig::default().validate_runtime().is_ok());
+    fn validate_runtime_rejects_the_public_default_secret_on_every_host() {
+        for host in ["127.0.0.1", "::1", "0.0.0.0"] {
+            for secret in [DEFAULT_JWT_SECRET, " dev-jwt-secret-change-in-production\n"] {
+                let error = AppConfig {
+                    host: host.parse().unwrap(),
+                    jwt_secret: secret.into(),
+                    ..AppConfig::default()
+                }
+                .validate_runtime()
+                .expect_err("the published development key must never sign tokens");
+                assert!(error.contains("default JWT secret"), "{error}");
+            }
+        }
     }
 
     #[test]

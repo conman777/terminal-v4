@@ -295,7 +295,7 @@ pub(super) fn configuration(data: &Path, owner: &str) -> Result<serde_json::Valu
 fn vault_identity(root: &Root) -> Result<serde_json::Value, String> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     root.check()?;
-    let configured = match std::env::var("VAULT_ENCRYPTION_KEY") {
+    let configured = match crate::server_secrets::var("VAULT_ENCRYPTION_KEY") {
         Ok(key) if key == "dev-vault-key-change-in-production" => None,
         Ok(key) if key.trim().is_empty() => {
             return Err("Vault encryption configuration is invalid".into())
