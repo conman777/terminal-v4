@@ -24,7 +24,7 @@ function buildProps(overrides = {}) {
     onOpenApiSettings: vi.fn(),
     onOpenBrowserSettings: vi.fn(),
     onOpenBookmarks: vi.fn(),
-    onOpenNotes: vi.fn(),
+    onOpenIdeas: vi.fn(),
     onOpenProcessManager: vi.fn(),
     keybarOpen: false,
     onToggleKeybar: vi.fn(),
@@ -573,7 +573,7 @@ describe('MobileHeader', () => {
     }
     expect(within(drawer).queryByRole('button', { name: 'Browser' })).not.toBeInTheDocument();
     fireEvent.click(within(drawer).getByRole('button', { name: 'More' }));
-    for (const name of ['Browser', 'Browser settings', 'API settings', 'Bookmarks', 'Notes', 'Process Manager', 'Project knowledge']) {
+    for (const name of ['Browser', 'Browser settings', 'API settings', 'Bookmarks', 'Ideas', 'Process Manager', 'Project knowledge']) {
       expect(within(drawer).getByRole('button', { name })).toBeInTheDocument();
     }
     fireEvent.click(within(drawer).getByRole('button', { name: 'Browser' }));

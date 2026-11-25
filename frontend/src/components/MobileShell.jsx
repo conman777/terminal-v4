@@ -37,6 +37,7 @@ import { OrchestraWorkerWatch } from './OrchestraWorkerWatch';
 import { OrchestraMark, OrchestraView } from './OrchestraView';
 import { OrchestraIdeasButton, OrchestraIdeasPanel } from './OrchestraIdeasPanel';
 import { useOrchestraIdeas } from '../hooks/useOrchestraIdeas';
+import { registerIdeasPad } from '../utils/ideasPadRequests';
 import { buildOrchestraViewProps } from '../utils/orchestraViewProps';
 import { ErrorBoundary } from './ErrorBoundary';
 import { getAiInitialCommand, getAiTypeOptions, inferSessionAiType } from '../utils/aiProviders';
@@ -348,14 +349,20 @@ function MobileShellContent({
   const orchestraAvailable = isV4Session || isClaudeChat || isCodexSession;
   const orchestraActive = orchestraAvailable && orchestraOn;
   const [ideasOpen, setIdeasOpen] = useState(false);
+  // Outside Orchestra the pad loads on first open and stays loaded, so closing it never drops a pending save.
+  const [ideasRequested, setIdeasRequested] = useState(false);
   useEffect(() => {
-    if (!orchestraActive) setIdeasOpen(false);
-  }, [orchestraActive, currentSession?.id]);
+    setIdeasOpen(false);
+  }, [currentSession?.id]);
+  useEffect(() => (sessionCwd && visible ? registerIdeasPad(currentSession?.id, () => { setIdeasRequested(true); setIdeasOpen(true); }) : undefined), [currentSession?.id, sessionCwd, visible]);
+  const insertIdeasPlan = useCallback((prompt) => {
+    setComposerValue(current => (current?.trim() ? `${current.trimEnd()}\n\n${prompt}` : prompt));
+  }, [setComposerValue]);
   const orchestraIdeas = useOrchestraIdeas({
     workspacePath: sessionCwd,
     sessionId: currentSession?.id,
     currentSession,
-    enabled: orchestraActive && Boolean(sessionCwd),
+    enabled: Boolean(sessionCwd) && (orchestraActive || ideasRequested),
     canExecute: sessionInputAllowed && agentExecutionAllowed,
   });
   const setOrchestraView = useCallback((enabled) => {
@@ -702,6 +709,18 @@ function MobileShellContent({
         {currentSession ? (
           <div className={`terminal-with-status mobile-terminal-shell${useTerminalFirstLayout ? ' terminal-first' : ''}`}>
             <div className={`desktop-terminal-stack mobile-terminal-stack${isTerminalDockVisible ? ' terminal-panel-open' : ''}${useTerminalFirstLayout ? ' terminal-first' : ''}`}>
+              {!orchestraActive && sessionCwd && (
+                <OrchestraIdeasPanel
+                  open={ideasOpen}
+                  mobile
+                  planTarget="composer"
+                  workspacePath={sessionCwd}
+                  ideas={orchestraIdeas}
+                  canPlan={sessionInputAllowed && agentExecutionAllowed}
+                  onPlanTasks={insertIdeasPlan}
+                  onClose={() => setIdeasOpen(false)}
+                />
+              )}
               {useConversationFirstLayout && orchestraActive ? (
                 <div className="desktop-conversation-surface mobile-conversation-surface orchestra-surface">
                   {sessionCwd && (

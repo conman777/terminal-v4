@@ -131,7 +131,7 @@ export function MobileHeader({
   onOpenBrowserSettings,
   onOpenWorkspaceBrowser,
   onOpenBookmarks,
-  onOpenNotes,
+  onOpenIdeas,
   onOpenProcessManager,
   onLogout,
   keybarOpen,
@@ -845,7 +845,7 @@ export function MobileHeader({
         onOpenApiSettings={onOpenApiSettings}
         onOpenBrowserSettings={onOpenBrowserSettings}
         onOpenBookmarks={onOpenBookmarks}
-        onOpenNotes={onOpenNotes}
+        onOpenIdeas={onOpenIdeas}
         onOpenProcessManager={onOpenProcessManager}
         onLogout={onLogout}
         projects={projects}

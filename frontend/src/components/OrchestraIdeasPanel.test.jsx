@@ -113,6 +113,20 @@ describe('OrchestraIdeasPanel', () => {
     expect(ideas.markPlanned).toHaveBeenCalledWith(['k1']);
   });
 
+  it('outside Orchestra, adds the plan request to the composer and says so', async () => {
+    const ideas = makeIdeas();
+    const onPlanTasks = vi.fn();
+    const panel = nextIdeas => <OrchestraIdeasPanel open variant="overlay" planTarget="composer" workspacePath="/repo/terminal-v4" ideas={nextIdeas} onPlanTasks={onPlanTasks} onClose={vi.fn()} />;
+    const view = render(panel(ideas));
+    expect(screen.getByRole('complementary', { name: 'Project ideas' })).toHaveClass('orc-ideas-panel', 'is-overlay');
+    fireEvent.click(screen.getByRole('tab', { name: /Potential tasks/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add 1 to composer' }));
+    await waitFor(() => expect(ideas.markPlanned).toHaveBeenCalledWith(['k1']));
+    view.rerender(panel({ ...ideas, tasks: [] }));
+    expect([onPlanTasks.mock.calls, screen.getAllByText('Added to the composer. Review the plan request and send it when ready.').length > 0])
+      .toEqual([[['Plan this idea:\n• Pin mobile composer — Use visual viewport offset on iOS and Android.']], true]);
+  });
+
   it('shows a recovery notice that can be dismissed', () => {
     const ideas = makeIdeas({ notice: 'Saved ideas could not be read.', dismissNotice: vi.fn() });
     render(<OrchestraIdeasPanel open workspacePath="/repo/terminal-v4" ideas={ideas} onPlanTasks={vi.fn()} onClose={vi.fn()} />);

@@ -765,3 +765,14 @@
     animation: none;
   }
 }
+
+/* Outside Orchestra the pad floats over the thread's own surface. */
+.orc-ideas-panel.is-overlay {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  max-width: 100%;
+  box-shadow: -12px 0 32px rgb(0 0 0 / 0.28);
+}

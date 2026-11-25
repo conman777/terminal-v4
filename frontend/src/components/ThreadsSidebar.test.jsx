@@ -96,8 +96,7 @@ function buildProps(overrides = {}) {
     projects: [{ path: 'C:\\repo', name: 'terminal v4' }],
     onAddProject: vi.fn(),
     onOpenSettings: vi.fn(),
-    onOpenBookmarks: vi.fn(),
-    onOpenNotes: vi.fn(),
+    onOpenIdeas: vi.fn(),
     showPreview: false,
     onTogglePreview: vi.fn(),
     showFileManager: false,
@@ -235,7 +234,7 @@ describe('ThreadsSidebar', () => {
   it('keeps configured custom agents available in project knowledge defaults', async () => {
     render(<ThreadsSidebar {...buildProps({ aiOptions: [{ id: 'custom-provider', label: 'Configured custom agent' }] })} />);
     fireEvent.click(screen.getByRole('button', { name: 'Project tools' }));
-    fireEvent.click(screen.getByRole('tab', { name: 'Knowledge' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Memory' }));
     const defaults = await screen.findByRole('combobox', { name: 'Default agent for new tasks' });
     expect(defaults).toContainElement(screen.getByRole('option', { name: 'Configured custom agent' }));
   });
@@ -290,7 +289,7 @@ describe('ThreadsSidebar', () => {
     expect(['Project tools', 'Workspace apps', 'More options'].map(name => footer.contains(screen.getByLabelText(name)))).toEqual([true, true, true]);
     expect(screen.queryByLabelText('Workspace knowledge')).not.toBeInTheDocument();
     const apps = openApps();
-    expect([...apps.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['Browser', 'Files', 'Preview', 'Notes', 'Bookmarks']);
+    expect([...apps.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['Browser', 'Files', 'Preview', 'Ideas']);
   });
 
   it('passes current conversation context and insertion actions from sidebar project tools', async () => {
@@ -306,7 +305,8 @@ describe('ThreadsSidebar', () => {
     expect(screen.getByText('Task response: Current assistant response')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Add task context' }));
     fireEvent.click(tools);
-    fireEvent.click(screen.getByRole('tab', { name: 'Learning' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Memory' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Suggestions' }));
     fireEvent.click(screen.getByRole('button', { name: 'Current assistant response' }));
     expect(props.onInsertPrompt.mock.calls).toEqual([['Task context'], ['Review project suggestions']]);
     fireEvent.click(tools);
@@ -330,7 +330,7 @@ describe('ThreadsSidebar', () => {
     render(<ThreadsSidebar {...buildProps({ onInsertPrompt })} />);
     const knowledge = screen.getByRole('button', { name: 'Project tools' });
     fireEvent.click(knowledge);
-    fireEvent.click(screen.getByRole('tab', { name: 'Knowledge' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Memory' }));
     expect(await screen.findByLabelText('Project knowledge')).toHaveValue('Keep project conventions.');
     fireEvent.click(screen.getByRole('button', { name: 'Add to prompt' }));
     expect(onInsertPrompt.mock.calls).toEqual([['Workspace knowledge:\nKeep project conventions.']]);
@@ -349,16 +349,20 @@ describe('ThreadsSidebar', () => {
   });
 
   it('opens each workspace app from the apps menu and closes the menu', async () => {
-    const onOpenBookmarks = vi.fn();
-    const onOpenNotes = vi.fn();
+    const onOpenIdeas = vi.fn();
     const onToggleFileManager = vi.fn();
     const onTogglePreview = vi.fn();
-    render(<ThreadsSidebar {...buildProps({ onOpenBookmarks, onOpenNotes, onToggleFileManager, onTogglePreview })} />);
-    for (const name of ['Bookmarks', 'Notes', 'Files', 'Preview']) {
+    render(<ThreadsSidebar {...buildProps({ onOpenIdeas, onToggleFileManager, onTogglePreview })} />);
+    for (const name of ['Ideas', 'Files', 'Preview']) {
       fireEvent.click(openApps().querySelector(`[aria-label="${name}"]`));
       expect(screen.queryByRole('menu', { name: 'Workspace apps' })).not.toBeInTheDocument();
     }
-    expect([onOpenBookmarks, onOpenNotes, onToggleFileManager, onTogglePreview].map(fn => fn.mock.calls.length)).toEqual([1, 1, 1, 1]);
+    expect([onOpenIdeas, onToggleFileManager, onTogglePreview].map(fn => fn.mock.calls.length)).toEqual([1, 1, 1]);
+  });
+
+  it('leaves Ideas out of the apps menu until a project thread can host it', () => {
+    render(<ThreadsSidebar {...buildProps({ onOpenIdeas: undefined })} />);
+    expect([...openApps().querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).not.toContain('Ideas');
   });
 
   it('offers Add project inside the project filter', () => {
@@ -400,7 +404,7 @@ describe('ThreadsSidebar', () => {
   it('labels every workspace app and keeps account actions in the footer', async () => {
     render(<ThreadsSidebar {...buildProps()} />);
     const apps = openApps();
-    expect(['Files', 'Preview', 'Notes', 'Bookmarks'].every(name => apps.textContent.includes(name))).toBe(true);
+    expect(['Files', 'Preview', 'Ideas'].every(name => apps.textContent.includes(name))).toBe(true);
     expect(screen.getByRole('button', { name: 'Settings' }).closest('footer')).toBeInTheDocument();
     expect(document.querySelector('.pro-sidebar-rail')).not.toBeInTheDocument();
   });
@@ -452,8 +456,7 @@ describe('ThreadsSidebar', () => {
       ['New thread', props.onOpenWorkspaceStart],
       ['Files', props.onToggleFileManager],
       ['Preview', props.onTogglePreview],
-      ['Notes', props.onOpenNotes],
-      ['Bookmarks', props.onOpenBookmarks],
+      ['Ideas', props.onOpenIdeas],
       ['Browser', props.onToggleBrowser],
       ['Project tools', null],
       ['Toggle Theme', toggleTheme],

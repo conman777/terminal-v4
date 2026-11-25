@@ -20,7 +20,7 @@ function buildProps(overrides = {}) {
     onOpenApiSettings: vi.fn(),
     onOpenBrowserSettings: vi.fn(),
     onOpenBookmarks: vi.fn(),
-    onOpenNotes: vi.fn(),
+    onOpenIdeas: vi.fn(),
     onOpenProcessManager: vi.fn(),
     projects: [],
     projectsLoading: false,
@@ -655,14 +655,14 @@ describe('MobileDrawer', () => {
   it('surfaces secondary utility actions from the collapsible More tray', () => {
     const onOpenProcessManager = vi.fn();
     const onOpenBookmarks = vi.fn();
-    const onOpenNotes = vi.fn();
+    const onOpenIdeas = vi.fn();
     const onToggleChatMode = vi.fn();
     const onLogout = vi.fn();
 
     render(<MobileDrawer {...buildProps({
       onOpenProcessManager,
       onOpenBookmarks,
-      onOpenNotes,
+      onOpenIdeas,
       onToggleChatMode,
       onLogout,
       chatMode: false,
@@ -680,8 +680,8 @@ describe('MobileDrawer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Bookmarks' }));
     expect(onOpenBookmarks).toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Notes' }));
-    expect(onOpenNotes).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Ideas' }));
+    expect(onOpenIdeas).toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
     expect(onLogout).toHaveBeenCalled();

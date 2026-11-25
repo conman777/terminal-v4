@@ -27,6 +27,7 @@ const CODEX_CATALOG = { agents: [{ id: 'codex', label: 'Codex', runtime: 'codex'
   reasoningLevels: ['low', 'medium', 'high', 'xhigh'] }] };
 const catalogFetch = vi.fn();
 const gitStatusFetch = vi.fn();
+const ideasFetch = vi.fn();
 let lastTerminalChatProps = null;
 let lastConversationViewProps = null;
 let crashingConversationSessionId = null;
@@ -78,6 +79,7 @@ vi.mock('../utils/api', async importOriginal => {
     apiFetch: (url, ...rest) => {
       if (String(url).startsWith('/api/agent/catalog')) return catalogFetch(url);
       if (String(url).startsWith('/api/workspace/git/status')) return gitStatusFetch(url);
+      if (String(url).startsWith('/api/workspace/ideas')) return ideasFetch(url, ...rest);
       return actual.apiFetch(url, ...rest);
     },
   };
@@ -1597,6 +1599,24 @@ describe('TerminalPane', () => {
     expect(screen.queryByRole('region', { name: 'Orchestra canvas' })).not.toBeInTheDocument();
     act(() => writeOrchestraView(id, true));
     expect(await screen.findByRole('region', { name: 'Orchestra canvas' })).toBeInTheDocument();
+  });
+
+  it('offers the Ideas pad outside Orchestra, loading it on first open and planning into the composer', async () => {
+    const id = 'ss-ideas-plain';
+    localStorage.removeItem('terminalV4OrchestraView');
+    const task = { id: 'k1', title: 'Pin mobile composer', brief: '', size: 's', from: [], selected: true };
+    ideasFetch.mockReset().mockImplementation(async (_url, options) => ({ ok: true, status: 200,
+      json: async () => (options?.method === 'PUT' ? { revision: 'r2' } : { revision: 'r1', thoughts: [], tasks: [task] }) }));
+    render(<TerminalPane {...buildProps({ pane: { id: 'pane-1', sessionId: id }, sessionAiTypes: {},
+      sessions: [{ id, runtime: 'codex', cwd: '/repo/current', title: 'Chat', isActive: true }] })} />);
+    const ideas = screen.getByRole('button', { name: 'Ideas' });
+    const fetchedBeforeOpen = ideasFetch.mock.calls.length;
+    fireEvent.click(ideas);
+    const pad = await screen.findByRole('complementary', { name: 'Project ideas' });
+    fireEvent.click(within(pad).getByRole('tab', { name: /Potential tasks/i }));
+    fireEvent.click(await within(pad).findByRole('button', { name: 'Add 1 to composer' }));
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Command composer' }).value).toBe('Plan this idea:\n• Pin mobile composer'));
+    expect([fetchedBeforeOpen, screen.queryByRole('region', { name: 'Orchestra canvas' })]).toEqual([0, null]);
   });
 
   it('switches a Codex thread to the Orchestra canvas and remembers it per thread', async () => {

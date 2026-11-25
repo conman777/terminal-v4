@@ -60,6 +60,7 @@ import './ProUI.css';
 import { WorkspacePanel } from './components/WorkspacePanel';
 import { WorkspaceToolsPanel } from './components/WorkspaceToolsButton';
 import { closeWorkspaceToolsPanel, openWorkspaceToolsPanel, registerWorkspaceToolsHost, useWorkspaceToolsRequest } from './utils/workspaceToolsPanel';
+import { requestIdeasPad } from './utils/ideasPadRequests';
 import './AppSurface.css';
 import { apiFetch } from './utils/api';
 import { persistJson } from './utils/persistJson';
@@ -1539,13 +1540,13 @@ function AppContent({ serverControl }) {
     } },
     { id: 'browser', label: 'Toggle Agent Browser', icon: 'browser', run: toggleBrowser },
     { id: 'preview', label: 'Toggle preview', icon: 'browser', hint: formatBinding(loadBindings().togglePreview), run: toggleWorkspacePreview },
-    { id: 'notes', label: 'Open Notes', icon: 'notes', run: () => setShowNotes(true) },
+    ...(activeSessionId && !showWorkspaceStart ? [{ id: 'ideas', label: 'Open Ideas', icon: 'notes', run: () => requestIdeasPad(activeSessionId) }] : []),
     { id: 'bookmarks', label: 'Open Bookmarks', icon: 'bookmark', run: () => setShowBookmarks(true) },
     { id: 'screenshots', label: 'Open Screenshots', icon: 'files', run: () => setShowScreenshots(true) },
     { id: 'sidebar', label: 'Toggle sidebar', icon: 'sidebar', hint: formatBinding(loadBindings().toggleSidebar), run: toggleSidebar },
     { id: 'theme', label: 'Switch light or dark theme', icon: 'theme', run: toggleTheme },
     { id: 'settings', label: 'Open Settings', icon: 'settings', run: () => setShowSettings(true) },
-  ], [activeSessionId, cancelHistoryNavigation, handleRequestNewSession, handleSelectHistorySession, isMobile, openNewTerminal, projectInfo?.cwd, setShowBookmarks, setShowFileManager, setShowNotes, setShowSettings, startupWorkspacePath, toggleBrowser, toggleSidebar, toggleTheme, toggleWorkspacePreview, workspaceDraftPath]);
+  ], [activeSessionId, cancelHistoryNavigation, handleRequestNewSession, handleSelectHistorySession, isMobile, openNewTerminal, projectInfo?.cwd, setShowBookmarks, setShowFileManager, setShowSettings, showWorkspaceStart, startupWorkspacePath, toggleBrowser, toggleSidebar, toggleTheme, toggleWorkspacePreview, workspaceDraftPath]);
   const paletteThreads = useMemo(() => sessions
     .filter(session => !session.thread?.archived && !isCompanionSession(session))
     .map(session => ({ id: session.id, title: session.thread?.topic || session.title || 'Untitled', project: projectNameFromPath(session.thread?.projectPath || session.cwd || '') })),
@@ -1803,6 +1804,7 @@ function AppContent({ serverControl }) {
     : isStructuredSessionId(navigationSession.id)
       ? navigationSession.thread?.projectPath || navigationSession.cwd || currentWorkspacePath
       : currentWorkspacePath || navigationSession.cwd;
+  const openIdeasPad = navigationSession?.id && navigationWorkspacePath ? () => requestIdeasPad(navigationSession.id) : undefined;
   const handleLaunchProviderTerminal = useCallback(async (provider, { mode = 'run' } = {}) => {
     const initialCommand = buildProviderTerminalCommand(provider, mode);
     if (!initialCommand) throw new Error(`${provider?.label || 'This provider'} has no command to run`);
@@ -2077,9 +2079,8 @@ function AppContent({ serverControl }) {
             projects={sidebarProjects}
             onAddProject={openAddProjectModal}
             onOpenSettings={handleOpenSettings}
-            onOpenBookmarks={() => setShowBookmarks(true)}
             onOpenScreenshots={() => setShowScreenshots(true)}
-            onOpenNotes={() => setShowNotes(true)}
+            onOpenIdeas={openIdeasPad}
             showPreview={showPreview}
             onTogglePreview={toggleWorkspacePreview}
             showBrowser={showBrowser}
@@ -2306,7 +2307,7 @@ function AppContent({ serverControl }) {
             onOpenBrowserSettings={() => setShowBrowserSettings(true)}
             onOpenWorkspaceBrowser={toggleBrowser}
             onOpenBookmarks={() => setShowBookmarks(true)}
-            onOpenNotes={() => setShowNotes(true)}
+            onOpenIdeas={openIdeasPad}
             onOpenProcessManager={() => setShowProcessManager(true)}
             onLogout={logout}
             keybarOpen={keybarOpen}
