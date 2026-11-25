@@ -135,7 +135,14 @@ async fn create(
         {
             return Err(ApiError::bad_request("Unsupported Claude effort level"));
         }
-        if !own && provider != "codex" && provider != "claude" && input.reasoning.is_some() {
+        if !own
+            && provider != "codex"
+            && provider != "claude"
+            && input
+                .reasoning
+                .as_deref()
+                .is_some_and(|level| !super::cli_providers::accepts_reasoning(&provider, level))
+        {
             return Err(ApiError::bad_request(
                 "This native structured adapter does not support reasoning selection",
             ));
@@ -150,6 +157,9 @@ async fn create(
                 .map_err(ApiError::bad_request)?,
             )
         } else {
+            if let Some(model) = &input.model {
+                super::cli_providers::validate_model(model).map_err(ApiError::bad_request)?;
+            }
             input.model
         };
         let selection = Selection {
@@ -488,6 +498,50 @@ mod tests {
             Claim::Pending
         );
         assert!(claim(&mut reopened, "owner", "request", b"changed").is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn invalid_native_model_is_rejected_before_creating_a_session_or_claim() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+        let data = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let config = terminal_v4_core::AppConfig {
+            data_dir: data.path().to_owned(),
+            jwt_secret: "start-request-test-secret".into(),
+            ..Default::default()
+        };
+        let state = AppState::new(config).unwrap();
+        let app = crate::app(state.clone());
+        let token = crate::auth::issue_access_token("start-request-test-secret", "alice", "alice");
+        let request = Uuid::new_v4().to_string();
+        let call = |path: &str, model: &str| {
+            let mut body = serde_json::json!({
+                "cwd": workspace.path(), "provider": "opencode", "model": model,
+            });
+            if path.ends_with("start-requests") {
+                body["requestId"] = serde_json::json!(request);
+            }
+            Request::post(path)
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        let paths = ["/api/structured/sessions", "/api/structured/start-requests"];
+        for path in paths {
+            let response = app.clone().oneshot(call(path, "--invalid")).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        }
+        let sessions = state
+            .structured_session_manager()
+            .list_sessions("alice")
+            .await
+            .unwrap();
+        assert!(sessions.is_empty());
+        let response = app.oneshot(call(paths[1], "vendor/model")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[cfg(unix)]

@@ -407,7 +407,7 @@ fn spawn_command_inner(
     });
     Ok(SpawnedStructuredProcess {
         controller,
-        events: receiver,
+        events: receiver.into(),
     })
 }
 

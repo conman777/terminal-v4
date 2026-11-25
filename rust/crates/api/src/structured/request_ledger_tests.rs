@@ -32,7 +32,7 @@ impl StructuredProvider for CountingClaude {
         });
         Ok(SpawnedStructuredProcess {
             controller: Arc::new(IdleController),
-            events,
+            events: events.into(),
         })
     }
 }

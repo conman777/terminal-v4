@@ -34,6 +34,7 @@ pub mod screenshots;
 mod system_doctor;
 mod telegram_gateway;
 mod workspace_files;
+mod workspace_ideas;
 mod workspace_scripts;
 
 #[cfg(test)]
@@ -67,6 +68,8 @@ mod user_images;
 mod utility_route_tests;
 pub mod v4_agent;
 pub mod vault;
+#[cfg(unix)]
+mod vault_admission;
 pub mod webcontainer;
 mod workspace;
 mod workspace_activity;
@@ -135,7 +138,7 @@ pub async fn shutdown_services(state: &AppState) {
     device_relay::shutdown(state).await;
     remote_tunnels::shutdown(state);
     state.provider_connections().request_drain();
-    let (_, structured, _, _, _) = tokio::join!(
+    let (_, structured, _, _, _, _, _) = tokio::join!(
         workspace_tasks::shutdown_workers(),
         async { state.structured_session_manager().shutdown().await },
         agent_mcp_apps::shutdown(&state.config().data_dir),
@@ -144,6 +147,8 @@ pub async fn shutdown_services(state: &AppState) {
             state.terminal_manager().shutdown().await;
             session_recordings::shutdown(&state.config().data_dir).await;
         },
+        telegram_gateway::shutdown_workers(&state.config().data_dir),
+        state.process_manager().shutdown(),
     );
     if let Err(error) = structured {
         tracing::warn!(%error,"Structured agent cleanup could not be confirmed; provider verifier remains available for retained cleanup");
@@ -281,6 +286,7 @@ pub fn app(state: AppState) -> Router {
         .merge(open_in_editor::routes())
         .merge(system_doctor::routes())
         .merge(workspace_files::routes())
+        .merge(workspace_ideas::routes())
         .merge(workspace_scripts::routes())
         .merge(telegram_gateway::routes())
         .merge(file_transfers::routes())
@@ -351,6 +357,14 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/api/structured/sessions/{id}/approve",
             post(approve_structured_session),
+        )
+        .route(
+            "/api/structured/sessions/{id}/private-output/preview",
+            post(preview_private_output),
+        )
+        .route(
+            "/api/structured/sessions/{id}/private-output/approve",
+            post(approve_private_output),
         )
         .route(
             "/api/structured/sessions/{id}/approval-capability",
@@ -1159,6 +1173,21 @@ struct StructuredApprovalInput {
     /// Also allow this kind of action for the rest of the conversation.
     #[serde(default)]
     for_session: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PrivateOutputPreviewInput {
+    approval_id: String,
+    action_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PrivateOutputDecisionInput {
+    approval_id: String,
+    action_id: String,
+    preview_token: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2097,6 +2126,111 @@ async fn review_codex_approval_claim(
     #[cfg(unix)]
     Ok(Json(json!({"approvalId":approval_id,"status":"reviewed"})))
 }
+#[cfg(unix)]
+fn valid_private_output_reference(approval_id: &str, action_id: &str) -> bool {
+    approval_id.len() == 36
+        && uuid::Uuid::parse_str(approval_id).is_ok()
+        && action_id.len() == 64
+        && action_id
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+async fn preview_private_output(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    authority: Option<Extension<auth::LocalAuthority>>,
+    paired: Option<Extension<auth::PairedInputAuthority>>,
+    Path(id): Path<String>,
+    Json(input): Json<PrivateOutputPreviewInput>,
+) -> Result<axum::response::Response, ApiError> {
+    #[cfg(unix)]
+    {
+        if !valid_private_output_reference(&input.approval_id, &input.action_id) {
+            return Err(ApiError {
+                status: StatusCode::BAD_REQUEST,
+                message: "Invalid private review reference".into(),
+            });
+        }
+        let (token, output) = state
+            .structured_session_manager()
+            .preview_private_output(
+                &user.user_id,
+                &id,
+                &input.approval_id,
+                &input.action_id,
+                authority.as_ref().map(|Extension(value)| value),
+                paired.as_ref().map(|Extension(value)| value),
+                &state,
+            )
+            .await
+            .map_err(structured_control_error)?;
+        Ok((
+            [
+                (axum::http::header::CACHE_CONTROL, "private, no-store"),
+                (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            Json(json!({"previewToken":token,"output":output})),
+        )
+            .into_response())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state, user, authority, paired, id, input);
+        Err(ApiError::internal(
+            "Private output review is unavailable on this platform",
+        ))
+    }
+}
+
+async fn approve_private_output(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    authority: Option<Extension<auth::LocalAuthority>>,
+    paired: Option<Extension<auth::PairedInputAuthority>>,
+    Path(id): Path<String>,
+    Json(input): Json<PrivateOutputDecisionInput>,
+) -> Result<axum::response::Response, ApiError> {
+    #[cfg(unix)]
+    {
+        if !valid_private_output_reference(&input.approval_id, &input.action_id)
+            || input.preview_token.len() != 36
+            || uuid::Uuid::parse_str(&input.preview_token).is_err()
+        {
+            return Err(ApiError {
+                status: StatusCode::BAD_REQUEST,
+                message: "Invalid private review token".into(),
+            });
+        }
+        let receipt = state
+            .structured_session_manager()
+            .decide_private_output(
+                &user.user_id,
+                &id,
+                &input.approval_id,
+                &input.action_id,
+                &input.preview_token,
+                authority.as_ref().map(|Extension(value)| value),
+                paired.as_ref().map(|Extension(value)| value),
+                &state,
+            )
+            .await
+            .map_err(structured_control_error)?;
+        Ok((
+            [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+            Json(json!(receipt)),
+        )
+            .into_response())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (state, user, authority, paired, id, input);
+        Err(ApiError::internal(
+            "Private output review is unavailable on this platform",
+        ))
+    }
+}
+
 async fn approve_structured_session(
     State(state): State<AppState>,
     Extension(user): Extension<AuthenticatedUser>,
@@ -2314,6 +2448,16 @@ fn terminal_session_error(message: String) -> ApiError {
     }
 }
 
+#[cfg(unix)]
+struct TerminalRequestLifetime(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+#[cfg(unix)]
+impl Drop for TerminalRequestLifetime {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 async fn create_terminal_session(
     State(state): State<AppState>,
     Extension(user): Extension<AuthenticatedUser>,
@@ -2351,6 +2495,7 @@ async fn create_terminal_session(
     validate_optional_terminal_size(input.cols, "cols")?;
     validate_optional_terminal_size(input.rows, "rows")?;
 
+    #[cfg(not(unix))]
     let admission = terminal::credential_admission(
         &state,
         &user.user_id,
@@ -2358,26 +2503,53 @@ async fn create_terminal_session(
         paired.as_ref().map(|Extension(value)| value),
     );
     let request_id = input.request_id.clone();
+    let options = TerminalCreateOptions {
+        cwd: input.cwd,
+        cols: input.cols,
+        rows: input.rows,
+        title: input.title,
+        shell: input.shell,
+        sandbox_mode: input.sandbox_mode,
+        sandbox_workspace_root: input.workspace_root,
+        initial_command: input.initial_command,
+    };
+    let intent = terminal::TerminalCreateIntent {
+        request_id: input.request_id,
+        companion_of: input.companion_of.clone(),
+    };
+    #[cfg(unix)]
+    let creation = {
+        let lifetime = TerminalRequestLifetime(std::sync::Arc::new(
+            std::sync::atomic::AtomicBool::new(false),
+        ));
+        let cancelled = lifetime.0.clone();
+        let app = state.clone();
+        let owner = user.user_id.clone();
+        let local = authority.map(|Extension(value)| value);
+        let paired = paired.map(|Extension(value)| value);
+        let result = tokio::spawn(async move {
+            app.terminal_manager()
+                .create_session_authorized(
+                    &owner,
+                    options,
+                    intent,
+                    &app,
+                    local.as_ref(),
+                    paired.as_ref(),
+                    &cancelled,
+                )
+                .await
+        })
+        .await
+        .map_err(|_| ApiError::internal("Terminal creation outcome is uncertain"))?
+        .map_err(terminal_session_error)?;
+        drop(lifetime);
+        result
+    };
+    #[cfg(not(unix))]
     let creation = state
         .terminal_manager()
-        .create_session_admitted(
-            &user.user_id,
-            TerminalCreateOptions {
-                cwd: input.cwd,
-                cols: input.cols,
-                rows: input.rows,
-                title: input.title,
-                shell: input.shell,
-                sandbox_mode: input.sandbox_mode,
-                sandbox_workspace_root: input.workspace_root,
-                initial_command: input.initial_command,
-            },
-            terminal::TerminalCreateIntent {
-                request_id: input.request_id,
-                companion_of: input.companion_of.clone(),
-            },
-            Some(&admission),
-        )
+        .create_session_admitted(&user.user_id, options, intent, Some(&admission))
         .await
         .map_err(terminal_session_error)?;
     let session = creation.session;
@@ -2507,13 +2679,45 @@ async fn restore_terminal_session(
     validate_optional_terminal_size(input.cols, "cols")?;
     validate_optional_terminal_size(input.rows, "rows")?;
 
+    #[cfg(not(unix))]
     let admission = terminal::credential_admission(
         &state,
         &user.user_id,
         authority.as_ref().map(|Extension(value)| value),
         paired.as_ref().map(|Extension(value)| value),
     );
-    let Some(session) = state
+    #[cfg(unix)]
+    let restored = {
+        let lifetime = TerminalRequestLifetime(std::sync::Arc::new(
+            std::sync::atomic::AtomicBool::new(false),
+        ));
+        let cancelled = lifetime.0.clone();
+        let app = state.clone();
+        let owner = user.user_id.clone();
+        let local = authority.map(|Extension(value)| value);
+        let paired = paired.map(|Extension(value)| value);
+        let result = tokio::spawn(async move {
+            app.terminal_manager()
+                .restore_session_authorized(
+                    &owner,
+                    &session_id,
+                    input.cols,
+                    input.rows,
+                    &app,
+                    local.as_ref(),
+                    paired.as_ref(),
+                    &cancelled,
+                )
+                .await
+        })
+        .await
+        .map_err(|_| ApiError::internal("Terminal restore outcome is uncertain"))?
+        .map_err(terminal_session_error)?;
+        drop(lifetime);
+        result
+    };
+    #[cfg(not(unix))]
+    let restored = state
         .terminal_manager()
         .restore_session_admitted(
             &user.user_id,
@@ -2523,8 +2727,8 @@ async fn restore_terminal_session(
             Some(&admission),
         )
         .await
-        .map_err(terminal_session_error)?
-    else {
+        .map_err(terminal_session_error)?;
+    let Some(session) = restored else {
         return Err(ApiError {
             status: StatusCode::NOT_FOUND,
             message: "Persisted session not found".to_string(),
@@ -2714,32 +2918,59 @@ async fn update_terminal_thread(
     if let Some(Some(companion_of)) = &input.companion_of {
         validate_string(companion_of, 1, 200, "companionOf")?;
     }
+    #[cfg(not(unix))]
     let admission = terminal::credential_admission(
         &state,
         &user.user_id,
         authority.as_ref().map(|Extension(value)| value),
         paired.as_ref().map(|Extension(value)| value),
     );
-    let Some(thread) = state
-        .terminal_manager()
-        .update_thread_admitted(
-            &user.user_id,
-            &session_id,
-            ThreadUpdate {
-                topic: input.topic,
-                topic_auto_generated: input.topic_auto_generated,
-                pinned: input.pinned,
-                archived: input.archived,
-                project_path: input.project_path,
-                sandbox_mode: input.sandbox_mode,
-                sandbox_workspace_root: input.sandbox_workspace_root,
-                companion_of: input.companion_of,
-            },
-            Some(&admission),
-        )
+    let updates = ThreadUpdate {
+        topic: input.topic,
+        topic_auto_generated: input.topic_auto_generated,
+        pinned: input.pinned,
+        archived: input.archived,
+        project_path: input.project_path,
+        sandbox_mode: input.sandbox_mode,
+        sandbox_workspace_root: input.sandbox_workspace_root,
+        companion_of: input.companion_of,
+    };
+    #[cfg(unix)]
+    let updated = {
+        let lifetime = TerminalRequestLifetime(std::sync::Arc::new(
+            std::sync::atomic::AtomicBool::new(false),
+        ));
+        let cancelled = lifetime.0.clone();
+        let app = state.clone();
+        let owner = user.user_id.clone();
+        let local = authority.map(|Extension(value)| value);
+        let paired = paired.map(|Extension(value)| value);
+        let result = tokio::spawn(async move {
+            app.terminal_manager()
+                .update_thread_authorized(
+                    &owner,
+                    &session_id,
+                    updates,
+                    &app,
+                    local.as_ref(),
+                    paired.as_ref(),
+                    &cancelled,
+                )
+                .await
+        })
         .await
-        .map_err(terminal_session_error)?
-    else {
+        .map_err(|_| ApiError::internal("Terminal update outcome is uncertain"))?
+        .map_err(terminal_session_error)?;
+        drop(lifetime);
+        result
+    };
+    #[cfg(not(unix))]
+    let updated = state
+        .terminal_manager()
+        .update_thread_admitted(&user.user_id, &session_id, updates, Some(&admission))
+        .await
+        .map_err(terminal_session_error)?;
+    let Some(thread) = updated else {
         return Err(ApiError {
             status: StatusCode::NOT_FOUND,
             message: "Terminal session not found".to_string(),
@@ -3022,10 +3253,13 @@ async fn list_filesystem_folders(
         .path
         .as_deref()
         .filter(|value| !value.trim().is_empty());
-    let resolved_path = filesystem_list_path(requested_path).map_err(ApiError::bad_request)?;
+    let allowed_roots = files::allowed_file_roots().map_err(ApiError::internal)?;
+    let resolved_path = filesystem_list_path(requested_path, &allowed_roots)
+        .map_err(file_api_error_or_bad_request)?;
     let folders = visible_folder_names(&resolved_path).map_err(ApiError::bad_request)?;
     let parent = resolved_path
         .parent()
+        .filter(|parent| path_within_roots(parent, &allowed_roots))
         .map(normalize_filesystem_path)
         .filter(|value| !value.is_empty());
 
@@ -3307,6 +3541,17 @@ struct AddVaultKeyInput {
     key_value: String,
 }
 
+fn vault_mutation_error(error: String) -> ApiError {
+    #[cfg(unix)]
+    {
+        vault_admission::api_error(error)
+    }
+    #[cfg(not(unix))]
+    {
+        ApiError::internal(error)
+    }
+}
+
 async fn add_vault_key(
     State(state): State<AppState>,
     Extension(user): Extension<AuthenticatedUser>,
@@ -3322,7 +3567,7 @@ async fn add_vault_key(
     let now = iso_timestamp();
     state
         .add_vault_key(&user, &id, input.key_name.trim(), &encrypted, &now)
-        .map_err(ApiError::internal)?;
+        .map_err(vault_mutation_error)?;
     Ok(Json(json!({
         "id": id,
         "keyName": input.key_name.trim(),
@@ -3351,7 +3596,7 @@ async fn reveal_vault_key(
         let encrypted = cipher.encrypt(&decrypted).map_err(ApiError::internal)?;
         state
             .migrate_vault_key(&user, &entry.id, &entry.key_value, &encrypted)
-            .map_err(ApiError::internal)?;
+            .map_err(vault_mutation_error)?;
     }
     Ok(Json(json!({
         "id": entry.id,
@@ -3368,7 +3613,7 @@ async fn delete_vault_key(
 ) -> Result<StatusCode, ApiError> {
     let deleted = state
         .delete_vault_key(&user, &key_id)
-        .map_err(ApiError::internal)?;
+        .map_err(vault_mutation_error)?;
     if deleted {
         Ok(StatusCode::NO_CONTENT)
     } else {
@@ -3775,10 +4020,10 @@ async fn download_file(
     Extension(_user): Extension<AuthenticatedUser>,
     Query(query): Query<FilePathQuery>,
 ) -> Result<axum::response::Response, ApiError> {
-    match files::read_download_file(&query.path).await {
-        Ok(data) => {
+    match files::open_download_file(&query.path).await {
+        Ok((file, length)) => {
             let filename = download_filename(FsPath::new(&query.path), "download");
-            let content_length = data.len().to_string();
+            let content_length = length.to_string();
             return Ok((
                 [
                     (
@@ -3791,7 +4036,7 @@ async fn download_file(
                     ),
                     (axum::http::header::CONTENT_LENGTH, content_length),
                 ],
-                Body::from(data),
+                Body::from_stream(ReaderStream::new(file)),
             )
                 .into_response());
         }
@@ -4387,7 +4632,7 @@ async fn stream_preview_logs(
 
             if include_server {
                 if let Some(entries) = process_manager
-                    .get_logs_by_port_after_cursor(port, process_cursor.clone())
+                    .get_logs_by_port_after_cursor(&user_id, port, process_cursor.clone())
                     .await
                 {
                     for entry in entries {
@@ -5855,10 +6100,10 @@ fn start_command_for_project(path: &str) -> Option<(String, Vec<String>)> {
 
 async fn list_processes(
     State(state): State<AppState>,
-    Extension(_user): Extension<AuthenticatedUser>,
+    Extension(user): Extension<AuthenticatedUser>,
     Query(query): Query<ProcessListQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let processes = state.process_manager().list_active().await;
+    let processes = state.process_manager().list_active(&user.user_id).await;
     let repo_paths: Vec<String> = query
         .paths
         .unwrap_or_default()
@@ -5886,7 +6131,7 @@ struct StartProcessInput {
 
 async fn start_process(
     State(state): State<AppState>,
-    Extension(_user): Extension<AuthenticatedUser>,
+    Extension(user): Extension<AuthenticatedUser>,
     Json(input): Json<StartProcessInput>,
 ) -> Result<Json<Value>, ApiError> {
     let (cwd, command, args) = if let Some(path) = input.path {
@@ -5911,7 +6156,7 @@ async fn start_process(
     let args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let info = state
         .process_manager()
-        .start(&cwd, &command, &args)
+        .start(&user.user_id, &cwd, &command, &args)
         .await
         .map_err(ApiError::internal)?;
     Ok(Json(
@@ -5926,12 +6171,12 @@ struct StopProcessInput {
 
 async fn stop_process(
     State(state): State<AppState>,
-    Extension(_user): Extension<AuthenticatedUser>,
+    Extension(user): Extension<AuthenticatedUser>,
     Json(input): Json<StopProcessInput>,
 ) -> Result<Json<Value>, ApiError> {
     let stopped = state
         .process_manager()
-        .stop(input.pid)
+        .stop(&user.user_id, input.pid)
         .await
         .map_err(ApiError::internal)?;
     Ok(Json(json!({ "stopped": stopped })))
@@ -5944,13 +6189,13 @@ struct ProcessLogQuery {
 
 async fn get_process_logs(
     State(state): State<AppState>,
-    Extension(_user): Extension<AuthenticatedUser>,
+    Extension(user): Extension<AuthenticatedUser>,
     Path(pid): Path<u32>,
     Query(query): Query<ProcessLogQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let logs = state
         .process_manager()
-        .get_logs_by_pid(pid, query.since)
+        .get_logs_by_pid(&user.user_id, pid, query.since)
         .await
         .unwrap_or_default();
     Ok(Json(json!({ "logs": logs })))
@@ -5958,30 +6203,30 @@ async fn get_process_logs(
 
 async fn clear_process_logs(
     State(state): State<AppState>,
-    Extension(_user): Extension<AuthenticatedUser>,
+    Extension(user): Extension<AuthenticatedUser>,
     Path(pid): Path<u32>,
 ) -> StatusCode {
-    state.process_manager().clear_logs(pid).await;
+    state.process_manager().clear_logs(&user.user_id, pid).await;
     StatusCode::NO_CONTENT
 }
 
 async fn list_all_processes(
     State(state): State<AppState>,
-    Extension(_user): Extension<AuthenticatedUser>,
+    Extension(user): Extension<AuthenticatedUser>,
 ) -> Result<Json<Value>, ApiError> {
-    let processes = state.process_manager().list_all().await;
+    let processes = state.process_manager().list_all(&user.user_id).await;
     Ok(Json(json!({ "processes": processes })))
 }
 
 async fn get_process_logs_by_port(
     State(state): State<AppState>,
-    Extension(_user): Extension<AuthenticatedUser>,
+    Extension(user): Extension<AuthenticatedUser>,
     Path(port): Path<u16>,
     Query(query): Query<ProcessLogQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let logs = state
         .process_manager()
-        .get_logs_by_port(port, query.since)
+        .get_logs_by_port(&user.user_id, port, query.since)
         .await
         .unwrap_or_default();
     Ok(Json(json!({ "logs": logs })))
@@ -6175,7 +6420,7 @@ fn project_scan_paths(state: &AppState, user: &AuthenticatedUser) -> Result<Vec<
 }
 
 fn project_scan_entries(state: &AppState, user: &AuthenticatedUser) -> Result<Vec<Value>, String> {
-    project_scan_paths(state, user).map(|paths| project_entries_from_paths(paths.into_iter()))
+    project_scan_paths(state, user).map(project_entries_from_paths)
 }
 
 fn project_entries_from_paths(paths: impl IntoIterator<Item = String>) -> Vec<Value> {
@@ -6595,13 +6840,34 @@ fn infer_terminal_topic(session: &terminal_v4_core::TerminalSessionSummary) -> O
         .map(|value| value.chars().take(60).collect())
 }
 
-fn filesystem_list_path(requested_path: Option<&str>) -> Result<PathBuf, String> {
+fn path_within_roots(path: &FsPath, allowed_roots: &[PathBuf]) -> bool {
+    allowed_roots.iter().any(|root| path.starts_with(root))
+}
+
+fn file_api_error_or_bad_request(message: String) -> ApiError {
+    if message.starts_with("Access denied") {
+        file_api_error(message)
+    } else {
+        ApiError::bad_request(message)
+    }
+}
+
+fn filesystem_list_path(
+    requested_path: Option<&str>,
+    allowed_roots: &[PathBuf],
+) -> Result<PathBuf, String> {
     let base_path = match requested_path {
         Some(value) => PathBuf::from(value.trim()),
         None => default_filesystem_list_path(),
     };
     let canonical = fs::canonicalize(&base_path)
         .map_err(|error| format!("Cannot access directory: {error}"))?;
+    if !path_within_roots(&canonical, allowed_roots) {
+        return Err(
+            "Access denied: path is outside allowed roots. Folders can be browsed under your home folder, the server folder, and folders listed in TERMINAL_V4_ALLOWED_FILE_ROOTS."
+                .to_string(),
+        );
+    }
     if !canonical.is_dir() {
         return Err("Path is not a directory".to_string());
     }
@@ -6830,7 +7096,7 @@ fn authenticate_runtime_websocket(
     } else {
         query_token
             .ok_or_else(|| "Missing session token".to_string())
-            .and_then(|token| crate::auth::authenticate_local_token(&state, token))
+            .and_then(|token| crate::auth::authenticate_local_token(state, token))
     };
     result.map_err(|_| ApiError {
         status: StatusCode::UNAUTHORIZED,
@@ -6843,7 +7109,7 @@ async fn wait_for_preview_revocation(state: &AppState, token: &str, path: &str) 
     loop {
         interval.tick().await;
         if auth::authenticate_runtime_request(state, token, "GET", path).is_err()
-            && crate::auth::authenticate_runtime_preview_token(&state, token, path).is_err()
+            && crate::auth::authenticate_runtime_preview_token(state, token, path).is_err()
         {
             return;
         }
@@ -6877,28 +7143,24 @@ fn authenticate_preview_request_user(
         message: "Missing preview session".to_string(),
     })?;
 
-    crate::auth::authenticate_runtime_preview_token(
-        &state,
-        &token,
-        preview_auth_route_path(request),
-    )
-    .or_else(|_| {
-        let path = if preview_subdomain_port(request.headers()).is_some() {
-            format!("/preview/{port}{}", request.uri().path())
-        } else {
-            request.uri().path().into()
-        };
-        preview::auth_urls::authenticate_resource_token(
-            state,
-            &token,
-            request.method().as_str(),
-            &path,
-        )
-    })
-    .map_err(|_| ApiError {
-        status: StatusCode::UNAUTHORIZED,
-        message: "Invalid or expired preview session".to_string(),
-    })
+    crate::auth::authenticate_runtime_preview_token(state, &token, preview_auth_route_path(request))
+        .or_else(|_| {
+            let path = if preview_subdomain_port(request.headers()).is_some() {
+                format!("/preview/{port}{}", request.uri().path())
+            } else {
+                request.uri().path().into()
+            };
+            preview::auth_urls::authenticate_resource_token(
+                state,
+                &token,
+                request.method().as_str(),
+                &path,
+            )
+        })
+        .map_err(|_| ApiError {
+            status: StatusCode::UNAUTHORIZED,
+            message: "Invalid or expired preview session".to_string(),
+        })
 }
 
 fn preview_auth_route_path(request: &axum::extract::Request) -> &str {
@@ -7001,7 +7263,7 @@ async fn preview_proxy_logs_after_cursor_for_user(
         .await
 }
 
-fn sort_proxy_logs(entries: &mut Vec<preview::request_logs::ProxyLogEntry>) {
+fn sort_proxy_logs(entries: &mut [preview::request_logs::ProxyLogEntry]) {
     entries.sort_by(|left, right| {
         left.timestamp
             .cmp(&right.timestamp)
@@ -7336,8 +7598,9 @@ mod tests {
     }
 
     use super::{
-        app, client_build_assets, client_build_info, normalize_filesystem_path,
-        resolve_frontend_dir_with_current_dir, validate_sandbox_mode, ApiState,
+        app, client_build_assets, client_build_info, filesystem_list_path,
+        normalize_filesystem_path, path_within_roots, resolve_frontend_dir_with_current_dir,
+        validate_sandbox_mode, ApiState,
     };
     use crate::auth::issue_access_token;
     use crate::external_auth::{ExternalAuthProvider, ExternalAuthUser};
@@ -9269,6 +9532,19 @@ mod tests {
             .expect("router should respond");
         assert_eq!(change_response.status(), StatusCode::OK);
 
+        let revoked_token_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/bookmarks")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("router should respond");
+        assert_eq!(revoked_token_response.status(), StatusCode::UNAUTHORIZED);
+
         let old_login_response = app
             .clone()
             .oneshot(
@@ -9485,13 +9761,47 @@ mod tests {
         assert_eq!(cleared_payload["entries"], json!([]));
     }
 
+    #[test]
+    fn filesystem_list_path_refuses_directories_outside_allowed_roots() {
+        let parent = tempdir().expect("temp dir should create");
+        let allowed = parent.path().join("allowed");
+        let outside = parent.path().join("outside");
+        fs::create_dir_all(allowed.join("child")).expect("allowed dir should create");
+        fs::create_dir_all(&outside).expect("outside dir should create");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, allowed.join("escape"))
+            .expect("symlink should create");
+        let roots = vec![fs::canonicalize(&allowed).expect("allowed should canonicalize")];
+
+        assert_eq!(
+            filesystem_list_path(allowed.join("child").to_str(), &roots),
+            Ok(roots[0].join("child"))
+        );
+        let denied = filesystem_list_path(outside.to_str(), &roots).unwrap_err();
+        assert!(denied.starts_with("Access denied"), "{denied}");
+        #[cfg(unix)]
+        {
+            let denied = filesystem_list_path(allowed.join("escape").to_str(), &roots).unwrap_err();
+            assert!(denied.starts_with("Access denied"), "{denied}");
+        }
+        assert!(path_within_roots(&roots[0].join("child"), &roots));
+        assert!(!path_within_roots(
+            roots[0].parent().expect("root should have a parent"),
+            &roots
+        ));
+    }
+
     #[tokio::test]
     async fn filesystem_and_preview_routes_support_bootstrap_ui() {
         let state = test_state();
         let token = issue_access_token(&state.config().jwt_secret, "user-4", "conor");
         let app = app(state);
 
-        let folder_root = tempdir().expect("temp dir should create");
+        let folder_root = tempfile::tempdir_in(
+            fs::canonicalize(std::env::current_dir().expect("cwd should resolve"))
+                .expect("cwd should canonicalize"),
+        )
+        .expect("temp dir should create");
         let alpha_dir = folder_root.path().join("alpha");
         let hidden_dir = folder_root.path().join(".hidden");
         let file_path = folder_root.path().join("note.txt");
@@ -12094,7 +12404,7 @@ exit 1
                     tx: Mutex::new(Some(tx)),
                     sequence,
                 }),
-                events: rx,
+                events: rx.into(),
             })
         }
     }

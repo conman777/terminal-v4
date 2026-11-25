@@ -33,6 +33,8 @@ pub(crate) fn routes() -> Router<AppState> {
 struct Link {
     parent_id: String,
     kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    orchestra_key: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -49,6 +51,10 @@ struct Input {
     child_id: String,
     parent_id: String,
     kind: String,
+    #[serde(default)]
+    orchestra_key: Option<String>,
+    #[serde(default)]
+    replaces: Option<String>,
 }
 
 enum Failure {
@@ -129,9 +135,32 @@ fn apply(data: &Path, owner: &str, input: Input) -> Result<Stored, Failure> {
     }
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut stored = load(data, owner)?;
+    if input
+        .orchestra_key
+        .as_ref()
+        .is_some_and(|key| !valid_id(key))
+    {
+        return Err(Failure::Invalid("Invalid Orchestra task identity"));
+    }
+    if let Some(key) = &input.orchestra_key {
+        if let Some((child, _)) = stored.links.iter().find(|(_, link)| {
+            link.parent_id == input.parent_id && link.orchestra_key.as_ref() == Some(key)
+        }) {
+            if child != &input.child_id {
+                if input.replaces.as_ref() != Some(child) {
+                    return Err(Failure::Conflict("Orchestra task already has a worker"));
+                }
+                let child = child.clone();
+                stored.links.get_mut(&child).unwrap().orchestra_key = None;
+            }
+        } else if input.replaces.is_some() {
+            return Err(Failure::Conflict("Orchestra worker changed"));
+        }
+    }
     let link = Link {
         parent_id: input.parent_id.clone(),
         kind: input.kind,
+        orchestra_key: input.orchestra_key,
     };
     match stored.links.get(&input.child_id) {
         Some(existing) if *existing == link => return Ok(stored),
@@ -159,7 +188,14 @@ fn view(stored: &Stored) -> Value {
     let links: Vec<Value> = stored
         .links
         .iter()
-        .map(|(child, link)| json!({"childId": child, "parentId": link.parent_id, "kind": link.kind}))
+        .map(|(child, link)| {
+            let mut value =
+                json!({"childId": child, "parentId": link.parent_id, "kind": link.kind});
+            if let Some(key) = &link.orchestra_key {
+                value["orchestraKey"] = json!(key);
+            }
+            value
+        })
         .collect();
     json!({"links": links})
 }
@@ -250,6 +286,42 @@ mod tests {
     }
     fn link(child: &str, parent: &str, kind: &str) -> String {
         json!({"childId": child, "parentId": parent, "kind": kind}).to_string()
+    }
+
+    #[tokio::test]
+    async fn orchestra_identity_has_one_worker_and_replacement_requires_the_current_child() {
+        let state = state();
+        for (child, replaces, expected) in [
+            ("first", None, StatusCode::OK),
+            ("duplicate", None, StatusCode::CONFLICT),
+            ("replacement", Some("wrong"), StatusCode::CONFLICT),
+            ("replacement", Some("first"), StatusCode::OK),
+            ("late", Some("first"), StatusCode::CONFLICT),
+        ] {
+            let body = json!({"childId":child,"parentId":"lead","kind":"fork","orchestraKey":"build:plan:task:0","replaces":replaces}).to_string();
+            let response = router(state.clone())
+                .oneshot(request("PUT", Some("owner"), &body))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected);
+        }
+        let response = router(state)
+            .oneshot(request("GET", Some("owner"), ""))
+            .await
+            .unwrap();
+        let value = json_of(response).await;
+        let linked: Vec<_> = value["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|link| link.get("orchestraKey").is_some())
+            .collect();
+        assert_eq!(
+            linked,
+            vec![
+                &json!({"childId":"replacement","parentId":"lead","kind":"fork","orchestraKey":"build:plan:task:0"})
+            ]
+        );
     }
 
     #[tokio::test]

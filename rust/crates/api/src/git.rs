@@ -1,6 +1,19 @@
+use std::process::Stdio;
 use std::time::Duration;
 use terminal_v4_core::ThreadGitStats;
 use tokio::process::Command;
+
+/// Git must never block on a credential or confirmation prompt, and a timed-out
+/// invocation must not outlive its caller.
+fn non_interactive_git(cwd: &str) -> Command {
+    let mut command = Command::new("git");
+    command
+        .current_dir(cwd)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    command
+}
 
 /// Parse `git diff --stat` output to extract insertion/deletion counts.
 ///
@@ -69,9 +82,13 @@ pub async fn git_checkout(cwd: &str, branch: &str) -> Result<String, String> {
         return Err("Branch name is required".to_string());
     }
 
-    let output = Command::new("git")
-        .args(["checkout", trimmed])
-        .current_dir(cwd)
+    if trimmed.starts_with('-') {
+        return Err("Branch name cannot start with '-'".to_string());
+    }
+
+    // The trailing `--` makes git read the name as a revision, never a path.
+    let output = non_interactive_git(cwd)
+        .args(["checkout", trimmed, "--"])
         .output();
 
     let result = tokio::time::timeout(Duration::from_secs(15), output)
@@ -118,7 +135,7 @@ pub struct GitBranchInfo {
 }
 
 async fn run_git_command(cwd: &str, args: &[&str], timeout_secs: u64) -> Option<String> {
-    let output = Command::new("git").args(args).current_dir(cwd).output();
+    let output = non_interactive_git(cwd).args(args).output();
 
     let result = tokio::time::timeout(Duration::from_secs(timeout_secs), output)
         .await
@@ -135,6 +152,48 @@ async fn run_git_command(cwd: &str, args: &[&str], timeout_secs: u64) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn run_git(cwd: &std::path::Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+            ])
+            .args(args)
+            .current_dir(cwd)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    #[tokio::test]
+    async fn checkout_rejects_option_like_branch_names_without_running_git() {
+        let folder = tempfile::tempdir().unwrap();
+        let cwd = folder.path().to_str().unwrap();
+        for branch in ["-b", "--orphan=evil", "  -f"] {
+            assert_eq!(
+                git_checkout(cwd, branch).await,
+                Err("Branch name cannot start with '-'".to_string()),
+                "{branch}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn checkout_treats_the_name_as_a_branch_even_when_a_file_shares_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        run_git(root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("topic"), "file named like the branch").unwrap();
+        run_git(root, &["add", "topic"]);
+        run_git(root, &["commit", "-q", "-m", "base"]);
+        run_git(root, &["branch", "topic"]);
+        git_checkout(root.to_str().unwrap(), "topic").await.unwrap();
+        let info = list_git_branches(root.to_str().unwrap()).await.unwrap();
+        assert_eq!(info.current_branch, Some("topic".to_string()));
+    }
 
     #[test]
     fn parse_both_insertions_and_deletions() {

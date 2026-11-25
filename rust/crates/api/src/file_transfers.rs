@@ -138,9 +138,20 @@ fn save(data: &FsPath, record: &Record) -> Result<(), ApiError> {
         .map_err(io)?;
     Ok(())
 }
+fn contained_workspace(workspace: &str) -> Result<PathBuf, ApiError> {
+    crate::files::resolve_existing_contained_path(workspace).map_err(|message| {
+        if message.starts_with("Access denied") {
+            ApiError {
+                status: axum::http::StatusCode::FORBIDDEN,
+                message,
+            }
+        } else {
+            ApiError::bad_request("Workspace unavailable")
+        }
+    })
+}
 fn resolve(workspace: &str, relative: &str) -> Result<(PathBuf, PathBuf), ApiError> {
-    let root =
-        fs::canonicalize(workspace).map_err(|_| ApiError::bad_request("Workspace unavailable"))?;
+    let root = contained_workspace(workspace)?;
     if !root.is_dir()
         || relative.is_empty()
         || relative.len() > 4096
@@ -538,11 +549,7 @@ async fn list_route(
     let canonical = query
         .path
         .as_ref()
-        .map(|path| {
-            fs::canonicalize(path)
-                .map(|path| path.to_string_lossy().to_string())
-                .map_err(|_| ApiError::bad_request("Workspace unavailable"))
-        })
+        .map(|path| contained_workspace(path).map(|path| path.to_string_lossy().to_string()))
         .transpose()?;
     blocking(move || {
         Ok(records(&data, &user.user_id)?
@@ -636,6 +643,19 @@ async fn create_download_route(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A workspace under an allowed root (the server folder). The `.git` marker keeps its
+    /// activity key private, so parallel tests do not contend on the enclosing checkout.
+    fn workspace() -> tempfile::TempDir {
+        let work = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        fs::create_dir(work.path().join(".git")).unwrap();
+        work
+    }
+    fn visible_entries(root: &FsPath) -> usize {
+        fs::read_dir(root)
+            .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().file_name() != ".git")
+            .count()
+    }
     fn input(root: &FsPath, name: &str, size: u64) -> Create {
         Create {
             direction: Direction::Upload,
@@ -684,7 +704,7 @@ mod tests {
             (status, serde_json::from_slice(&bytes).unwrap())
         }
         let data = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
+        let work = workspace();
         let config = terminal_v4_core::AppConfig {
             data_dir: data.path().into(),
             ..Default::default()
@@ -842,7 +862,7 @@ mod tests {
     fn cancellation_survives_missing_destination_workspace_and_stage() {
         for missing in ["destination", "workspace", "stage"] {
             let data = tempfile::tempdir().unwrap();
-            let work = tempfile::tempdir().unwrap();
+            let work = workspace();
             fs::create_dir(work.path().join("nested")).unwrap();
             let file = create(
                 data.path(),
@@ -869,7 +889,7 @@ mod tests {
     #[test]
     fn download_receipt_retries_and_completed_bytes_remain_deliverable() {
         let data = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
+        let work = workspace();
         fs::write(work.path().join("download.txt"), b"hello").unwrap();
         let mut intent = input(work.path(), "download.txt", 5);
         intent.direction = Direction::Download;
@@ -934,10 +954,10 @@ mod tests {
     #[test]
     fn rewind_prevents_publish_and_staging_stays_outside_the_workspace() {
         let data = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
+        let work = workspace();
         let file = create(data.path(), "alice", input(work.path(), "new.txt", 2)).unwrap();
         append(data.path(), "alice", file.id, chunk(0, b"ok")).unwrap();
-        assert_eq!(fs::read_dir(work.path()).unwrap().count(), 0);
+        assert_eq!(visible_entries(work.path()), 0);
         let guard = crate::workspace_activity::exclusive(work.path()).unwrap();
         assert!(finish(data.path(), "alice", file.id).is_err());
         drop(guard);
@@ -946,7 +966,7 @@ mod tests {
     #[test]
     fn upload_resumes_from_disk_and_publishes_exact_bytes_without_overwrite() {
         let data = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
+        let work = workspace();
         let file = create(data.path(), "alice", input(work.path(), "hello.txt", 5)).unwrap();
         append(data.path(), "alice", file.id, chunk(0, b"hel")).unwrap();
         assert_eq!(
@@ -970,7 +990,7 @@ mod tests {
     #[test]
     fn checksum_failure_and_cancel_preserve_existing_files() {
         let data = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
+        let work = workspace();
         let file = create(data.path(), "alice", input(work.path(), "new.txt", 2)).unwrap();
         let mut bad = chunk(0, b"ok");
         bad.sha256 = "0".repeat(64);
@@ -988,7 +1008,7 @@ mod tests {
     #[test]
     fn traversal_and_oversize_are_rejected() {
         let data = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
+        let work = workspace();
         assert!(create(data.path(), "alice", input(work.path(), "../escape", 1)).is_err());
         assert!(create(
             data.path(),
@@ -996,5 +1016,34 @@ mod tests {
             input(work.path(), "large", MAX_FILE + 1)
         )
         .is_err());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn workspace_outside_allowed_roots_is_rejected_for_upload_and_download() {
+        let data = tempfile::tempdir().unwrap();
+        let outside = FsPath::new("/");
+        let mut download = input(outside, "etc/hosts", 0);
+        download.direction = Direction::Download;
+        for intent in [input(outside, "terminal-v4-escape.txt", 1), download] {
+            let error = create(data.path(), "alice", intent).unwrap_err();
+            assert_eq!(error.status, axum::http::StatusCode::FORBIDDEN);
+        }
+        assert!(records(data.path(), "alice").unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_workspace_escaping_allowed_roots_is_rejected() {
+        let data = tempfile::tempdir().unwrap();
+        let work = workspace();
+        std::os::unix::fs::symlink("/", work.path().join("root-link")).unwrap();
+        let link = work.path().join("root-link");
+        let error = create(
+            data.path(),
+            "alice",
+            input(&link, "terminal-v4-escape.txt", 1),
+        )
+        .unwrap_err();
+        assert_eq!(error.status, axum::http::StatusCode::FORBIDDEN);
     }
 }

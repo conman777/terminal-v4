@@ -20,7 +20,21 @@ use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
+};
+
+/// How long a live guest socket may go without re-checking the invitation while output flows.
+/// The 500ms interval tick still bounds how stale a revocation can be when output is idle.
+const OUTPUT_REVOCATION_RECHECK: Duration = Duration::from_millis(200);
+
+const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS collaboration_invitations(id TEXT PRIMARY KEY,owner TEXT NOT NULL,workspace TEXT NOT NULL,session TEXT NOT NULL,role TEXT NOT NULL,hash TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,max_uses INTEGER NOT NULL,uses INTEGER NOT NULL DEFAULT 0,revoked INTEGER);CREATE TABLE IF NOT EXISTS collaboration_guests(id TEXT PRIMARY KEY,invitation TEXT NOT NULL,hash TEXT UNIQUE NOT NULL,name TEXT NOT NULL,joined INTEGER NOT NULL,last_seen INTEGER NOT NULL);CREATE INDEX IF NOT EXISTS collaboration_guest_invitation ON collaboration_guests(invitation);";
+/// Databases whose collaboration tables are already created, so the DDL runs once per database
+/// rather than on every guest request or PTY chunk.
+static SCHEMA_READY: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
 
 #[cfg(test)]
 mod structured_invitations;
@@ -60,7 +74,20 @@ fn denied() -> ApiError {
 }
 fn db(state: &AppState) -> Result<std::sync::MutexGuard<'_, rusqlite::Connection>, ApiError> {
     let connection = state.lock_db().map_err(ApiError::internal)?;
-    connection.execute_batch("CREATE TABLE IF NOT EXISTS collaboration_invitations(id TEXT PRIMARY KEY,owner TEXT NOT NULL,workspace TEXT NOT NULL,session TEXT NOT NULL,role TEXT NOT NULL,hash TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,max_uses INTEGER NOT NULL,uses INTEGER NOT NULL DEFAULT 0,revoked INTEGER);CREATE TABLE IF NOT EXISTS collaboration_guests(id TEXT PRIMARY KEY,invitation TEXT NOT NULL,hash TEXT UNIQUE NOT NULL,name TEXT NOT NULL,joined INTEGER NOT NULL,last_seen INTEGER NOT NULL);CREATE INDEX IF NOT EXISTS collaboration_guest_invitation ON collaboration_guests(invitation);").map_err(|_|ApiError::internal("Collaboration storage unavailable"))?;
+    let key = state.config().data_dir.clone();
+    let ready = SCHEMA_READY
+        .lock()
+        .map_err(|_| ApiError::internal("Collaboration storage unavailable"))?
+        .contains(&key);
+    if !ready {
+        connection
+            .execute_batch(SCHEMA)
+            .map_err(|_| ApiError::internal("Collaboration storage unavailable"))?;
+        SCHEMA_READY
+            .lock()
+            .map_err(|_| ApiError::internal("Collaboration storage unavailable"))?
+            .insert(key);
+    }
     Ok(connection)
 }
 fn owner(state: &AppState, headers: &HeaderMap) -> Result<AuthenticatedUser, ApiError> {
@@ -236,6 +263,18 @@ fn authorize(state: &AppState, credential: &str, session: &str) -> Result<Guest,
         .map_err(|_| ApiError::internal("Guest audit unavailable"))?;
     Ok(guest)
 }
+/// `authorize` runs synchronous SQLite work, so async callers go through the blocking pool
+/// instead of stalling a Tokio worker thread.
+async fn authorize_blocking(
+    state: &AppState,
+    credential: &str,
+    session: &str,
+) -> Result<Guest, ApiError> {
+    let (state, credential, session) = (state.clone(), credential.to_owned(), session.to_owned());
+    tokio::task::spawn_blocking(move || authorize(&state, &credential, &session))
+        .await
+        .map_err(|_| ApiError::internal("Guest authorization unavailable"))?
+}
 fn bearer(headers: &HeaderMap) -> Result<&str, ApiError> {
     headers
         .get("authorization")
@@ -248,7 +287,7 @@ async fn history(
     headers: HeaderMap,
     Path(session): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let guest = authorize(&state, bearer(&headers)?, &session)?;
+    let guest = authorize_blocking(&state, bearer(&headers)?, &session).await?;
     let snapshot = state
         .terminal_manager()
         .get_session_history(
@@ -303,7 +342,7 @@ async fn socket_session(state: AppState, session: String, mut socket: WebSocket)
         let _ = frame(&mut socket, Message::Close(None)).await;
         return;
     };
-    let Ok(guest) = authorize(&state, &credential, &session) else {
+    let Ok(guest) = authorize_blocking(&state, &credential, &session).await else {
         let _ = frame(
             &mut socket,
             Message::Close(Some(CloseFrame {
@@ -353,10 +392,12 @@ async fn stream(state: &AppState, credential: &str, guest: &Guest, socket: &mut 
         }
     }
     let mut interval = tokio::time::interval(Duration::from_millis(500));
+    let mut last_checked = Instant::now();
     loop {
         tokio::select! {
             _ = interval.tick() => {
-                if authorize(state, credential, &guest.session).is_err() {
+                last_checked = Instant::now();
+                if authorize_blocking(state, credential, &guest.session).await.is_err() {
                     let _ = frame(socket, Message::Close(Some(CloseFrame {
                         code: 4401,
                         reason: "Invitation expired or revoked".into(),
@@ -372,7 +413,8 @@ async fn stream(state: &AppState, credential: &str, guest: &Guest, socket: &mut 
                     let kind = message["type"].as_str().unwrap_or_default();
                     let mut caps = Capabilities::observer();
                     caps.terminal_input = guest.role == "controller";
-                    if authorize(state, credential, &guest.session).is_err() {
+                    last_checked = Instant::now();
+                    if authorize_blocking(state, credential, &guest.session).await.is_err() {
                         break;
                     }
                     if !caps.allows_terminal_message(kind) || !matches!(kind, "ping" | "input") {
@@ -407,8 +449,11 @@ async fn stream(state: &AppState, credential: &str, guest: &Guest, socket: &mut 
                         continue;
                     }
                     cursor = cursor.max(item.seq.unwrap_or(0));
-                    if authorize(state, credential, &guest.session).is_err() {
-                        break;
+                    if last_checked.elapsed() >= OUTPUT_REVOCATION_RECHECK {
+                        last_checked = Instant::now();
+                        if authorize_blocking(state, credential, &guest.session).await.is_err() {
+                            break;
+                        }
                     }
                     if send(socket, json!({"type": "output", "text": item.text})).await.is_err() {
                         break;
@@ -714,5 +759,76 @@ mod tests {
         if let Err(error) = outcome {
             std::panic::resume_unwind(error);
         }
+    }
+
+    fn state_for_schema_test() -> (AppState, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new_with_external_auth(
+            AppConfig {
+                data_dir: dir.path().into(),
+                jwt_secret: uuid::Uuid::new_v4().to_string(),
+                ..AppConfig::default()
+            },
+            None,
+        )
+        .unwrap();
+        (state, dir)
+    }
+    #[test]
+    fn collaboration_schema_is_created_once_per_database() {
+        let (state, _dir) = state_for_schema_test();
+        let index_exists = |state: &AppState| -> bool {
+            state
+                .lock_db()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name='collaboration_guest_invitation'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap()
+                == 1
+        };
+        drop(db(&state).unwrap());
+        assert!(index_exists(&state));
+        state
+            .lock_db()
+            .unwrap()
+            .execute_batch("DROP INDEX collaboration_guest_invitation")
+            .unwrap();
+        // A second open must not re-run the DDL.
+        drop(db(&state).unwrap());
+        assert!(!index_exists(&state));
+        let (other, _other_dir) = state_for_schema_test();
+        drop(db(&other).unwrap());
+        assert!(index_exists(&other));
+    }
+    #[tokio::test]
+    async fn blocking_authorization_accepts_live_guests_and_rejects_revoked_ones() {
+        let (state, _dir) = state_for_schema_test();
+        let credential = format!("tv4guest.{}", secret());
+        assert_eq!(credential.len(), 73);
+        {
+            let connection = db(&state).unwrap();
+            connection.execute("INSERT INTO collaboration_invitations(id,owner,workspace,session,role,hash,created,expires,max_uses,uses) VALUES ('inv','alice','/w','sess','observer','h',1,?1,1,1)", [now() + 600]).unwrap();
+            connection.execute("INSERT INTO collaboration_guests(id,invitation,hash,name,joined,last_seen) VALUES ('g','inv',?1,'Visitor',1,1)", [hash(&credential)]).unwrap();
+        }
+        let guest = authorize_blocking(&state, &credential, "sess")
+            .await
+            .unwrap();
+        assert_eq!(
+            (guest.owner.as_str(), guest.role.as_str()),
+            ("alice", "observer")
+        );
+        assert!(authorize_blocking(&state, &credential, "other-session")
+            .await
+            .is_err());
+        db(&state)
+            .unwrap()
+            .execute("UPDATE collaboration_invitations SET revoked=?1", [now()])
+            .unwrap();
+        assert!(authorize_blocking(&state, &credential, "sess")
+            .await
+            .is_err());
     }
 }

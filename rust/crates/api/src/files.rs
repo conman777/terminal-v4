@@ -5,6 +5,24 @@ use tokio::fs;
 
 const MAX_ARCHIVE_ENTRIES: usize = 100_000;
 const MAX_ARCHIVE_DEPTH: usize = 128;
+const MAX_ARCHIVE_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_IN_MEMORY_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_DOWNLOAD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_IN_MEMORY_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Limits applied while extracting an untrusted ZIP archive.
+#[derive(Debug, Clone, Copy)]
+struct ExtractLimits {
+    max_entries: usize,
+    max_entry_bytes: u64,
+    max_total_bytes: u64,
+}
+
+const EXTRACT_LIMITS: ExtractLimits = ExtractLimits {
+    max_entries: MAX_ARCHIVE_ENTRIES,
+    max_entry_bytes: 1024 * 1024 * 1024,
+    max_total_bytes: MAX_ARCHIVE_TOTAL_BYTES,
+};
 
 const ALLOWED_FILE_ROOTS_ENV: &str = "TERMINAL_V4_ALLOWED_FILE_ROOTS";
 const OUTSIDE_ROOTS: &str = "Access denied: path is outside allowed roots. Files can open your home folder, the server folder, and folders listed in TERMINAL_V4_ALLOWED_FILE_ROOTS.";
@@ -221,8 +239,8 @@ pub async fn write_file(path: &str, data: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("Failed to write file: {e}"))
 }
 
-/// Read a file for download after canonical containment validation.
-pub async fn read_download_file(path: &str) -> Result<Vec<u8>, String> {
+/// Open a file for streaming download after canonical containment validation.
+pub async fn open_download_file(path: &str) -> Result<(fs::File, u64), String> {
     let resolved = resolve_existing_contained_path(path)?;
     let metadata = fs::metadata(&resolved)
         .await
@@ -230,10 +248,32 @@ pub async fn read_download_file(path: &str) -> Result<Vec<u8>, String> {
     if !metadata.is_file() {
         return Err("Path is not a file".to_string());
     }
-
-    fs::read(&resolved)
+    if metadata.len() > MAX_DOWNLOAD_BYTES {
+        return Err("File is too large to download".to_string());
+    }
+    let file = fs::File::open(&resolved)
         .await
-        .map_err(|e| format!("Failed to read file: {e}"))
+        .map_err(|e| format!("Failed to read file: {e}"))?;
+    Ok((file, metadata.len()))
+}
+
+/// Read a file into memory after canonical containment validation.
+/// Bounded so a huge file cannot exhaust server memory; use `open_download_file` to stream.
+pub async fn read_download_file(path: &str) -> Result<Vec<u8>, String> {
+    use tokio::io::AsyncReadExt;
+    let (file, length) = open_download_file(path).await?;
+    if length > MAX_IN_MEMORY_DOWNLOAD_BYTES {
+        return Err("File is too large to read into memory".to_string());
+    }
+    let mut data = Vec::with_capacity(length as usize);
+    file.take(MAX_IN_MEMORY_DOWNLOAD_BYTES + 1)
+        .read_to_end(&mut data)
+        .await
+        .map_err(|e| format!("Failed to read file: {e}"))?;
+    if data.len() as u64 > MAX_IN_MEMORY_DOWNLOAD_BYTES {
+        return Err("File is too large to read into memory".to_string());
+    }
+    Ok(data)
 }
 
 /// Create a ZIP archive of a directory and return the bytes.
@@ -251,6 +291,7 @@ pub fn create_zip_archive(dir_path: &str) -> Result<Vec<u8>, String> {
         .compression_level(Some(5));
 
     let mut remaining_entries = MAX_ARCHIVE_ENTRIES;
+    let mut remaining_bytes = MAX_IN_MEMORY_ARCHIVE_BYTES;
     add_directory_to_zip(
         &mut zip,
         &resolved,
@@ -258,6 +299,7 @@ pub fn create_zip_archive(dir_path: &str) -> Result<Vec<u8>, String> {
         options,
         &mut HashSet::new(),
         &mut remaining_entries,
+        &mut remaining_bytes,
         0,
     )?;
 
@@ -277,6 +319,7 @@ pub fn create_zip_archive_file(dir_path: &str) -> Result<std::fs::File, String> 
 
     let mut zip = zip::ZipWriter::new(temp_file);
     let mut remaining_entries = MAX_ARCHIVE_ENTRIES;
+    let mut remaining_bytes = MAX_ARCHIVE_TOTAL_BYTES;
     add_directory_to_zip(
         &mut zip,
         &resolved,
@@ -284,6 +327,7 @@ pub fn create_zip_archive_file(dir_path: &str) -> Result<std::fs::File, String> 
         options,
         &mut HashSet::new(),
         &mut remaining_entries,
+        &mut remaining_bytes,
         0,
     )?;
 
@@ -295,7 +339,7 @@ pub fn create_zip_archive_file(dir_path: &str) -> Result<std::fs::File, String> 
     Ok(file)
 }
 
-#[allow(clippy::write_with_newline)]
+#[allow(clippy::write_with_newline, clippy::too_many_arguments)]
 fn add_directory_to_zip<W: std::io::Write + std::io::Seek>(
     zip: &mut zip::ZipWriter<W>,
     base: &Path,
@@ -303,6 +347,7 @@ fn add_directory_to_zip<W: std::io::Write + std::io::Seek>(
     options: zip::write::SimpleFileOptions,
     visited: &mut HashSet<PathBuf>,
     remaining_entries: &mut usize,
+    remaining_bytes: &mut u64,
     depth: usize,
 ) -> Result<(), String> {
     if !visited.insert(current.to_path_buf()) {
@@ -366,71 +411,137 @@ fn add_directory_to_zip<W: std::io::Write + std::io::Seek>(
                 options,
                 visited,
                 remaining_entries,
+                remaining_bytes,
                 depth + 1,
             )?;
         } else {
-            let data = std::fs::read(&canonical_path)
+            use std::io::Read;
+            let file = std::fs::File::open(&canonical_path)
                 .map_err(|e| format!("Failed to read file {relative}: {e}"))?;
+            let metadata = file
+                .metadata()
+                .map_err(|e| format!("Failed to read file {relative}: {e}"))?;
+            if !metadata.is_file() {
+                continue;
+            }
             zip.start_file(&relative, options)
                 .map_err(|e| format!("Failed to add {relative} to ZIP: {e}"))?;
-            use std::io::Write;
-            zip.write_all(&data)
+            let allowance = *remaining_bytes;
+            let copied = std::io::copy(&mut file.take(allowance.saturating_add(1)), zip)
                 .map_err(|e| format!("Failed to write {relative} to ZIP: {e}"))?;
+            if copied > allowance {
+                return Err("Archive size limit exceeded".to_string());
+            }
+            *remaining_bytes -= copied;
         }
     }
     Ok(())
 }
 
-/// Extract a ZIP archive to a target directory with Zip Slip validation.
+/// Extract a ZIP archive to a target directory with Zip Slip validation
+/// and bounds on entry count, per-entry size and total extracted size.
 pub async fn extract_zip(zip_path: &str, target_dir: &str) -> Result<usize, String> {
+    extract_zip_with_limits(zip_path, target_dir, EXTRACT_LIMITS).await
+}
+
+async fn extract_zip_with_limits(
+    zip_path: &str,
+    target_dir: &str,
+    limits: ExtractLimits,
+) -> Result<usize, String> {
     let zip_resolved = resolve_existing_contained_path(zip_path)?;
     let target_resolved = resolve_contained_path_for_write(target_dir)?;
 
     // Run ZIP extraction in blocking task since zip crate is sync
-    let count = tokio::task::spawn_blocking(move || {
-        let file =
-            std::fs::File::open(&zip_resolved).map_err(|e| format!("Failed to open ZIP: {e}"))?;
-        let mut archive =
-            zip::ZipArchive::new(file).map_err(|e| format!("Failed to read ZIP: {e}"))?;
-
-        let mut count = 0usize;
-        for i in 0..archive.len() {
-            let mut entry = archive
-                .by_index(i)
-                .map_err(|e| format!("Failed to read ZIP entry: {e}"))?;
-
-            let name = entry.name().to_string();
-            let out_path = safe_zip_output_path(&target_resolved, &name)?;
-
-            if entry.is_dir() {
-                std::fs::create_dir_all(&out_path)
-                    .map_err(|e| format!("Failed to create directory: {e}"))?;
-            } else {
-                if let Some(parent) = out_path.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| format!("Failed to create parent: {e}"))?;
-                }
-                safe_zip_output_path(&target_resolved, &name)?;
-                let mut options = std::fs::OpenOptions::new();
-                options.write(true).create(true).truncate(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    options.custom_flags(libc::O_NOFOLLOW);
-                }
-                let mut outfile = options
-                    .open(&out_path)
-                    .map_err(|e| format!("Failed to create file: {e}"))?;
-                std::io::copy(&mut entry, &mut outfile)
-                    .map_err(|e| format!("Failed to extract file: {e}"))?;
-                count += 1;
-            }
-        }
-
-        Ok::<usize, String>(count)
+    tokio::task::spawn_blocking(move || {
+        extract_archive_blocking(&zip_resolved, &target_resolved, limits)
     })
     .await
-    .map_err(|e| format!("ZIP extraction task failed: {e}"))??;
+    .map_err(|e| format!("ZIP extraction task failed: {e}"))?
+}
+
+fn extract_archive_blocking(
+    zip_resolved: &Path,
+    target_resolved: &Path,
+    limits: ExtractLimits,
+) -> Result<usize, String> {
+    use std::io::Read;
+
+    match std::fs::symlink_metadata(target_resolved) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err("Extraction target must be a directory".to_string());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Failed to inspect extraction target: {error}")),
+    }
+
+    let file = std::fs::File::open(zip_resolved).map_err(|e| format!("Failed to open ZIP: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Failed to read ZIP: {e}"))?;
+    if archive.len() > limits.max_entries {
+        return Err(format!(
+            "ZIP has too many entries (limit {})",
+            limits.max_entries
+        ));
+    }
+
+    let mut count = 0usize;
+    let mut total_bytes = 0u64;
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Failed to read ZIP entry: {e}"))?;
+
+        let name = entry.name().to_string();
+        let out_path = safe_zip_output_path(target_resolved, &name)?;
+
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out_path)
+                .map_err(|e| format!("Failed to create directory: {e}"))?;
+            safe_zip_output_path(target_resolved, &name)?;
+            continue;
+        }
+
+        if entry.size() > limits.max_entry_bytes {
+            return Err(format!("ZIP entry {name} exceeds the per-file size limit"));
+        }
+        let allowance = limits
+            .max_entry_bytes
+            .min(limits.max_total_bytes.saturating_sub(total_bytes));
+        if entry.size() > allowance {
+            return Err("ZIP extraction exceeds the total size limit".to_string());
+        }
+
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create parent: {e}"))?;
+        }
+        safe_zip_output_path(target_resolved, &name)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut outfile = options
+            .open(&out_path)
+            .map_err(|e| format!("Failed to create file: {e}"))?;
+        // The declared size is attacker-controlled; bound the real decompressed bytes.
+        let written = std::io::copy(
+            &mut (&mut entry).take(allowance.saturating_add(1)),
+            &mut outfile,
+        )
+        .map_err(|e| format!("Failed to extract file: {e}"))?;
+        if written > allowance {
+            drop(outfile);
+            let _ = std::fs::remove_file(&out_path);
+            return Err(format!(
+                "ZIP entry {name} exceeds the extraction size limit"
+            ));
+        }
+        total_bytes += written;
+        count += 1;
+    }
 
     Ok(count)
 }
@@ -572,15 +683,18 @@ fn resolve_contained_path_for_write_with_roots(
             .join(expanded)
     };
 
+    // `Path::exists` follows symlinks, so a dangling symlink would look absent and a later
+    // write would follow it out of the allowed roots. Walk by `symlink_metadata` instead;
+    // canonicalizing a dangling link then fails and the write is refused.
     let mut existing_ancestor = requested.as_path();
-    while !existing_ancestor.exists() {
+    while std::fs::symlink_metadata(existing_ancestor).is_err() {
         existing_ancestor = existing_ancestor
             .parent()
             .ok_or_else(|| "Cannot resolve path ancestor".to_string())?;
     }
 
-    let canonical_ancestor =
-        std::fs::canonicalize(existing_ancestor).map_err(|e| format!("Path not found: {e}"))?;
+    let canonical_ancestor = std::fs::canonicalize(existing_ancestor)
+        .map_err(|e| format!("Path not found or is a dangling symbolic link: {e}"))?;
 
     if !allowed_roots
         .iter()
@@ -744,6 +858,7 @@ mod tests {
         std::fs::create_dir_all(&nested).unwrap();
         let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let mut remaining_entries = MAX_ARCHIVE_ENTRIES;
+        let mut remaining_bytes = u64::MAX;
         let result = add_directory_to_zip(
             &mut writer,
             &root,
@@ -751,6 +866,7 @@ mod tests {
             zip::write::SimpleFileOptions::default(),
             &mut HashSet::new(),
             &mut remaining_entries,
+            &mut remaining_bytes,
             0,
         );
         assert_eq!(result, Err("Archive directory depth exceeds 128".into()));
@@ -773,6 +889,7 @@ mod tests {
         }
         let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let mut remaining_entries = MAX_ARCHIVE_ENTRIES;
+        let mut remaining_bytes = u64::MAX;
         assert_eq!(
             add_directory_to_zip(
                 &mut writer,
@@ -781,6 +898,7 @@ mod tests {
                 zip::write::SimpleFileOptions::default(),
                 &mut HashSet::new(),
                 &mut remaining_entries,
+                &mut remaining_bytes,
                 0
             ),
             Err("Archive directory depth exceeds 128".into())
@@ -795,6 +913,7 @@ mod tests {
         std::fs::write(root.join("nested/file.txt"), b"fixture").unwrap();
         for (budget, expected) in [(1, Err("Archive entry limit exceeded".into())), (2, Ok(()))] {
             let mut remaining_entries = budget;
+            let mut remaining_bytes = u64::MAX;
             let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
             assert_eq!(
                 add_directory_to_zip(
@@ -804,6 +923,7 @@ mod tests {
                     zip::write::SimpleFileOptions::default(),
                     &mut HashSet::new(),
                     &mut remaining_entries,
+                    &mut remaining_bytes,
                     0
                 ),
                 expected
@@ -883,6 +1003,7 @@ mod tests {
         let root = std::fs::canonicalize(root).unwrap();
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let mut remaining_entries = MAX_ARCHIVE_ENTRIES;
+        let mut remaining_bytes = u64::MAX;
         let result = add_directory_to_zip(
             &mut zip,
             &root,
@@ -890,6 +1011,7 @@ mod tests {
             zip::write::SimpleFileOptions::default(),
             &mut HashSet::new(),
             &mut remaining_entries,
+            &mut remaining_bytes,
             0,
         );
         assert_eq!(
@@ -1128,6 +1250,161 @@ mod tests {
                 .unwrap()
                 .file_type()
                 .is_symlink());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_resolution_rejects_dangling_symlink_pointing_outside_allowed_roots() {
+        let temp_dir = tempdir().unwrap();
+        let allowed = temp_dir.path().join("allowed");
+        let outside = temp_dir.path().join("outside");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        symlink(outside.join("missing.txt"), allowed.join("link")).unwrap();
+        symlink(&outside, allowed.join("dir-link")).unwrap();
+        let roots = vec![std::fs::canonicalize(&allowed).unwrap()];
+
+        for requested in ["link", "dir-link/new.txt", "link/nested/new.txt"] {
+            assert!(
+                resolve_contained_path_for_write_with_roots(
+                    allowed.join(requested).to_str().unwrap(),
+                    roots.clone()
+                )
+                .is_err(),
+                "{requested} must be rejected"
+            );
+        }
+        assert!(!outside.join("missing.txt").exists());
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        for (name, data) in entries {
+            writer
+                .start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn extract_limits_reject_entry_count_entry_size_and_total_size() {
+        let temp_dir = tempdir().unwrap();
+        let archive = temp_dir.path().join("a.zip");
+        write_zip(&archive, &[("a.txt", &[1; 10]), ("b.txt", &[2; 10])]);
+        let cases = [
+            (
+                ExtractLimits {
+                    max_entries: 1,
+                    max_entry_bytes: 100,
+                    max_total_bytes: 100,
+                },
+                "too many entries",
+            ),
+            (
+                ExtractLimits {
+                    max_entries: 10,
+                    max_entry_bytes: 5,
+                    max_total_bytes: 100,
+                },
+                "per-file size limit",
+            ),
+            (
+                ExtractLimits {
+                    max_entries: 10,
+                    max_entry_bytes: 100,
+                    max_total_bytes: 15,
+                },
+                "total size limit",
+            ),
+        ];
+        for (index, (limits, expected)) in cases.into_iter().enumerate() {
+            let target = temp_dir.path().join(format!("target-{index}"));
+            let error = extract_archive_blocking(&archive, &target, limits).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+        let target = temp_dir.path().join("target-ok");
+        let limits = ExtractLimits {
+            max_entries: 2,
+            max_entry_bytes: 10,
+            max_total_bytes: 20,
+        };
+        assert_eq!(extract_archive_blocking(&archive, &target, limits), Ok(2));
+    }
+
+    #[test]
+    fn extract_limits_bound_actual_decompressed_bytes_not_declared_size() {
+        let temp_dir = tempdir().unwrap();
+        let archive = temp_dir.path().join("bomb.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        writer
+            .start_file(
+                "zeros.bin",
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated),
+            )
+            .unwrap();
+        writer.write_all(&vec![0u8; 1_000_000]).unwrap();
+        writer.finish().unwrap();
+        let target = temp_dir.path().join("target");
+        let limits = ExtractLimits {
+            max_entries: 10,
+            max_entry_bytes: 1_000_000,
+            max_total_bytes: 1_000,
+        };
+        assert!(extract_archive_blocking(&archive, &target, limits).is_err());
+        assert!(
+            !target.join("zeros.bin").exists()
+                || std::fs::metadata(target.join("zeros.bin")).unwrap().len() <= 1_001
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extract_rejects_symlink_or_file_as_target_directory() {
+        let temp_dir = tempdir().unwrap();
+        let archive = temp_dir.path().join("a.zip");
+        write_zip(&archive, &[("a.txt", b"x")]);
+        let real = temp_dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        symlink(&real, temp_dir.path().join("link")).unwrap();
+        std::fs::write(temp_dir.path().join("file"), b"x").unwrap();
+        for target in ["link", "file"] {
+            assert!(extract_archive_blocking(
+                &archive,
+                &temp_dir.path().join(target),
+                EXTRACT_LIMITS
+            )
+            .is_err());
+        }
+        assert!(!real.join("a.txt").exists());
+    }
+
+    #[test]
+    fn archive_byte_budget_bounds_total_file_bytes() {
+        let fixture = tempdir().unwrap();
+        let root = std::fs::canonicalize(fixture.path()).unwrap();
+        std::fs::write(root.join("big.bin"), vec![7u8; 100]).unwrap();
+        for (budget, ok) in [(99u64, false), (100, true)] {
+            let mut remaining_entries = MAX_ARCHIVE_ENTRIES;
+            let mut remaining_bytes = budget;
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            let result = add_directory_to_zip(
+                &mut writer,
+                &root,
+                &root,
+                zip::write::SimpleFileOptions::default(),
+                &mut HashSet::new(),
+                &mut remaining_entries,
+                &mut remaining_bytes,
+                0,
+            );
+            assert_eq!(result.is_ok(), ok);
+            if !ok {
+                assert_eq!(result, Err("Archive size limit exceeded".into()));
+            }
         }
     }
 }

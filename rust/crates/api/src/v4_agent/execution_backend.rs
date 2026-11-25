@@ -68,6 +68,68 @@ fn scrubbed_std_command(program: &str) -> std::process::Command {
     process
 }
 
+#[cfg(unix)]
+fn bounded_output(mut process: std::process::Command, timeout: Duration) -> Option<String> {
+    use std::{io::Read, os::fd::AsRawFd};
+
+    const OUTPUT_LIMIT: usize = 1024 * 1024;
+    let mut child = process.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let fd = stdout.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    }
+
+    let deadline = Instant::now() + timeout;
+    let mut output = Vec::new();
+    let mut status = None;
+    let mut eof = false;
+    loop {
+        let mut read_progress = false;
+        if !eof {
+            let mut buffer = [0u8; 8192];
+            match stdout.read(&mut buffer) {
+                Ok(0) => eof = true,
+                Ok(count) if output.len() + count <= OUTPUT_LIMIT => {
+                    output.extend_from_slice(&buffer[..count]);
+                    read_progress = true;
+                }
+                Ok(_) => break,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(value) => status = value,
+                Err(_) => break,
+            }
+        }
+        if let (Some(exit), true) = (status, eof) {
+            return exit
+                .success()
+                .then(|| String::from_utf8(output).ok())
+                .flatten();
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        if !read_progress {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    if status.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    None
+}
+
+#[cfg(not(unix))]
 fn bounded_output(mut process: std::process::Command, timeout: Duration) -> Option<String> {
     let mut child = process.spawn().ok()?;
     let mut stdout = child.stdout.take()?;
@@ -95,43 +157,93 @@ fn bounded_output(mut process: std::process::Command, timeout: Duration) -> Opti
 pub(super) struct ContainerCleanup {
     program: String,
     name: String,
-    directory: tempfile::TempDir,
+    directory: Option<tempfile::TempDir>,
     armed: bool,
 }
 impl ContainerCleanup {
     fn cidfile(&self) -> std::path::PathBuf {
-        self.directory.path().join("container.id")
+        self.directory
+            .as_ref()
+            .map(|directory| directory.path().join("container.id"))
+            .unwrap_or_default()
     }
 
-    pub(super) fn disarm(&mut self) {
-        self.armed = false;
+    fn recorded_id(&self) -> Option<String> {
+        let id = std::fs::read_to_string(self.cidfile()).ok()?;
+        let id = id.trim();
+        is_container_id(id).then(|| id.to_owned())
     }
 
-    pub(super) fn force_remove(&mut self) {
+    pub(super) fn force_remove(&mut self) -> Result<(), String> {
+        force_remove_container(&self.program, &self.name, self.recorded_id())?;
         self.armed = false;
-        let mut targets = vec![self.name.clone()];
-        if let Ok(id) = std::fs::read_to_string(self.cidfile()) {
-            let id = id.trim();
-            if is_container_id(id) {
-                targets.push(id.to_owned());
-            }
-        }
-        for (index, target) in targets.iter().enumerate() {
-            if index == 0 {
-                let mut kill = scrubbed_std_command(&self.program);
-                kill.args(["kill", target]);
-                let _ = bounded_output(kill, CLEANUP_TIMEOUT);
-            }
-            let mut remove = scrubbed_std_command(&self.program);
-            remove.args(["rm", "-f", target]);
-            let _ = bounded_output(remove, CLEANUP_TIMEOUT);
+        Ok(())
+    }
+
+    /// Hands the container to a caller that only holds a bare `Command`: nothing
+    /// will clean up after it, and the cidfile directory must outlive this value.
+    fn release_tracking(mut self) {
+        self.armed = false;
+        if let Some(directory) = self.directory.take() {
+            let _ = directory.keep();
         }
     }
 }
+
+/// Kills and removes the container by name and by recorded id, then confirms it is gone.
+fn force_remove_container(
+    program: &str,
+    name: &str,
+    recorded_id: Option<String>,
+) -> Result<(), String> {
+    let mut targets = vec![name.to_owned()];
+    targets.extend(recorded_id);
+    for (index, target) in targets.iter().enumerate() {
+        if index == 0 {
+            let mut kill = scrubbed_std_command(program);
+            kill.args(["kill", target]);
+            let _ = bounded_output(kill, CLEANUP_TIMEOUT);
+        }
+        let mut remove = scrubbed_std_command(program);
+        remove.args(["rm", "-f", target]);
+        let _ = bounded_output(remove, CLEANUP_TIMEOUT);
+    }
+    let mut list = scrubbed_std_command(program);
+    list.args([
+        "ps",
+        "-a",
+        "--filter",
+        &format!("name=^/{name}$"),
+        "--format",
+        "{{.Names}}",
+    ]);
+    let listing =
+        bounded_output(list, CLEANUP_TIMEOUT).ok_or("Docker container cleanup is unconfirmed")?;
+    if listing.lines().any(|name| !name.trim().is_empty()) {
+        return Err("Docker container cleanup is unconfirmed".into());
+    }
+    Ok(())
+}
 impl Drop for ContainerCleanup {
     fn drop(&mut self) {
-        if self.armed {
-            self.force_remove();
+        if !self.armed {
+            return;
+        }
+        let program = self.program.clone();
+        let name = self.name.clone();
+        let recorded_id = self.recorded_id();
+        if tokio::runtime::Handle::try_current().is_err() {
+            let _ = force_remove_container(&program, &name, recorded_id);
+            return;
+        }
+        // The docker CLI calls can take many seconds; never stall a runtime worker on them.
+        let spawned = std::thread::Builder::new()
+            .name("v4-container-cleanup".into())
+            .spawn(move || {
+                let _ = force_remove_container(&program, &name, recorded_id);
+            });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "Container cleanup thread could not start");
         }
     }
 }
@@ -309,7 +421,14 @@ impl ExecutionBackend for DockerBackend {
         )
     }
     fn command(&self, root: &Path, command: &str) -> Result<Command, String> {
-        self.prepare(root, command).map(|prepared| prepared.command)
+        // Dropping the prepared cleanup here would remove the cidfile directory
+        // before the returned command runs. Callers that need container
+        // cleanup must use `prepare`.
+        let mut prepared = self.prepare(root, command)?;
+        if let Some(cleanup) = prepared.cleanup.take() {
+            cleanup.release_tracking();
+        }
+        Ok(prepared.command)
     }
     fn prepare(&self, root: &Path, command: &str) -> Result<PreparedCommand, String> {
         if self.image.is_empty()
@@ -332,7 +451,7 @@ impl ExecutionBackend for DockerBackend {
         let cleanup = ContainerCleanup {
             program: self.program.clone(),
             name: format!("v4-run-{}", uuid::Uuid::new_v4().simple()),
-            directory,
+            directory: Some(directory),
             armed: true,
         };
         let mut process = Command::new(&self.program);
@@ -449,7 +568,7 @@ impl ExecutionBackend for SshBackend {
     }
     fn host_description(&self) -> String {
         format!(
-            "runs on the remote host {} over SSH in {} (not this machine; the workspace is not synchronised; the remote login shell must be POSIX)",
+            "runs on the remote host {} over SSH in {} (not this machine; the workspace is not synchronised; remote commands may continue after cancellation or disconnection; the remote login shell must be POSIX)",
             self.host, self.workdir
         )
     }
@@ -519,7 +638,13 @@ pub(super) fn select(
                 network: matches!(lookup(DOCKER_NETWORK_VARIABLE).as_deref(), Some("enabled")),
             }))
         }
-        Some("ssh") => Ok(Box::new(ssh_from_settings(lookup)?)),
+        Some("ssh") => {
+            let _ = ssh_from_settings(lookup)?;
+            Err(
+                "SSH execution is disabled because remote command cleanup cannot be confirmed"
+                    .into(),
+            )
+        }
         Some(_) => Err("Unknown execution backend setting".into()),
     }
 }

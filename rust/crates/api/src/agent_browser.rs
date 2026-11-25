@@ -399,7 +399,10 @@ mod tests {
             *controller.events.lock().unwrap() = Some(send);
             self.spawns
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(crate::structured::SpawnedStructuredProcess { controller, events })
+            Ok(crate::structured::SpawnedStructuredProcess {
+                controller,
+                events: events.into(),
+            })
         }
     }
     struct RevocationFixture {

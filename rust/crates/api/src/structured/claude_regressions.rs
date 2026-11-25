@@ -53,7 +53,7 @@ impl StructuredProvider for HeldProvider {
         });
         Ok(SpawnedStructuredProcess {
             controller: Arc::new(HeldController),
-            events,
+            events: events.into(),
         })
     }
 }
@@ -1304,7 +1304,7 @@ async fn claude_retained_stdout_releases_next_durable_message_without_manual_sto
     let executable = dir.path().join("next-turn-claude");
     fs::write(&executable, r#"#!/usr/bin/env python3
 import json, subprocess, sys
-if sys.argv[sys.argv.index('-p') + 1] == 'First':
+if sys.argv[-1] == 'First':
     subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdin=subprocess.DEVNULL)
 print(json.dumps({'type':'assistant','message':{'content':[{'type':'text','text':'Answer'}]}}),flush=True)
 print(json.dumps({'type':'result','subtype':'success'}),flush=True)
@@ -1729,5 +1729,67 @@ fn plan_turns_run_claude_in_its_read_only_plan_mode() {
             is_plan_request("Add search"),
         ),
         (Some("plan".to_owned()), false, true, false)
+    );
+}
+
+fn plain_spawn_options(prompt: &str) -> StructuredSpawnOptions {
+    StructuredSpawnOptions {
+        prompt: prompt.into(),
+        cwd: "/work".into(),
+        session_id: None,
+        model: None,
+        reasoning: None,
+        service_tier: None,
+        access_mode: None,
+        plan: false,
+        turn_id: None,
+        browser: None,
+    }
+}
+
+#[test]
+fn claude_prompt_is_a_positional_argument_after_a_separator() {
+    for prompt in [
+        "-R",
+        "--dangerously-skip-permissions",
+        "fix the bug",
+        "a & b | %PATH%",
+    ] {
+        let args = ClaudeStructuredProvider::args(&plain_spawn_options(prompt), false);
+        let separator = args.iter().position(|arg| arg == "--").unwrap();
+        assert_eq!(
+            (
+                &args[separator..],
+                args.iter().filter(|arg| *arg == "--").count()
+            ),
+            (&["--".to_string(), prompt.to_string()][..], 1),
+            "{prompt}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn bounded_line_reader_skips_oversized_lines_without_buffering_them() {
+    let mut input = Vec::new();
+    input.extend_from_slice(b"{\"a\":1}\n");
+    input.extend_from_slice(&vec![b'x'; 100]);
+    input.extend_from_slice(b"\n{\"b\":2}\n{\"tail\":3}");
+    let mut reader = tokio::io::BufReader::with_capacity(8, std::io::Cursor::new(input));
+    let mut seen = Vec::new();
+    loop {
+        match read_bounded_line(&mut reader, 16).await.unwrap() {
+            BoundedLine::Line(bytes) => seen.push(Some(String::from_utf8(bytes).unwrap())),
+            BoundedLine::TooLong => seen.push(None),
+            BoundedLine::Eof => break,
+        }
+    }
+    assert_eq!(
+        seen,
+        vec![
+            Some("{\"a\":1}\n".to_string()),
+            None,
+            Some("{\"b\":2}\n".to_string()),
+            Some("{\"tail\":3}".to_string()),
+        ]
     );
 }

@@ -191,3 +191,54 @@ async fn username_policy_checks_public_testing_name_before_account_creation_and_
         .issue_auth_result_for_public_user(refreshed.user)
         .is_err());
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paired_delegation_retries_only_before_the_admission_callback_runs() {
+    let data = tempfile::tempdir().unwrap();
+    let app = AppState::new_with_external_auth(
+        AppConfig {
+            data_dir: data.path().into(),
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    let (_, token) = crate::paired_environments::synthetic_input_grant(&app, "owner");
+    let paired = crate::auth::PairedInputAuthority {
+        token,
+        method: "POST".into(),
+        path: format!(
+            "/api/structured/sessions/ss-{}/message",
+            uuid::Uuid::new_v4().simple()
+        ),
+    };
+    let grant = crate::paired_environments::capture_paired_grant(&app, &paired, "owner").unwrap();
+    let root = data.path().to_path_buf();
+    let (entered, ready) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let _guard = owner_input::acquire(&root, "owner", std::time::Duration::ZERO).unwrap();
+        entered.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    });
+    ready.recv().unwrap();
+    let admission = app.local_admission().unwrap();
+    let mut calls = 0;
+    let (result, confirmed) = admission
+        .accept_paired_with_retry("owner", &grant, |check| {
+            calls += 1;
+            check()?;
+            Ok::<_, String>("accepted")
+        })
+        .unwrap();
+    holder.join().unwrap();
+    assert_eq!((result, confirmed, calls), (Ok("accepted"), true, 1));
+    let result = admission
+        .accept_paired_with_retry("owner", &grant, |_| {
+            calls += 1;
+            Err::<(), _>("Owner input is busy".to_string())
+        })
+        .unwrap();
+    assert_eq!(result.0, Err("Owner input is busy".into()));
+    assert_eq!(calls, 2);
+}

@@ -27,6 +27,13 @@ const OUTPUT_BUFFER_SIZE: usize = 4096;
 const OUTPUT_QUEUE_CAPACITY: usize = 64;
 const BATCH_SIZE_THRESHOLD: usize = 4096;
 const BATCH_TIME_MS: u64 = 16;
+/// In-memory and journaled scrollback is bounded so a high-output command
+/// cannot grow a session (or its journal rewrite) without limit.
+const MAX_HISTORY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_HISTORY_EVENTS: usize = 10_000;
+/// Output batches rewrite the whole journal, so they are coalesced to at most
+/// one write per interval. Close, suspend and shutdown always write at once.
+const PERSIST_MIN_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone)]
 pub struct TerminalCreateOptions {
@@ -169,6 +176,13 @@ struct TerminalManagerInner {
     // Lifecycle admission precedes sessions, batcher, then state. Readers skip it.
     lifecycle: Mutex<()>,
     sessions: Mutex<HashMap<String, Arc<LiveSession>>>,
+    #[cfg(all(test, unix))]
+    admitted_create_pause: StdMutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
 }
 
 struct LiveSession {
@@ -181,6 +195,14 @@ struct LiveSession {
     broadcaster: broadcast::Sender<TerminalSubscriptionEvent>,
     batcher: Mutex<OutputBatcher>,
     cwd_refreshed_at: Mutex<Option<std::time::Instant>>,
+    // Serializes journal writes for this session. Lock order: batcher, then persist, then state.
+    persist: Mutex<PersistState>,
+}
+
+#[derive(Default)]
+struct PersistState {
+    last_write: Option<std::time::Instant>,
+    trailing_scheduled: bool,
 }
 
 #[derive(Clone)]
@@ -396,6 +418,8 @@ impl TerminalManager {
                 shutting_down: AtomicBool::new(false),
                 lifecycle: Mutex::new(()),
                 sessions: Mutex::new(HashMap::new()),
+                #[cfg(all(test, unix))]
+                admitted_create_pause: StdMutex::new(None),
             }),
         }
     }
@@ -421,6 +445,12 @@ impl TerminalManager {
                 // this PTY detaches only its app-owned client on app shutdown.
                 if let Err(error) = stop_and_drain_terminal(&session).await {
                     tracing::warn!(session_id = %id, %error, "Terminal tools/output did not finish controlled cleanup");
+                    // Journal writes are coalesced while output flows; keep what was recorded.
+                    if !session.delete_requested.load(Ordering::SeqCst) {
+                        if let Err(error) = persist_session_state(&manager.inner.config, &session).await {
+                            tracing::warn!(session_id = %id, %error, "Terminal shutdown history could not be saved");
+                        }
+                    }
                     return;
                 }
                 if let Err(error) = manager.mark_session_inactive(&id, &session).await {
@@ -563,6 +593,58 @@ impl TerminalManager {
         admission: Option<TerminalAdmission<'_>>,
     ) -> Result<TerminalCreation, String> {
         let _lifecycle = self.inner.lifecycle.lock().await;
+        self.create_session_locked(user_id, options, intent, admission)
+            .await
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn create_session_authorized(
+        &self,
+        user_id: &str,
+        options: TerminalCreateOptions,
+        intent: TerminalCreateIntent,
+        app: &crate::state::AppState,
+        local: Option<&crate::auth::LocalAuthority>,
+        paired: Option<&crate::auth::PairedInputAuthority>,
+        cancelled: &AtomicBool,
+    ) -> Result<TerminalCreation, String> {
+        let _lifecycle = self.inner.lifecycle.lock().await;
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(format!(
+                "{TERMINAL_UNAUTHORIZED}Terminal request was cancelled"
+            ));
+        }
+        let _owner = self
+            .terminal_owner_guard(app, user_id, local, paired)
+            .await?;
+        let credential = credential_admission(app, user_id, local, paired);
+        let admission = || {
+            if cancelled.load(Ordering::SeqCst) {
+                return Err("Terminal request was cancelled".into());
+            }
+            credential()
+        };
+        let result = self
+            .create_session_locked(user_id, options, intent, Some(&admission))
+            .await;
+        #[cfg(test)]
+        {
+            let pause = self.inner.admitted_create_pause.lock().unwrap().take();
+            if let Some((entered, release)) = pause {
+                let _ = entered.send(());
+                let _ = release.await;
+            }
+        }
+        result
+    }
+
+    async fn create_session_locked(
+        &self,
+        user_id: &str,
+        options: TerminalCreateOptions,
+        intent: TerminalCreateIntent,
+        admission: Option<TerminalAdmission<'_>>,
+    ) -> Result<TerminalCreation, String> {
         admit(admission)?;
         if let Some(request_id) = intent.request_id.as_deref() {
             if let Some(session) = self
@@ -730,6 +812,76 @@ impl TerminalManager {
         admission: Option<TerminalAdmission<'_>>,
     ) -> Result<Option<TerminalSessionSnapshot>, String> {
         let _lifecycle = self.inner.lifecycle.lock().await;
+        self.restore_session_locked(user_id, session_id, cols, rows, admission)
+            .await
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn restore_session_authorized(
+        &self,
+        user_id: &str,
+        session_id: &str,
+        cols: Option<i64>,
+        rows: Option<i64>,
+        app: &crate::state::AppState,
+        local: Option<&crate::auth::LocalAuthority>,
+        paired: Option<&crate::auth::PairedInputAuthority>,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<TerminalSessionSnapshot>, String> {
+        let _lifecycle = self.inner.lifecycle.lock().await;
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(format!(
+                "{TERMINAL_UNAUTHORIZED}Terminal request was cancelled"
+            ));
+        }
+        let _owner = self
+            .terminal_owner_guard(app, user_id, local, paired)
+            .await?;
+        let credential = credential_admission(app, user_id, local, paired);
+        let admission = || {
+            if cancelled.load(Ordering::SeqCst) {
+                return Err("Terminal request was cancelled".into());
+            }
+            credential()
+        };
+        self.restore_session_locked(user_id, session_id, cols, rows, Some(&admission))
+            .await
+    }
+
+    #[cfg(unix)]
+    async fn terminal_owner_guard(
+        &self,
+        app: &crate::state::AppState,
+        user_id: &str,
+        local: Option<&crate::auth::LocalAuthority>,
+        paired: Option<&crate::auth::PairedInputAuthority>,
+    ) -> Result<crate::state::owner_input::OwnerInputGuard, String> {
+        if local.is_some() == paired.is_some() {
+            return Err(format!(
+                "{TERMINAL_UNAUTHORIZED}A local account or paired device credential is required"
+            ));
+        }
+        let owner = user_id.to_owned();
+        let auth_app = app.clone();
+        let guard = tokio::task::spawn_blocking(move || auth_app.acquire_input_guard(&owner))
+            .await
+            .map_err(|_| "Terminal owner admission unavailable")??;
+        if !guard.matches_scope(&self.inner.config.data_dir, user_id) {
+            return Err("Terminal owner admission scope mismatch".into());
+        }
+        app.verify_owner_input_guard(&guard)?;
+        admit(Some(&credential_admission(app, user_id, local, paired)))?;
+        Ok(guard)
+    }
+
+    async fn restore_session_locked(
+        &self,
+        user_id: &str,
+        session_id: &str,
+        cols: Option<i64>,
+        rows: Option<i64>,
+        admission: Option<TerminalAdmission<'_>>,
+    ) -> Result<Option<TerminalSessionSnapshot>, String> {
         admit(admission)?;
         let maybe_active = {
             let sessions = self.inner.sessions.lock().await;
@@ -767,6 +919,7 @@ impl TerminalManager {
                 }
             };
             persist_session_state(&self.inner.config, &session).await?;
+            admit(admission)?;
             if !session.closed.load(Ordering::SeqCst) {
                 return Ok(Some(snapshot));
             }
@@ -814,23 +967,21 @@ impl TerminalManager {
                 uses_tmux,
                 has_existing_tmux,
                 SpawnExtras {
-                    thread: None,
+                    thread: restored_thread,
                     admission,
                 },
             )
             .await?;
-        let maybe_session = {
-            let sessions = self.inner.sessions.lock().await;
-            sessions.get(session_id).cloned()
-        };
-        if let Some(session) = maybe_session {
-            let _publication = session.batcher.lock().await;
-            {
-                let mut state = session.state.lock().await;
-                state.sandbox = restored_sandbox;
-                state.thread = restored_thread;
-            }
-            persist_session_state(&self.inner.config, &session).await?;
+        if let Err(error) = admit(admission) {
+            let rollback = self
+                .suspend_locked(user_id, session_id, has_existing_tmux)
+                .await;
+            return Err(match rollback {
+                Ok(_) => error,
+                Err(cleanup) => {
+                    format!("{error}; restored terminal cleanup is unconfirmed: {cleanup}")
+                }
+            });
         }
         Ok(Some(snapshot))
     }
@@ -979,8 +1130,19 @@ impl TerminalManager {
     }
     pub(crate) async fn suspend(&self, user_id: &str, session_id: &str) -> Result<bool, String> {
         let _lifecycle = self.inner.lifecycle.lock().await;
-        let mut sessions = self.inner.sessions.lock().await;
-        let Some(session) = sessions.get(session_id).cloned() else {
+        self.suspend_locked(user_id, session_id, false).await
+    }
+
+    async fn suspend_locked(
+        &self,
+        user_id: &str,
+        session_id: &str,
+        keep_tmux: bool,
+    ) -> Result<bool, String> {
+        // The lifecycle lock serializes lifecycle changes; the sessions map is
+        // not held across tmux, process teardown or journal I/O.
+        let live = self.inner.sessions.lock().await.get(session_id).cloned();
+        let Some(session) = live else {
             return Ok(load_persisted_session(&self.inner.config, user_id, session_id)?.is_some());
         };
         let (cwd, uses_tmux) = {
@@ -997,8 +1159,8 @@ impl TerminalManager {
         }
         let _workspace_activity = crate::workspace_activity::enter(Path::new(&cwd))?;
         session.finalizing.store(true, Ordering::SeqCst);
-        if uses_tmux {
-            crate::tmux::kill_session(session_id).await?;
+        if uses_tmux && !keep_tmux {
+            crate::tmux::kill_session_if_present(session_id).await?;
             session.state.lock().await.uses_tmux = false;
         }
         stop_and_drain_terminal(&session).await?;
@@ -1014,12 +1176,12 @@ impl TerminalManager {
         session.closed.store(true, Ordering::SeqCst);
         {
             let mut state = session.state.lock().await;
-            state.uses_tmux = false;
+            state.uses_tmux = uses_tmux && keep_tmux;
             state.is_busy = false;
             state.updated_at = iso_timestamp();
         }
         persist_session_state(&self.inner.config, &session).await?;
-        sessions.remove(session_id);
+        self.inner.sessions.lock().await.remove(session_id);
         let _ = session.broadcaster.send(TerminalSubscriptionEvent::Closed);
         Ok(true)
     }
@@ -1067,7 +1229,13 @@ impl TerminalManager {
                 batcher.take();
             }
         }
+        // A trailing journal write must finish (or be skipped) before the file goes.
+        let journal_writes = match session.as_ref() {
+            Some(session) => Some(session.persist.lock().await),
+            None => None,
+        };
         let deletion = delete_persisted_session(&self.inner.config, user_id, session_id);
+        drop(journal_writes);
         drop(publication);
         let mut failures = Vec::new();
         let deleted = match deletion {
@@ -1082,7 +1250,7 @@ impl TerminalManager {
         if let Some(session) = &session {
             let uses_tmux = session.state.lock().await.uses_tmux;
             if uses_tmux {
-                match crate::tmux::kill_session(session_id).await {
+                match crate::tmux::kill_session_if_present(session_id).await {
                     Ok(()) => session.state.lock().await.uses_tmux = false,
                     Err(error) => failures.push(format!("Terminal tmux cleanup failed: {error}")),
                 }
@@ -1259,6 +1427,48 @@ impl TerminalManager {
         admission: Option<TerminalAdmission<'_>>,
     ) -> Result<Option<ThreadMetadata>, String> {
         let _lifecycle = self.inner.lifecycle.lock().await;
+        self.update_thread_locked(user_id, session_id, updates, admission)
+            .await
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn update_thread_authorized(
+        &self,
+        user_id: &str,
+        session_id: &str,
+        updates: ThreadUpdate,
+        app: &crate::state::AppState,
+        local: Option<&crate::auth::LocalAuthority>,
+        paired: Option<&crate::auth::PairedInputAuthority>,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<ThreadMetadata>, String> {
+        let _lifecycle = self.inner.lifecycle.lock().await;
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(format!(
+                "{TERMINAL_UNAUTHORIZED}Terminal request was cancelled"
+            ));
+        }
+        let _owner = self
+            .terminal_owner_guard(app, user_id, local, paired)
+            .await?;
+        let credential = credential_admission(app, user_id, local, paired);
+        let admission = || {
+            if cancelled.load(Ordering::SeqCst) {
+                return Err("Terminal request was cancelled".into());
+            }
+            credential()
+        };
+        self.update_thread_locked(user_id, session_id, updates, Some(&admission))
+            .await
+    }
+
+    async fn update_thread_locked(
+        &self,
+        user_id: &str,
+        session_id: &str,
+        updates: ThreadUpdate,
+        admission: Option<TerminalAdmission<'_>>,
+    ) -> Result<Option<ThreadMetadata>, String> {
         admit(admission)?;
         let maybe_active = {
             let sessions = self.inner.sessions.lock().await;
@@ -1269,6 +1479,7 @@ impl TerminalManager {
             admit(admission)?;
             let thread = {
                 let mut state = session.state.lock().await;
+                admit(admission)?;
                 if state.user_id != user_id {
                     return Ok(None);
                 }
@@ -1303,6 +1514,7 @@ impl TerminalManager {
         apply_thread_update(&mut thread, updates);
         persisted.thread = Some(thread.clone());
         persisted.updated_at = iso_timestamp();
+        admit(admission)?;
         save_persisted_session(&self.inner.config, user_id, &persisted)?;
         Ok(Some(thread))
     }
@@ -1441,6 +1653,7 @@ impl TerminalManager {
 
         let mut history = history;
         let next_seq = ensure_history_sequences(&mut history);
+        trim_history(&mut history);
         let current_cols = cols.unwrap_or(DEFAULT_COLS);
         let current_rows = rows.unwrap_or(DEFAULT_ROWS);
         let (io, reader, child) = if uses_tmux {
@@ -1454,7 +1667,7 @@ impl TerminalManager {
             let tmux_args = vec![
                 "attach-session".to_string(),
                 "-t".to_string(),
-                crate::tmux::session_name(&id),
+                crate::tmux::exact_target(&id),
             ];
             spawn_pty_process("tmux", &tmux_args, &cwd, current_cols, current_rows)?
         } else {
@@ -1491,29 +1704,34 @@ impl TerminalManager {
             broadcaster,
             batcher: Mutex::new(OutputBatcher::new()),
             cwd_refreshed_at: Mutex::new(None),
+            persist: Mutex::new(PersistState::default()),
         });
 
+        let owns_new_tmux = uses_tmux && !existing_tmux;
         if let Err(error) = admit(extras.admission) {
             // The shell exists but nothing has been published: stop it and leave no journal.
-            let mut failures = vec![error];
-            if uses_tmux && !existing_tmux {
-                if let Err(cleanup) = crate::tmux::kill_session(&id).await {
-                    failures.push(format!("tmux cleanup failed: {cleanup}"));
-                }
-            }
-            if let Err(cleanup) = session.io.stop_tree().await {
-                failures.push(format!("process cleanup failed: {cleanup}"));
-            }
-            return Err(failures.join("; "));
+            return Err(abort_unpublished_session(&session, &id, owns_new_tmux, error).await);
         }
-        persist_session_state(&self.inner.config, &session).await?;
-        {
+        if let Err(error) = persist_session_state(&self.inner.config, &session).await {
+            return Err(abort_unpublished_session(&session, &id, owns_new_tmux, error).await);
+        }
+        let published = {
             let mut sessions = self.inner.sessions.lock().await;
             if self.inner.shutting_down.load(Ordering::SeqCst) {
-                session.io.stop_tree().await?;
-                return Err("App server is shutting down".into());
+                false
+            } else {
+                sessions.insert(id.clone(), session.clone());
+                true
             }
-            sessions.insert(id.clone(), session.clone());
+        };
+        if !published {
+            return Err(abort_unpublished_session(
+                &session,
+                &id,
+                owns_new_tmux,
+                "App server is shutting down".into(),
+            )
+            .await);
         }
 
         spawn_terminal_reader(self.clone(), session.clone(), reader);
@@ -1567,6 +1785,7 @@ impl TerminalManager {
             state.next_seq += 1;
             state.updated_at = iso_timestamp();
             state.history.push(event.clone());
+            trim_history(&mut state.history);
             event
         };
 
@@ -1579,7 +1798,45 @@ impl TerminalManager {
             receivers,
             send_result.is_ok()
         );
-        persist_session_state(&self.inner.config, &session).await
+        self.persist_session_state_throttled(&session).await
+    }
+
+    /// Writes the journal now, or schedules one trailing write when the last
+    /// write was recent. Finalizing paths call `persist_session_state` directly.
+    async fn persist_session_state_throttled(
+        &self,
+        session: &Arc<LiveSession>,
+    ) -> Result<(), String> {
+        let mut persist = session.persist.lock().await;
+        let since_last_write = persist.last_write.map(|at| at.elapsed());
+        let Some(elapsed) = since_last_write.filter(|elapsed| *elapsed < PERSIST_MIN_INTERVAL)
+        else {
+            return write_session_snapshot(&self.inner.config, session, &mut persist).await;
+        };
+        if !persist.trailing_scheduled {
+            persist.trailing_scheduled = true;
+            let manager = self.clone();
+            let session = session.clone();
+            let wait = PERSIST_MIN_INTERVAL - elapsed;
+            tokio::spawn(async move {
+                sleep(wait).await;
+                let mut persist = session.persist.lock().await;
+                persist.trailing_scheduled = false;
+                // Finalizing paths write the journal themselves; a deleted
+                // journal must not be recreated.
+                if session.closed.load(Ordering::SeqCst)
+                    || session.delete_requested.load(Ordering::SeqCst)
+                {
+                    return;
+                }
+                if let Err(error) =
+                    write_session_snapshot(&manager.inner.config, &session, &mut persist).await
+                {
+                    tracing::warn!(%error, "Terminal history could not be saved");
+                }
+            });
+        }
+        Ok(())
     }
 
     async fn handle_terminal_output(
@@ -1633,15 +1890,11 @@ impl TerminalManager {
         expected: &Arc<LiveSession>,
     ) -> Result<(), String> {
         let _lifecycle = self.inner.lifecycle.lock().await;
-        // Keep this entry visible to Delete until the retaining publication
-        // finishes. Otherwise Delete can remove the journal while this callback
-        // is waiting for a publisher, and the final persist would recreate it.
-        let mut sessions = self.inner.sessions.lock().await;
-        let Some(session) = sessions
-            .get(session_id)
-            .filter(|current| Arc::ptr_eq(current, expected))
-            .cloned()
-        else {
+        // The lifecycle lock keeps Delete out until the retaining publication
+        // finishes, so the journal cannot be removed and then recreated by the
+        // final persist. The entry stays in the map until that persist is done.
+        let live = self.inner.sessions.lock().await.get(session_id).cloned();
+        let Some(session) = live.filter(|current| Arc::ptr_eq(current, expected)) else {
             return Ok(());
         };
         if session.delete_requested.load(Ordering::SeqCst) {
@@ -1664,7 +1917,7 @@ impl TerminalManager {
             state.updated_at = iso_timestamp();
         }
         persist_session_state(&self.inner.config, &session).await?;
-        sessions.remove(session_id);
+        self.inner.sessions.lock().await.remove(session_id);
         let _ = session.broadcaster.send(TerminalSubscriptionEvent::Closed);
         Ok(())
     }
@@ -2022,16 +2275,15 @@ fn spawn_pty_process(
     ),
     String,
 > {
-    let mut cmd = shell_path.to_string();
-    for arg in shell_args {
-        cmd.push(' ');
-        cmd.push_str(arg);
-    }
-    // Set cwd by prefixing the command
-    let full_cmd = format!("cd /d {cwd} && {cmd}");
+    // The shell runs directly, never through `cmd /C`, so `cwd` and the shell
+    // path cannot be reinterpreted as command text. conpty joins the program
+    // and arguments verbatim, so the program is quoted here.
+    let program = quote_windows_program(shell_path)?;
+    let mut command = std::process::Command::new(program);
+    command.args(shell_args).current_dir(cwd);
 
-    tracing::info!("conpty: spawning command: {full_cmd}");
-    let mut process = conpty::spawn(&full_cmd).map_err(|error| {
+    tracing::info!("conpty: spawning shell {shell_path:?} in {cwd:?}");
+    let mut process = conpty::Process::spawn(command).map_err(|error| {
         tracing::error!("conpty spawn failed: {error}");
         error.to_string()
     })?;
@@ -2070,6 +2322,16 @@ fn spawn_pty_process(
     };
 
     Ok((io, Box::new(reader), process_arc))
+}
+
+/// Quotes a program path for a Windows command line so spaces stay inside one
+/// token. Windows paths cannot contain `"`, so one is rejected as hostile.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn quote_windows_program(program: &str) -> Result<String, String> {
+    if program.is_empty() || program.contains(['"', '\0', '\r', '\n']) {
+        return Err(format!("Terminal shell path {program:?} is not valid"));
+    }
+    Ok(format!("\"{program}\""))
 }
 
 #[derive(Default)]
@@ -2146,6 +2408,26 @@ async fn wait_for_terminal_reader(session: &Arc<LiveSession>) -> Result<(), Stri
             .await
             .map_err(|_| "Terminal reader completion channel closed".to_string())?;
     }
+}
+
+/// Stops a shell that was started but never published, including a detached
+/// tmux session this call created, and folds any cleanup failure into `error`.
+async fn abort_unpublished_session(
+    session: &Arc<LiveSession>,
+    id: &str,
+    kill_tmux: bool,
+    error: String,
+) -> String {
+    let mut failures = vec![error];
+    if kill_tmux {
+        if let Err(cleanup) = crate::tmux::kill_session_if_present(id).await {
+            failures.push(format!("tmux cleanup failed: {cleanup}"));
+        }
+    }
+    if let Err(cleanup) = session.io.stop_tree().await {
+        failures.push(format!("process cleanup failed: {cleanup}"));
+    }
+    failures.join("; ")
 }
 
 async fn stop_and_drain_terminal(session: &Arc<LiveSession>) -> Result<(), String> {
@@ -2305,7 +2587,7 @@ async fn refresh_session_cwd(session: &Arc<LiveSession>) {
                     "display-message",
                     "-p",
                     "-t",
-                    &crate::tmux::session_name(&id),
+                    &crate::tmux::exact_pane_target(&id),
                     "#{pane_current_path}",
                 ])
                 .kill_on_drop(true)
@@ -2433,6 +2715,17 @@ async fn persist_session_state(
     config: &AppConfig,
     session: &Arc<LiveSession>,
 ) -> Result<(), String> {
+    let mut persist = session.persist.lock().await;
+    write_session_snapshot(config, session, &mut persist).await
+}
+
+/// The caller holds the session's persist lock. Serialization and file I/O run
+/// on the blocking pool so output bursts never stall an async worker.
+async fn write_session_snapshot(
+    config: &AppConfig,
+    session: &Arc<LiveSession>,
+    persist: &mut PersistState,
+) -> Result<(), String> {
     let (user_id, stored) = {
         let state = session.state.lock().await;
         (
@@ -2451,7 +2744,12 @@ async fn persist_session_state(
             },
         )
     };
-    save_persisted_session(config, &user_id, &stored)
+    let config = config.clone();
+    tokio::task::spawn_blocking(move || save_persisted_session(&config, &user_id, &stored))
+        .await
+        .map_err(|error| format!("Terminal journal write was interrupted: {error}"))??;
+    persist.last_write = Some(std::time::Instant::now());
+    Ok(())
 }
 
 fn save_persisted_session(
@@ -2461,9 +2759,19 @@ fn save_persisted_session(
 ) -> Result<(), String> {
     let sessions_dir = sessions_dir(config, user_id)?;
     fs::create_dir_all(&sessions_dir).map_err(|error| error.to_string())?;
-    let path = sessions_dir.join(format!("{}.json", sanitize_id(&session.id)?));
+    let id = sanitize_id(&session.id)?;
+    let path = sessions_dir.join(format!("{id}.json"));
     let contents = serde_json::to_vec_pretty(session).map_err(|error| error.to_string())?;
-    fs::write(path, contents).map_err(|error| error.to_string())
+    // Stage beside the journal and rename so a crash never leaves a torn file.
+    let staged = sessions_dir.join(format!(".{id}.{}.tmp", Uuid::new_v4()));
+    fs::write(&staged, contents).map_err(|error| {
+        let _ = fs::remove_file(&staged);
+        error.to_string()
+    })?;
+    fs::rename(&staged, path).map_err(|error| {
+        let _ = fs::remove_file(&staged);
+        error.to_string()
+    })
 }
 
 fn load_persisted_sessions(
@@ -2873,6 +3181,27 @@ fn limit_history(
     history[start_index..end_index].to_vec()
 }
 
+/// Drops the oldest events until history fits the event and byte budgets,
+/// always keeping the newest event.
+fn trim_history(history: &mut Vec<TerminalStreamEvent>) {
+    trim_history_to(history, MAX_HISTORY_EVENTS, MAX_HISTORY_BYTES);
+}
+
+fn trim_history_to(history: &mut Vec<TerminalStreamEvent>, max_events: usize, max_bytes: usize) {
+    let mut drop_count = history.len().saturating_sub(max_events.max(1));
+    let mut bytes: usize = history[drop_count..]
+        .iter()
+        .map(|event| event.text.len())
+        .sum();
+    while bytes > max_bytes && drop_count + 1 < history.len() {
+        bytes -= history[drop_count].text.len();
+        drop_count += 1;
+    }
+    if drop_count > 0 {
+        history.drain(..drop_count);
+    }
+}
+
 fn ensure_history_sequences(history: &mut [TerminalStreamEvent]) -> i64 {
     let mut next_seq = 1_i64;
     for entry in history.iter_mut() {
@@ -2958,6 +3287,105 @@ fn find_history_start_index_by_seq(history: &[TerminalStreamEvent], after_seq: i
 
 #[cfg(test)]
 mod tests {
+    fn event(text: &str, seq: i64) -> super::TerminalStreamEvent {
+        super::TerminalStreamEvent {
+            text: text.to_string(),
+            ts: seq,
+            seq: Some(seq),
+        }
+    }
+
+    #[test]
+    fn trim_history_keeps_the_newest_events_within_the_event_budget() {
+        let mut history: Vec<_> = (1..=6).map(|seq| event("x", seq)).collect();
+        super::trim_history_to(&mut history, 4, usize::MAX);
+        assert_eq!(
+            history.iter().map(|entry| entry.seq).collect::<Vec<_>>(),
+            vec![Some(3), Some(4), Some(5), Some(6)]
+        );
+    }
+
+    #[test]
+    fn trim_history_keeps_the_newest_events_within_the_byte_budget() {
+        let mut history = vec![event("aaaa", 1), event("bbbb", 2), event("cccc", 3)];
+        super::trim_history_to(&mut history, 100, 8);
+        assert_eq!(
+            history.iter().map(|entry| entry.seq).collect::<Vec<_>>(),
+            vec![Some(2), Some(3)]
+        );
+    }
+
+    #[test]
+    fn trim_history_never_drops_the_only_oversized_event() {
+        let mut history = vec![event("a very long single event", 1)];
+        super::trim_history_to(&mut history, 100, 4);
+        assert_eq!(history, vec![event("a very long single event", 1)]);
+    }
+
+    #[test]
+    fn trim_history_leaves_empty_history_alone() {
+        let mut history: Vec<super::TerminalStreamEvent> = Vec::new();
+        super::trim_history_to(&mut history, 0, 0);
+        assert!(history.is_empty());
+    }
+
+    #[test]
+    fn windows_program_quoting_keeps_spaces_in_one_token_and_rejects_quotes() {
+        assert_eq!(
+            super::quote_windows_program("C:\\Program Files\\PowerShell\\pwsh.exe"),
+            Ok("\"C:\\Program Files\\PowerShell\\pwsh.exe\"".to_string())
+        );
+        for hostile in ["", "cmd.exe\" & calc & \"", "cmd\nexe"] {
+            assert!(
+                super::quote_windows_program(hostile).is_err(),
+                "{hostile:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn saving_a_journal_replaces_it_atomically_without_leaving_staged_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = super::AppConfig {
+            data_dir: folder.path().to_path_buf(),
+            ..Default::default()
+        };
+        let mut stored = super::StoredTerminalSession {
+            id: "atomic-journal".into(),
+            title: "t".into(),
+            shell: "/bin/sh".into(),
+            cwd: "/".into(),
+            created_at: "now".into(),
+            updated_at: "now".into(),
+            history: vec![event("first", 1)],
+            uses_tmux: false,
+            sandbox: None,
+            thread: None,
+        };
+        super::save_persisted_session(&config, "owner", &stored).unwrap();
+        stored.history = vec![event("second", 2)];
+        super::save_persisted_session(&config, "owner", &stored).unwrap();
+        let dir = super::sessions_dir(&config, "owner").unwrap();
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            (
+                names,
+                super::load_persisted_session(&config, "owner", "atomic-journal")
+                    .unwrap()
+                    .unwrap()
+                    .history
+            ),
+            (
+                vec!["atomic-journal.json".to_string()],
+                vec![event("second", 2)]
+            )
+        );
+    }
+
     #[tokio::test]
     async fn terminal_output_queue_backpressures_slow_consumers_without_losing_text() {
         use std::sync::{
@@ -4402,7 +4830,7 @@ import os,pathlib,sys
 r=pathlib.Path(os.environ['V4_OWNED_TMUX_RETRY_TEST_ROOT'])
 expected=(r/'expected-session').read_text()
 args=sys.argv[1:]
-if (r/'journal-path').exists(): expected='='+expected
+expected='='+expected
 if args==['has-session','-t',expected]:
  p=r/'has-count';p.write_text(str((int(p.read_text()) if p.exists() else 0)+1))
  sys.exit(1 if (r/'named-cleaned').exists() else 0)
@@ -4413,7 +4841,7 @@ p=r/'kill-count';p.write_text(str((int(p.read_text()) if p.exists() else 0)+1))
 if (r/'reject-kill').exists():
  print('synthetic named cleanup refused',file=sys.stderr);sys.exit(1)
 if (r/'named-cleaned').exists():
- print(('can\'t find session: '+expected) if (r/'journal-path').exists() else 'synthetic session already removed',file=sys.stderr);sys.exit(1)
+ print('can\'t find session: '+expected,file=sys.stderr);sys.exit(1)
 (r/'named-cleaned').write_text('confirmed')
 if (r/'obstruct-delete').exists():
  p=pathlib.Path((r/'journal-path').read_text());p.rename(r/'retained-journal');p.mkdir()
@@ -6532,6 +6960,62 @@ mod thread_terminal_admission_tests {
     }
 
     #[tokio::test]
+    async fn link_update_rechecks_admission_after_waiting_for_terminal_state() {
+        let fixture = fixture();
+        let created = fixture
+            .manager
+            .create_session(OWNER, fixture.options())
+            .await
+            .unwrap();
+        let session = fixture
+            .manager
+            .inner
+            .sessions
+            .lock()
+            .await
+            .get(&created.id)
+            .unwrap()
+            .clone();
+        let state = session.state.lock().await;
+        let ended = AtomicBool::new(false);
+        let admission = || {
+            if ended.load(Ordering::SeqCst) {
+                revoked()
+            } else {
+                Ok(())
+            }
+        };
+        let linking = fixture.manager.update_thread_admitted(
+            OWNER,
+            &created.id,
+            ThreadUpdate {
+                companion_of: Some(Some(THREAD.into())),
+                ..ThreadUpdate::default()
+            },
+            Some(&admission),
+        );
+        tokio::pin!(linking);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut linking)
+                .await
+                .is_err()
+        );
+        ended.store(true, Ordering::SeqCst);
+        drop(state);
+        let result = linking.await;
+        let linked = fixture
+            .manager
+            .get_thread(OWNER, &created.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .companion_of;
+        fixture.manager.close(OWNER, &created.id).await.unwrap();
+        assert!(result.unwrap_err().starts_with(TERMINAL_UNAUTHORIZED));
+        assert!(linked.is_none());
+    }
+
+    #[tokio::test]
     async fn link_update_denied_after_waiting_leaves_the_terminal_unlinked() {
         let fixture = fixture();
         let created = fixture
@@ -6649,6 +7133,97 @@ mod thread_terminal_admission_tests {
     }
 
     #[tokio::test]
+    async fn restore_revoked_after_publication_stops_new_shell_and_preserves_history_and_thread() {
+        let fixture = fixture();
+        let id = "restore-revoked-after-publication";
+        let mut thread = default_thread_metadata(None);
+        thread.companion_of = Some(THREAD.into());
+        save_persisted_session(
+            fixture.config(),
+            OWNER,
+            &StoredTerminalSession {
+                id: id.into(),
+                title: "retained".into(),
+                shell: fixture.shell.clone(),
+                cwd: fixture.folder.path().to_string_lossy().into_owned(),
+                created_at: iso_timestamp(),
+                updated_at: iso_timestamp(),
+                history: vec![TerminalStreamEvent {
+                    text: "prior output".into(),
+                    ts: 1,
+                    seq: Some(1),
+                }],
+                uses_tmux: false,
+                sandbox: None,
+                thread: Some(thread),
+            },
+        )
+        .unwrap();
+        let calls = AtomicUsize::new(0);
+        let admission = || {
+            if calls.fetch_add(1, Ordering::SeqCst) + 1 >= 4 {
+                revoked()
+            } else {
+                Ok(())
+            }
+        };
+        let result = fixture
+            .manager
+            .restore_session_admitted(OWNER, id, None, None, Some(&admission))
+            .await;
+        if result.is_ok() {
+            fixture.manager.close(OWNER, id).await.unwrap();
+            panic!("restore returned after its authorization ended");
+        }
+        assert!(result.unwrap_err().starts_with(TERMINAL_UNAUTHORIZED));
+        let retained = load_persisted_session(fixture.config(), OWNER, id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                fixture.manager.is_active(id).await,
+                retained.thread.unwrap().companion_of.as_deref() == Some(THREAD),
+                retained
+                    .history
+                    .iter()
+                    .any(|entry| entry.text == "prior output")
+            ),
+            (false, true, true)
+        );
+        sleep(Duration::from_millis(200)).await;
+        for pid in fixture.started_pids() {
+            fixture.assert_gone(&pid).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_revoked_while_reading_an_active_terminal_leaves_the_existing_shell_running() {
+        let fixture = fixture();
+        let created = fixture
+            .manager
+            .create_session(OWNER, fixture.options())
+            .await
+            .unwrap();
+        fixture.wait_for_pids(1).await;
+        let calls = AtomicUsize::new(0);
+        let admission = || {
+            if calls.fetch_add(1, Ordering::SeqCst) + 1 >= 3 {
+                revoked()
+            } else {
+                Ok(())
+            }
+        };
+        let result = fixture
+            .manager
+            .restore_session_admitted(OWNER, &created.id, None, None, Some(&admission))
+            .await;
+        assert!(result.unwrap_err().starts_with(TERMINAL_UNAUTHORIZED));
+        assert!(fixture.manager.is_active(&created.id).await);
+        fixture.manager.close(OWNER, &created.id).await.unwrap();
+        fixture.assert_gone(&fixture.started_pids()[0]).await;
+    }
+
+    #[tokio::test]
     async fn restore_denied_after_waiting_starts_no_process_and_keeps_the_journal() {
         let fixture = fixture();
         let id = "restore-owned";
@@ -6713,6 +7288,115 @@ mod thread_terminal_admission_tests {
         assert_eq!(restored.id, id);
         fixture.manager.close(OWNER, id).await.unwrap();
     }
+
+    async fn live_session(fixture: &Fixture, id: &str) -> Arc<LiveSession> {
+        fixture
+            .manager
+            .inner
+            .sessions
+            .lock()
+            .await
+            .get(id)
+            .unwrap()
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn rapid_output_batches_coalesce_journal_writes_and_still_reach_disk() {
+        let fixture = fixture();
+        let created = fixture
+            .manager
+            .create_session(OWNER, fixture.options())
+            .await
+            .unwrap();
+        let live = live_session(&fixture, &created.id).await;
+        for index in 0..20 {
+            fixture
+                .manager
+                .record_output(live.clone(), format!("burst-{index};"))
+                .await
+                .unwrap();
+        }
+        let expected: String = (0..20).map(|index| format!("burst-{index};")).collect();
+        let saved = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let stored = load_persisted_session(fixture.config(), OWNER, &created.id)
+                    .unwrap()
+                    .unwrap();
+                let text: String = stored
+                    .history
+                    .iter()
+                    .map(|event| event.text.as_str())
+                    .collect();
+                if text.ends_with("burst-19;") {
+                    return text;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the trailing journal write never landed");
+        assert_eq!(
+            (saved.ends_with(&expected), fixture.journals()),
+            (true, vec![format!("{}.json", created.id)])
+        );
+        fixture.manager.close(OWNER, &created.id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn trailing_journal_write_cannot_recreate_a_deleted_journal() {
+        let fixture = fixture();
+        let created = fixture
+            .manager
+            .create_session(OWNER, fixture.options())
+            .await
+            .unwrap();
+        let live = live_session(&fixture, &created.id).await;
+        for index in 0..3 {
+            fixture
+                .manager
+                .record_output(live.clone(), format!("late-{index}"))
+                .await
+                .unwrap();
+        }
+        fixture.manager.close(OWNER, &created.id).await.unwrap();
+        sleep(super::PERSIST_MIN_INTERVAL * 3).await;
+        assert_eq!(fixture.journals(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn live_history_is_bounded_by_event_count() {
+        let fixture = fixture();
+        let created = fixture
+            .manager
+            .create_session(OWNER, fixture.options())
+            .await
+            .unwrap();
+        let live = live_session(&fixture, &created.id).await;
+        let total = super::MAX_HISTORY_EVENTS + 25;
+        for index in 0..total {
+            // Bypass journal throttling cost: only memory growth is under test.
+            let mut state = live.state.lock().await;
+            let seq = state.next_seq;
+            state.next_seq += 1;
+            state.history.push(TerminalStreamEvent {
+                text: format!("e{index}"),
+                ts: index as i64,
+                seq: Some(seq),
+            });
+            super::trim_history(&mut state.history);
+        }
+        let state = live.state.lock().await;
+        assert_eq!(
+            (
+                state.history.len(),
+                state.history.last().map(|event| event.text.clone())
+            ),
+            (super::MAX_HISTORY_EVENTS, Some(format!("e{}", total - 1)))
+        );
+        drop(state);
+        fixture.manager.close(OWNER, &created.id).await.unwrap();
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -6759,12 +7443,22 @@ mod thread_terminal_route_tests {
 
     impl Harness {
         async fn call(&self, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
+            self.call_with_token(method, uri, body, &self.token).await
+        }
+
+        async fn call_with_token(
+            &self,
+            method: &str,
+            uri: &str,
+            body: Value,
+            token: &str,
+        ) -> (StatusCode, Value) {
             let response = crate::app(self.state.clone())
                 .oneshot(
                     Request::builder()
                         .method(method)
                         .uri(uri)
-                        .header("Authorization", format!("Bearer {}", self.token))
+                        .header("Authorization", format!("Bearer {token}"))
                         .header("Content-Type", "application/json")
                         .body(Body::from(body.to_string()))
                         .unwrap(),
@@ -6820,6 +7514,535 @@ mod thread_terminal_route_tests {
             drop(held);
             request.await
         }
+    }
+
+    #[tokio::test]
+    async fn create_route_waits_for_owner_admission_before_starting_a_shell() {
+        let harness = harness().await;
+        let guard = harness.state.acquire_input_guard(&harness.owner).unwrap();
+        let request = harness.call(
+            "POST",
+            "/api/terminal",
+            harness.create_body("88888888-8888-4888-8888-888888888888"),
+        );
+        tokio::pin!(request);
+        if let Ok((status, body)) =
+            tokio::time::timeout(Duration::from_millis(150), &mut request).await
+        {
+            if status == StatusCode::CREATED {
+                harness
+                    .state
+                    .terminal_manager()
+                    .close(&harness.owner, body["session"]["id"].as_str().unwrap())
+                    .await
+                    .unwrap();
+            }
+            panic!("terminal creation bypassed the owner admission lock: {status}");
+        }
+        assert_eq!(harness.journal_count(), 0);
+        drop(guard);
+        let (status, body) = request.await;
+        assert_eq!(status, StatusCode::CREATED);
+        harness
+            .state
+            .terminal_manager()
+            .close(&harness.owner, body["session"]["id"].as_str().unwrap())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn logout_waits_until_an_admitted_terminal_create_finishes() {
+        let harness = harness().await;
+        let manager = harness.state.terminal_manager();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *manager.inner.admitted_create_pause.lock().unwrap() = Some((entered_tx, release_rx));
+        let state = harness.state.clone();
+        let token = harness.token.clone();
+        let body = harness.create_body("cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd");
+        let creation = tokio::spawn(async move {
+            crate::app(state)
+                .oneshot(
+                    Request::post("/api/terminal")
+                        .header("Authorization", format!("Bearer {token}"))
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        });
+        tokio::time::timeout(Duration::from_secs(5), entered_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        let state = harness.state.clone();
+        let owner = harness.owner.clone();
+        let mut logout = tokio::task::spawn_blocking(move || state.logout_user(&owner));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), &mut logout)
+                .await
+                .is_err()
+        );
+        release_tx.send(()).unwrap();
+        let response = creation.await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        logout.await.unwrap().unwrap();
+        manager
+            .close(&harness.owner, body["session"]["id"].as_str().unwrap())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn paired_revocation_waits_until_an_admitted_terminal_create_finishes() {
+        let harness = harness().await;
+        let (grant_id, token) =
+            crate::paired_environments::synthetic_input_grant(&harness.state, &harness.owner);
+        let manager = harness.state.terminal_manager();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *manager.inner.admitted_create_pause.lock().unwrap() = Some((entered_tx, release_rx));
+        let state = harness.state.clone();
+        let body = harness.create_body("bcbcbcbc-bcbc-4cbc-8cbc-bcbcbcbcbcbc");
+        let creation = tokio::spawn(async move {
+            crate::app(state)
+                .oneshot(
+                    Request::post("/api/terminal")
+                        .header("Authorization", format!("Bearer {token}"))
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        });
+        tokio::time::timeout(Duration::from_secs(5), entered_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        let path = format!("/api/environments/grants/{grant_id}");
+        let revoke = harness.call("DELETE", &path, Value::Null);
+        tokio::pin!(revoke);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), &mut revoke)
+                .await
+                .is_err()
+        );
+        release_tx.send(()).unwrap();
+        let response = creation.await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(revoke.await.0, StatusCode::NO_CONTENT);
+        manager
+            .close(&harness.owner, body["session"]["id"].as_str().unwrap())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn disconnected_create_waiting_for_lifecycle_does_not_start_a_shell() {
+        let harness = harness().await;
+        let manager = harness.state.terminal_manager();
+        let held = manager.inner.lifecycle.lock().await;
+        let state = harness.state.clone();
+        let token = harness.token.clone();
+        let body = harness.create_body("efefefef-efef-4fef-8fef-efefefefefef");
+        let request = tokio::spawn(async move {
+            crate::app(state)
+                .oneshot(
+                    Request::post("/api/terminal")
+                        .header("Authorization", format!("Bearer {token}"))
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        });
+        sleep(Duration::from_millis(200)).await;
+        request.abort();
+        let _ = request.await;
+        drop(held);
+        let settled = manager.inner.lifecycle.lock().await;
+        drop(settled);
+        let sessions = manager.list_sessions(&harness.owner).await.unwrap();
+        for session in &sessions {
+            manager.close(&harness.owner, &session.id).await.unwrap();
+        }
+        assert_eq!((sessions.len(), harness.journal_count()), (0, 0));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn disconnected_restore_waiting_for_lifecycle_does_not_start_a_shell() {
+        let harness = harness().await;
+        let manager = harness.state.terminal_manager();
+        let id = "restore-disconnected";
+        save_persisted_session(
+            harness.state.config(),
+            &harness.owner,
+            &StoredTerminalSession {
+                id: id.into(),
+                title: "retained".into(),
+                shell: "/bin/sh".into(),
+                cwd: harness.folder.path().to_string_lossy().into_owned(),
+                created_at: iso_timestamp(),
+                updated_at: iso_timestamp(),
+                history: vec![],
+                uses_tmux: false,
+                sandbox: None,
+                thread: None,
+            },
+        )
+        .unwrap();
+        let before = fs::read(harness.journal(id)).unwrap();
+        let held = manager.inner.lifecycle.lock().await;
+        let state = harness.state.clone();
+        let token = harness.token.clone();
+        let request = tokio::spawn(async move {
+            crate::app(state)
+                .oneshot(
+                    Request::post(format!("/api/terminal/{id}/restore"))
+                        .header("Authorization", format!("Bearer {token}"))
+                        .header("Content-Type", "application/json")
+                        .body(Body::from("{}"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        });
+        sleep(Duration::from_millis(200)).await;
+        request.abort();
+        let _ = request.await;
+        drop(held);
+        let settled = manager.inner.lifecycle.lock().await;
+        drop(settled);
+        let active = manager.is_active(id).await;
+        if active {
+            manager.close(&harness.owner, id).await.unwrap();
+        }
+        assert!(!active);
+        assert_eq!(fs::read(harness.journal(id)).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn paired_create_queued_before_grant_revocation_does_not_start_a_shell() {
+        let harness = harness().await;
+        let (grant_id, token) =
+            crate::paired_environments::synthetic_input_grant(&harness.state, &harness.owner);
+        let manager = harness.state.terminal_manager();
+        let held = manager.inner.lifecycle.lock().await;
+        let request = harness.call_with_token(
+            "POST",
+            "/api/terminal",
+            harness.create_body("abababab-abab-4bab-8bab-abababababab"),
+            &token,
+        );
+        tokio::pin!(request);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), &mut request)
+                .await
+                .is_err()
+        );
+        let (revoked, _) = harness
+            .call(
+                "DELETE",
+                &format!("/api/environments/grants/{grant_id}"),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(revoked, StatusCode::NO_CONTENT);
+        drop(held);
+        let (status, _) = request.await;
+        assert_eq!(
+            (status, harness.journal_count()),
+            (StatusCode::UNAUTHORIZED, 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_route_waits_for_owner_admission_before_starting_a_shell() {
+        let harness = harness().await;
+        let id = "restore-owner-fence";
+        save_persisted_session(
+            harness.state.config(),
+            &harness.owner,
+            &StoredTerminalSession {
+                id: id.into(),
+                title: "retained".into(),
+                shell: "/bin/sh".into(),
+                cwd: harness.folder.path().to_string_lossy().into_owned(),
+                created_at: iso_timestamp(),
+                updated_at: iso_timestamp(),
+                history: vec![],
+                uses_tmux: false,
+                sandbox: None,
+                thread: None,
+            },
+        )
+        .unwrap();
+        let guard = harness.state.acquire_input_guard(&harness.owner).unwrap();
+        let path = format!("/api/terminal/{id}/restore");
+        let request = harness.call("POST", &path, json!({}));
+        tokio::pin!(request);
+        if let Ok((status, _)) =
+            tokio::time::timeout(Duration::from_millis(150), &mut request).await
+        {
+            if status == StatusCode::OK {
+                harness
+                    .state
+                    .terminal_manager()
+                    .close(&harness.owner, id)
+                    .await
+                    .unwrap();
+            }
+            panic!("terminal restore bypassed the owner admission lock: {status}");
+        }
+        assert!(!harness.state.terminal_manager().is_active(id).await);
+        drop(guard);
+        let (status, _) = request.await;
+        assert_eq!(status, StatusCode::OK);
+        harness
+            .state
+            .terminal_manager()
+            .close(&harness.owner, id)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn link_route_waits_for_owner_admission_before_updating_thread() {
+        let harness = harness().await;
+        let (_, created) = harness
+            .call(
+                "POST",
+                "/api/terminal",
+                json!({"cwd": harness.folder.path().to_string_lossy(), "shell":"/bin/sh"}),
+            )
+            .await;
+        let id = created["session"]["id"].as_str().unwrap().to_owned();
+        let path = format!("/api/terminal/{id}/thread");
+        let guard = harness.state.acquire_input_guard(&harness.owner).unwrap();
+        let request = harness.call("PATCH", &path, json!({"companionOf":THREAD}));
+        tokio::pin!(request);
+        if let Ok((status, _)) =
+            tokio::time::timeout(Duration::from_millis(150), &mut request).await
+        {
+            drop(guard);
+            harness
+                .state
+                .terminal_manager()
+                .close(&harness.owner, &id)
+                .await
+                .unwrap();
+            panic!("terminal thread update bypassed owner admission: {status}");
+        }
+        assert!(harness
+            .state
+            .terminal_manager()
+            .get_thread(&harness.owner, &id)
+            .await
+            .unwrap()
+            .unwrap()
+            .companion_of
+            .is_none());
+        drop(guard);
+        assert_eq!(request.await.0, StatusCode::OK);
+        harness
+            .state
+            .terminal_manager()
+            .close(&harness.owner, &id)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn retained_terminal_link_waits_for_owner_admission_before_persisting() {
+        let harness = harness().await;
+        let id = "retained-link-fence";
+        save_persisted_session(
+            harness.state.config(),
+            &harness.owner,
+            &StoredTerminalSession {
+                id: id.into(),
+                title: "retained".into(),
+                shell: "/bin/sh".into(),
+                cwd: harness.folder.path().to_string_lossy().into_owned(),
+                created_at: iso_timestamp(),
+                updated_at: iso_timestamp(),
+                history: vec![],
+                uses_tmux: false,
+                sandbox: None,
+                thread: None,
+            },
+        )
+        .unwrap();
+        let before = fs::read(harness.journal(id)).unwrap();
+        let guard = harness.state.acquire_input_guard(&harness.owner).unwrap();
+        let path = format!("/api/terminal/{id}/thread");
+        let request = harness.call("PATCH", &path, json!({"companionOf":THREAD}));
+        tokio::pin!(request);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), &mut request)
+                .await
+                .is_err()
+        );
+        assert_eq!(fs::read(harness.journal(id)).unwrap(), before);
+        drop(guard);
+        assert_eq!(request.await.0, StatusCode::OK);
+        let saved: Value = serde_json::from_slice(&fs::read(harness.journal(id)).unwrap()).unwrap();
+        assert_eq!(saved["thread"]["companionOf"], THREAD);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn disconnected_link_waiting_for_lifecycle_does_not_update_thread() {
+        let harness = harness().await;
+        let (_, created) = harness
+            .call(
+                "POST",
+                "/api/terminal",
+                json!({"cwd": harness.folder.path().to_string_lossy(), "shell":"/bin/sh"}),
+            )
+            .await;
+        let id = created["session"]["id"].as_str().unwrap().to_owned();
+        let before: Value =
+            serde_json::from_slice(&fs::read(harness.journal(&id)).unwrap()).unwrap();
+        let manager = harness.state.terminal_manager();
+        let held = manager.inner.lifecycle.lock().await;
+        let app = harness.state.clone();
+        let token = harness.token.clone();
+        let path = format!("/api/terminal/{id}/thread");
+        let request = tokio::spawn(async move {
+            crate::app(app)
+                .oneshot(
+                    Request::patch(path)
+                        .header("Authorization", format!("Bearer {token}"))
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(json!({"companionOf":THREAD}).to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        });
+        sleep(Duration::from_millis(200)).await;
+        request.abort();
+        let _ = request.await;
+        drop(held);
+        let settled = manager.inner.lifecycle.lock().await;
+        drop(settled);
+        let thread = manager
+            .get_thread(&harness.owner, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        let journal: Value =
+            serde_json::from_slice(&fs::read(harness.journal(&id)).unwrap()).unwrap();
+        manager.close(&harness.owner, &id).await.unwrap();
+        assert_eq!(
+            (thread.companion_of, &journal["thread"]),
+            (None, &before["thread"])
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn disconnected_link_waiting_for_terminal_state_does_not_update_thread() {
+        let harness = harness().await;
+        let (_, created) = harness
+            .call(
+                "POST",
+                "/api/terminal",
+                json!({"cwd": harness.folder.path().to_string_lossy(), "shell":"/bin/sh"}),
+            )
+            .await;
+        let id = created["session"]["id"].as_str().unwrap().to_owned();
+        let manager = harness.state.terminal_manager();
+        let session = manager
+            .inner
+            .sessions
+            .lock()
+            .await
+            .get(&id)
+            .unwrap()
+            .clone();
+        let held = session.state.lock().await;
+        let app = harness.state.clone();
+        let token = harness.token.clone();
+        let path = format!("/api/terminal/{id}/thread");
+        let request = tokio::spawn(async move {
+            crate::app(app)
+                .oneshot(
+                    Request::patch(path)
+                        .header("Authorization", format!("Bearer {token}"))
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(json!({"companionOf":THREAD}).to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        });
+        sleep(Duration::from_millis(200)).await;
+        request.abort();
+        let _ = request.await;
+        drop(held);
+        let settled = manager.inner.lifecycle.lock().await;
+        drop(settled);
+        let thread = manager
+            .get_thread(&harness.owner, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        manager.close(&harness.owner, &id).await.unwrap();
+        assert_eq!(thread.companion_of, None);
+    }
+
+    #[tokio::test]
+    async fn paired_link_queued_before_grant_revocation_leaves_thread_unchanged() {
+        let harness = harness().await;
+        let (_, created) = harness
+            .call(
+                "POST",
+                "/api/terminal",
+                json!({"cwd": harness.folder.path().to_string_lossy(), "shell":"/bin/sh"}),
+            )
+            .await;
+        let id = created["session"]["id"].as_str().unwrap().to_owned();
+        let (grant_id, token) =
+            crate::paired_environments::synthetic_input_grant(&harness.state, &harness.owner);
+        let manager = harness.state.terminal_manager();
+        let held = manager.inner.lifecycle.lock().await;
+        let path = format!("/api/terminal/{id}/thread");
+        let request =
+            harness.call_with_token("PATCH", &path, json!({"companionOf":THREAD}), &token);
+        tokio::pin!(request);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), &mut request)
+                .await
+                .is_err()
+        );
+        let (revoked, _) = harness
+            .call(
+                "DELETE",
+                &format!("/api/environments/grants/{grant_id}"),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(revoked, StatusCode::NO_CONTENT);
+        drop(held);
+        let status = request.await.0;
+        let thread = manager
+            .get_thread(&harness.owner, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        manager.close(&harness.owner, &id).await.unwrap();
+        assert_eq!(
+            (status, thread.companion_of),
+            (StatusCode::UNAUTHORIZED, None)
+        );
     }
 
     #[tokio::test]

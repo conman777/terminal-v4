@@ -368,7 +368,7 @@ async fn guarded_shutdown_waits_for_native_event_pump_before_clean_release() {
             *self.0.lock().unwrap() = Some(sender);
             Ok(SpawnedStructuredProcess {
                 controller: Arc::new(Controller),
-                events,
+                events: events.into(),
             })
         }
     }
@@ -662,7 +662,7 @@ async fn guarded_shutdown_keeps_lease_when_process_cleanup_fails() {
             *self.sender.lock().unwrap() = Some(sender);
             Ok(SpawnedStructuredProcess {
                 controller: Arc::new(Controller(self.fail.clone())),
-                events,
+                events: events.into(),
             })
         }
     }

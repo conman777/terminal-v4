@@ -576,6 +576,70 @@ impl Directory {
         }
     }
 
+    pub(super) fn open_existing(data: &Path, parts: &[String; 4]) -> Result<Option<Self>, String> {
+        if !data.is_absolute() {
+            return Err("Image artifact data directory must be absolute".into());
+        }
+        let meta = std::fs::symlink_metadata(data)
+            .map_err(|_| "Image artifact data directory is unavailable")?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err("Image artifact data directory must be a real directory".into());
+        }
+        #[cfg(not(unix))]
+        if is_reparse(&meta) {
+            return Err("Image artifact data directory must be a real directory".into());
+        }
+        let canonical = data
+            .canonicalize()
+            .map_err(|_| "Image artifact data directory is unavailable")?;
+        #[cfg(unix)]
+        {
+            use std::os::{
+                fd::{AsRawFd, FromRawFd},
+                unix::fs::OpenOptionsExt,
+            };
+            let mut file = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(canonical)
+                .map_err(|_| "Cannot open image artifact directory")?;
+            for part in parts {
+                let name = c_name(part)?;
+                let fd = unsafe {
+                    libc::openat(
+                        file.as_raw_fd(),
+                        name.as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                if fd < 0 {
+                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound {
+                        return Ok(None);
+                    }
+                    return Err("Image artifact directory is unavailable or symlinked".into());
+                }
+                file = unsafe { File::from_raw_fd(fd) };
+            }
+            Ok(Some(Self { file }))
+        }
+        #[cfg(not(unix))]
+        {
+            let mut path = canonical;
+            for part in parts {
+                path.push(part);
+                let meta = match std::fs::symlink_metadata(&path) {
+                    Ok(meta) => meta,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    Err(_) => return Err("Image artifact directory is unavailable".into()),
+                };
+                if is_reparse(&meta) || !meta.is_dir() {
+                    return Err("Image artifact directory is unavailable or symlinked".into());
+                }
+            }
+            Ok(Some(Self { path }))
+        }
+    }
+
     pub(super) fn read_file(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
         let file = match self.open_file(name, false, false) {
             Ok(file) => file,
@@ -930,6 +994,22 @@ fn is_reparse(metadata: &std::fs::Metadata) -> bool {
     {
         metadata.file_type().is_symlink()
     }
+}
+
+pub(super) fn check_generation_quota(
+    data: &Path,
+    owner: &str,
+    workspace: &Path,
+    session: &str,
+) -> Result<(), String> {
+    let parts = scope_parts(owner, workspace, session)?;
+    let Some(directory) = Directory::open_existing(data, &parts)? else {
+        return Ok(());
+    };
+    let _lock = directory.write_lock()?;
+    directory
+        .check_quota(1, IMAGE_BYTES)
+        .map_err(|error| format!("Image generation cannot start: {error}"))
 }
 
 pub(super) fn store_images(
@@ -1503,6 +1583,11 @@ mod filesystem_tests {
                         .unwrap();
                 }
             }
+            assert!(
+                check_generation_quota(data.path(), "owner", workspace.path(), &session)
+                    .unwrap_err()
+                    .contains("cannot start")
+            );
             assert!(store_image(
                 data.path(),
                 "owner",

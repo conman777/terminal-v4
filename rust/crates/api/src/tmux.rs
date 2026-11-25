@@ -3,6 +3,7 @@ use tokio::process::Command;
 
 const SESSION_PREFIX: &str = "terminal-app-";
 const DEFAULT_HISTORY_LIMIT: u32 = 100_000;
+const TMUX_TIMEOUT_SECS: u64 = 10;
 
 /// Check if tmux is available on this system.
 /// Always returns false on Windows.
@@ -23,15 +24,24 @@ pub fn session_name(session_id: &str) -> String {
     format!("{SESSION_PREFIX}{session_id}")
 }
 
+/// Exact-match tmux target (`=name`) so a session id never prefix-matches a
+/// longer session name.
+pub fn exact_target(session_id: &str) -> String {
+    format!("={}", session_name(session_id))
+}
+
+/// Exact-match target for commands that take a pane/window target: the
+/// trailing `:` makes tmux read `=name` as a session, not a pane or window.
+pub fn exact_pane_target(session_id: &str) -> String {
+    format!("{}:", exact_target(session_id))
+}
+
 /// Check if a tmux session exists for the given terminal session ID.
 pub async fn session_exists(session_id: &str) -> bool {
-    let name = session_name(session_id);
-    Command::new("tmux")
-        .args(["has-session", "-t", &name])
-        .output()
+    let target = exact_target(session_id);
+    run_tmux(&["has-session", "-t", &target], TMUX_TIMEOUT_SECS)
         .await
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+        .is_some()
 }
 
 /// List all terminal-app tmux sessions, returning their session IDs
@@ -51,10 +61,8 @@ pub async fn list_sessions() -> Vec<String> {
 
 /// Kill a tmux session for the given terminal session ID.
 pub async fn kill_session(session_id: &str) -> Result<(), String> {
-    let name = session_name(session_id);
-    let output = Command::new("tmux")
-        .args(["kill-session", "-t", &name])
-        .output()
+    let target = exact_target(session_id);
+    let output = run_tmux_output(&["kill-session", "-t", &target], TMUX_TIMEOUT_SECS)
         .await
         .map_err(|e| format!("Failed to kill tmux session: {e}"))?;
 
@@ -106,9 +114,15 @@ fn named_session_absent(stderr: &str, name: &str) -> bool {
 
 /// Get the current working directory of a tmux session's active pane.
 pub async fn get_session_cwd(session_id: &str) -> Option<String> {
-    let name = session_name(session_id);
+    let target = exact_pane_target(session_id);
     let output = run_tmux(
-        &["display-message", "-t", &name, "-p", "#{pane_current_path}"],
+        &[
+            "display-message",
+            "-t",
+            &target,
+            "-p",
+            "#{pane_current_path}",
+        ],
         5,
     )
     .await?;
@@ -133,22 +147,27 @@ pub async fn create_detached_session(
     let name = session_name(session_id);
     let history_limit = history_limit_from_env();
 
-    let output = Command::new("tmux")
-        .args([
-            "new-session",
-            "-d",
-            "-s",
-            &name,
-            "-x",
-            &cols.to_string(),
-            "-y",
-            &rows.to_string(),
-            shell,
-        ])
-        .current_dir(cwd)
-        .output()
-        .await
-        .map_err(|e| format!("Failed to create tmux session: {e}"))?;
+    let output = tokio::time::timeout(
+        Duration::from_secs(TMUX_TIMEOUT_SECS),
+        Command::new("tmux")
+            .args([
+                "new-session",
+                "-d",
+                "-s",
+                &name,
+                "-x",
+                &cols.to_string(),
+                "-y",
+                &rows.to_string(),
+                shell,
+            ])
+            .current_dir(cwd)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .map_err(|_| "tmux new-session timed out".to_string())?
+    .map_err(|e| format!("Failed to create tmux session: {e}"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -156,36 +175,39 @@ pub async fn create_detached_session(
     }
 
     // Apply history limit
-    let _ = Command::new("tmux")
-        .args([
+    let target = exact_target(session_id);
+    let _ = run_tmux(
+        &[
             "set-option",
             "-t",
-            &name,
+            &target,
             "history-limit",
             &history_limit.to_string(),
-        ])
-        .output()
-        .await;
+        ],
+        TMUX_TIMEOUT_SECS,
+    )
+    .await;
 
     Ok(())
 }
 
 /// Resize a tmux session's window.
 pub async fn resize_session(session_id: &str, cols: u16, rows: u16) -> Result<(), String> {
-    let name = session_name(session_id);
-    let output = Command::new("tmux")
-        .args([
+    let target = exact_pane_target(session_id);
+    let output = run_tmux_output(
+        &[
             "resize-window",
             "-t",
-            &name,
+            &target,
             "-x",
             &cols.to_string(),
             "-y",
             &rows.to_string(),
-        ])
-        .output()
-        .await
-        .map_err(|e| format!("Failed to resize tmux session: {e}"))?;
+        ],
+        TMUX_TIMEOUT_SECS,
+    )
+    .await
+    .map_err(|e| format!("Failed to resize tmux session: {e}"))?;
 
     if output.status.success() {
         Ok(())
@@ -197,12 +219,13 @@ pub async fn resize_session(session_id: &str, cols: u16, rows: u16) -> Result<()
 
 /// Send input to a tmux session's active pane.
 pub async fn send_keys(session_id: &str, keys: &str) -> Result<(), String> {
-    let name = session_name(session_id);
-    let output = Command::new("tmux")
-        .args(["send-keys", "-t", &name, "-l", keys])
-        .output()
-        .await
-        .map_err(|e| format!("Failed to send keys to tmux session: {e}"))?;
+    let target = exact_pane_target(session_id);
+    let output = run_tmux_output(
+        &["send-keys", "-t", &target, "-l", "--", keys],
+        TMUX_TIMEOUT_SECS,
+    )
+    .await
+    .map_err(|e| format!("Failed to send keys to tmux session: {e}"))?;
 
     if output.status.success() {
         Ok(())
@@ -219,12 +242,16 @@ fn history_limit_from_env() -> u32 {
         .unwrap_or(DEFAULT_HISTORY_LIMIT)
 }
 
-async fn run_tmux(args: &[&str], timeout_secs: u64) -> Option<String> {
-    let output = Command::new("tmux").args(args).output();
-    let result = tokio::time::timeout(Duration::from_secs(timeout_secs), output)
+async fn run_tmux_output(args: &[&str], timeout_secs: u64) -> Result<std::process::Output, String> {
+    let output = Command::new("tmux").args(args).kill_on_drop(true).output();
+    tokio::time::timeout(Duration::from_secs(timeout_secs), output)
         .await
-        .ok()?
-        .ok()?;
+        .map_err(|_| "tmux command timed out".to_string())?
+        .map_err(|error| error.to_string())
+}
+
+async fn run_tmux(args: &[&str], timeout_secs: u64) -> Option<String> {
+    let result = run_tmux_output(args, timeout_secs).await.ok()?;
 
     if result.status.success() {
         Some(String::from_utf8_lossy(&result.stdout).to_string())
@@ -263,6 +290,12 @@ mod tests {
         ] {
             assert_eq!(named_session_absent(stderr, name), expected, "{stderr:?}");
         }
+    }
+
+    #[test]
+    fn exact_target_uses_exact_match_prefix() {
+        assert_eq!(exact_target("abc-123"), "=terminal-app-abc-123");
+        assert_eq!(exact_pane_target("abc-123"), "=terminal-app-abc-123:");
     }
 
     #[test]

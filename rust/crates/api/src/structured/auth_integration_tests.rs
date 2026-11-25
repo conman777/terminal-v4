@@ -148,7 +148,7 @@ impl StructuredProvider for LateNativeProbe {
             controller: Arc::new(CountingRawInput {
                 writes: AtomicUsize::new(0),
             }),
-            events,
+            events: events.into(),
         })
     }
 }
@@ -1128,7 +1128,7 @@ impl StructuredProvider for AcceptingPairedProvider {
             controller: Arc::new(CountingRawInput {
                 writes: AtomicUsize::new(0),
             }),
-            events,
+            events: events.into(),
         })
     }
 }

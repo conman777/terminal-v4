@@ -756,6 +756,9 @@ async fn branches_route(
     ),
     ApiError,
 > {
+    if input.paths.len() > BRANCH_LOOKUP_LIMIT {
+        return Err(ApiError::bad_request("Too many workspace paths"));
+    }
     let mut permitted = Vec::new();
     for path in &input.paths {
         if authorize_workspace_path(&state, &user, path).await.is_ok() {
@@ -782,6 +785,7 @@ async fn git_user(repo: &Path, args: &[&str]) -> Result<String, ApiError> {
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
             .stdin(Stdio::null())
+            .kill_on_drop(true)
             .output(),
     )
     .await
@@ -825,6 +829,27 @@ async fn commit_all(path: &str, message: &str) -> Result<(String, String), ApiEr
     git_user(&repo, &["commit", "-m", message.trim()]).await?;
     Ok((git_user(&repo, &["rev-parse", "HEAD"]).await?, branch))
 }
+/// One gate per repository storage root; creations on the same repository queue on it.
+fn creation_gate(root: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    static GATES: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+    > = std::sync::LazyLock::new(Default::default);
+    GATES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .entry(root.to_path_buf())
+        .or_default()
+        .clone()
+}
+/// Names that reach git as positional arguments must never read as options.
+fn reject_option_like(value: &str, what: &str) -> Result<(), ApiError> {
+    if value.starts_with('-') {
+        return Err(ApiError::bad_request(format!(
+            "{what} cannot start with '-'"
+        )));
+    }
+    Ok(())
+}
 /// Pushes the current branch, setting its upstream on the first push.
 async fn push_branch(path: &str) -> Result<String, ApiError> {
     let _guard = MUTATIONS.lock().await;
@@ -847,7 +872,9 @@ async fn push_branch(path: &str) -> Result<String, ApiError> {
         .or_else(|| remotes.lines().next())
         .ok_or_else(|| ApiError::bad_request("This repository has no remote to push to"))?
         .to_string();
-    git_user(&repo, &["push", "-u", &remote, &branch]).await?;
+    reject_option_like(&remote, "Remote name")?;
+    reject_option_like(&branch, "Branch name")?;
+    git_user(&repo, &["push", "-u", "--", &remote, &branch]).await?;
     Ok(branch)
 }
 async fn create_pull_request_with(
@@ -879,6 +906,7 @@ async fn create_pull_request_with(
             ])
             .env("GH_PROMPT_DISABLED", "1")
             .stdin(Stdio::null())
+            .kill_on_drop(true)
             .output(),
     )
     .await
@@ -1091,7 +1119,6 @@ async fn create_worktree_stages(
             "Durable worktree creation is unavailable on this platform",
         ));
     }
-    let _guard = MUTATIONS.lock().await;
     if name.trim().is_empty()
         || name.chars().count() > 80
         || !name
@@ -1107,6 +1134,12 @@ async fn create_worktree_stages(
     let workspace = std::fs::canonicalize(path)
         .map_err(|_| ApiError::bad_request("Workspace directory is unavailable"))?;
     let root = storage_root(data_dir, user_id, &repo).await?;
+    // Creations on one repository queue here, as they did behind the global
+    // lock, without making unrelated git mutations wait for `git worktree add`
+    // or the setup script (up to ten minutes each).
+    let _creation = creation_gate(&root).lock_owned().await;
+    // The global lock is held only for validation and bookkeeping.
+    let guard = MUTATIONS.lock().await;
     std::fs::create_dir_all(&root)
         .map_err(|_| ApiError::internal("Unable to create workspace storage"))?;
     // Serialization assumes a stable private data directory; older servers do not acquire this lock.
@@ -1240,6 +1273,7 @@ async fn create_worktree_stages(
         Some(result.branch.clone()),
     );
     write_durable_record(data_dir, &operation_file, &intent)?;
+    drop(guard);
     let mut add = filtered_git_command(&repo, None).await?;
     add.args([
         "worktree",
@@ -1324,7 +1358,14 @@ async fn create_worktree_stages(
             .current_dir(&result.path)
             .env("V4_WORKTREE_PATH", &result.path)
             .env("V4_PROJECT_PATH", &workspace_text);
-        match worktree_setup::run_streamed(setup, progress, SETUP_TIMEOUT).await? {
+        let setup_end = match worktree_setup::run_streamed(setup, progress, SETUP_TIMEOUT).await {
+            Ok(end) => end,
+            Err(error) => {
+                abandon_creation(&repo, &checkouts, &result, &operation_file, progress).await;
+                return Err(error);
+            }
+        };
+        match setup_end {
             RunEnd::Success => progress.set_stage("setup", StageStatus::Done, None),
             RunEnd::Failed(code) => progress.set_stage(
                 "setup",
@@ -1356,6 +1397,7 @@ async fn create_worktree_stages(
     }
     result.available = true;
     result.creation_status = WorktreeCreationStatus::Ready;
+    let _guard = MUTATIONS.lock().await;
     write_durable_record(data_dir, &record_file, &result).map_err(|_| ApiError::internal(format!("Worktree creation is unconfirmed. Check Git & worktrees and inspect {} before trying a new request.", result.path)))?;
     Ok(result)
 }
@@ -1376,6 +1418,8 @@ async fn abandon_creation(
     operation_file: &Path,
     progress: &Arc<WorktreeProgress>,
 ) -> bool {
+    // Creation no longer holds the mutation lock across git, so rollback takes it.
+    let _guard = MUTATIONS.lock().await;
     let cleaned = discard_created_checkout(repo, checkouts, tree).await;
     if cleaned {
         let _ = std::fs::remove_file(operation_file);
@@ -2392,6 +2436,21 @@ mod integration_tests {
                 String::new(),
                 "Nothing to commit".to_string()
             )
+        );
+    }
+    #[test]
+    fn option_like_names_are_rejected_before_reaching_git() {
+        assert_eq!(
+            [
+                reject_option_like("main", "Branch name").map_err(|e| e.message),
+                reject_option_like("-R", "Branch name").map_err(|e| e.message),
+                reject_option_like("--receive-pack=evil", "Remote name").map_err(|e| e.message),
+            ],
+            [
+                Ok(()),
+                Err("Branch name cannot start with '-'".to_string()),
+                Err("Remote name cannot start with '-'".to_string()),
+            ]
         );
     }
     #[tokio::test]
@@ -3543,6 +3602,31 @@ mod route_tests {
         );
     }
 
+    #[tokio::test]
+    async fn branch_lookup_rejects_more_paths_than_the_limit() {
+        let data = tempfile::tempdir().unwrap();
+        let app = authorized_app(data.path(), "limit-secret");
+        let paths: Vec<String> = (0..=BRANCH_LOOKUP_LIMIT)
+            .map(|index| format!("/nonexistent/workspace-{index}"))
+            .collect();
+        let (status, body) = call(
+            &app,
+            "limit-secret",
+            "owner",
+            "POST",
+            "/api/workspace/git/branches",
+            json!({ "paths": paths }),
+        )
+        .await;
+        assert_eq!(
+            (status, body["error"].as_str().map(str::to_owned)),
+            (
+                StatusCode::BAD_REQUEST,
+                Some("Too many workspace paths".to_string())
+            )
+        );
+    }
+
     fn managed_checkout_fixture(data: &Path, owner: &str) -> PathBuf {
         let checkout = data
             .join("workspace-git")
@@ -3939,6 +4023,74 @@ mod worktree_progress_tests {
                 true,
                 Some("boom".to_string())
             )
+        );
+    }
+
+    #[tokio::test]
+    async fn long_setup_scripts_do_not_hold_the_global_mutation_lock() {
+        TEST_SETUP_SCRIPTS.with(|cell| cell.set(Some(true)));
+        let repo = repository_with_setup("sleep 3\n");
+        let data = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4();
+        let progress = WorktreeProgress::new(id);
+        let creating = {
+            let (data, path, progress) = (
+                data.path().to_owned(),
+                repo.path().to_str().unwrap().to_owned(),
+                progress.clone(),
+            );
+            tokio::spawn(async move {
+                create_managed_worktree_tracked(
+                    &data, "owner", &path, "Slow", "HEAD", id, &progress,
+                )
+                .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while stage_status(&progress, "setup") != StageStatus::Running {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("setup never started");
+        let acquired = tokio::time::timeout(Duration::from_millis(1500), MUTATIONS.lock()).await;
+        let released = acquired.is_ok();
+        drop(acquired);
+        let created = creating.await.unwrap();
+        TEST_SETUP_SCRIPTS.with(|cell| cell.set(None));
+        assert!(
+            released,
+            "worktree setup held the process-wide mutation lock"
+        );
+        created.unwrap();
+    }
+
+    #[tokio::test]
+    async fn concurrent_creations_on_one_repository_queue_and_both_succeed() {
+        TEST_SETUP_SCRIPTS.with(|cell| cell.set(Some(true)));
+        let repo = repository_with_setup("sleep 1\n");
+        let data = tempfile::tempdir().unwrap();
+        let create = |name: &'static str| {
+            let (data, path) = (
+                data.path().to_owned(),
+                repo.path().to_str().unwrap().to_owned(),
+            );
+            tokio::spawn(async move {
+                let id = Uuid::new_v4();
+                let progress = WorktreeProgress::new(id);
+                create_managed_worktree_tracked(&data, "owner", &path, name, "HEAD", id, &progress)
+                    .await
+            })
+        };
+        let (first, second) = (create("First task"), create("Second task"));
+        let outcomes = (first.await.unwrap(), second.await.unwrap());
+        TEST_SETUP_SCRIPTS.with(|cell| cell.set(None));
+        assert_eq!(
+            (
+                outcomes.0.map(|tree| tree.available).map_err(|e| e.message),
+                outcomes.1.map(|tree| tree.available).map_err(|e| e.message),
+            ),
+            (Ok(true), Ok(true))
         );
     }
 

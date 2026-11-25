@@ -290,6 +290,7 @@ async fn deletion_fails_closed_while_another_process_holds_the_provisioning_boun
 
 fn request(root: &Path, owner: &str, session: &str, action: &str) -> BackgroundRequest {
     BackgroundRequest {
+        interactive: false,
         scope: BackgroundScope {
             owner: owner.into(),
             session: session.into(),
@@ -981,7 +982,7 @@ async fn shutdown_stops_background_while_an_agent_stop_is_pending() {
             *self.0.sender.lock().unwrap() = Some(sender);
             Ok(SpawnedStructuredProcess {
                 controller: self.0.clone(),
-                events,
+                events: events.into(),
             })
         }
     }

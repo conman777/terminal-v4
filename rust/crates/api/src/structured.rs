@@ -11,6 +11,7 @@ mod background_completion;
 mod background_turn;
 #[cfg(test)]
 mod claude_regressions;
+pub(crate) mod cli_providers;
 mod codex;
 #[cfg(test)]
 mod codex_queue_prerequisites;
@@ -314,6 +315,7 @@ struct SessionReadAdmission<'a> {
     app: &'a crate::state::AppState,
     local: Option<&'a crate::auth::LocalAuthority>,
     paired: Option<&'a crate::auth::PairedInputAuthority>,
+    nonblocking: bool,
 }
 
 impl SessionReadAdmission<'_> {
@@ -352,6 +354,24 @@ impl SessionReadAdmission<'_> {
         owner: &str,
         action: impl FnOnce(&dyn Fn() -> Result<(), String>) -> Result<T, String>,
     ) -> Result<T, ThreadUpdateFailure> {
+        #[cfg(unix)]
+        if self.nonblocking {
+            let review = |_: &rusqlite::Transaction<'_>, check: &dyn Fn() -> Result<(), String>| {
+                let result = action(check)?;
+                check()?;
+                Ok(result)
+            };
+            let result = if let Some(local) = self.local {
+                self.app.try_with_owner_review(owner, local, review)
+            } else if let Some(paired) = self.paired {
+                self.app.try_with_paired_owner_review(owner, paired, review)
+            } else {
+                return Err(ThreadUpdateFailure::Unauthorized(
+                    "Credential scope mismatch".into(),
+                ));
+            };
+            return result.map_err(read_authority_error);
+        }
         #[cfg(unix)]
         if let Some(local) = self.local {
             let (result, confirmed) = self
@@ -559,7 +579,27 @@ async fn browser_fixture_status(router: &axum::Router, token: &str) -> axum::htt
 
 pub(crate) struct SpawnedStructuredProcess {
     pub controller: Arc<dyn StructuredProcessController>,
-    pub events: mpsc::UnboundedReceiver<StructuredSessionEvent>,
+    pub events: StructuredProcessEvents,
+}
+
+pub(crate) enum StructuredProcessEvents {
+    Bounded(mpsc::Receiver<StructuredSessionEvent>),
+    Unbounded(mpsc::UnboundedReceiver<StructuredSessionEvent>),
+}
+
+impl StructuredProcessEvents {
+    pub(crate) async fn recv(&mut self) -> Option<StructuredSessionEvent> {
+        match self {
+            Self::Bounded(events) => events.recv().await,
+            Self::Unbounded(events) => events.recv().await,
+        }
+    }
+}
+
+impl From<mpsc::UnboundedReceiver<StructuredSessionEvent>> for StructuredProcessEvents {
+    fn from(events: mpsc::UnboundedReceiver<StructuredSessionEvent>) -> Self {
+        Self::Unbounded(events)
+    }
 }
 
 pub(crate) struct PairedDecisionContext {
@@ -642,6 +682,25 @@ pub(crate) trait StructuredProcessController: Send + Sync {
         Err("This agent cannot receive answers to questions".into())
     }
     #[cfg(unix)]
+    async fn private_output_preview(
+        &self,
+        _approval_id: &str,
+        _action_id: &str,
+        _context: &PairedDecisionContext,
+    ) -> Result<(String, Value), String> {
+        Err("This provider does not support private output review".into())
+    }
+    #[cfg(unix)]
+    async fn private_output_decision(
+        &self,
+        _approval_id: &str,
+        _action_id: &str,
+        _token: &str,
+        _context: &PairedDecisionContext,
+    ) -> Result<DecisionReceipt, String> {
+        Err("This provider does not support private output review".into())
+    }
+    #[cfg(unix)]
     async fn send_paired_decision(
         &self,
         _id: Option<&str>,
@@ -695,13 +754,12 @@ pub(crate) trait StructuredProvider: Send + Sync {
 
 impl StructuredSessionManager {
     pub fn new(config: AppConfig) -> Self {
-        Self::new_with_providers(
-            config,
-            vec![
-                Arc::new(ClaudeStructuredProvider),
-                Arc::new(codex::CodexStructuredProvider),
-            ],
-        )
+        let mut providers: Vec<Arc<dyn StructuredProvider>> = vec![
+            Arc::new(ClaudeStructuredProvider),
+            Arc::new(codex::CodexStructuredProvider),
+        ];
+        providers.extend(cli_providers::providers());
+        Self::new_with_providers(config, providers)
     }
 
     pub(crate) fn new_with_providers(
@@ -1533,13 +1591,19 @@ impl StructuredSessionManager {
                 provider, model, reasoning,
             )?)
         } else {
+            if let Some(model) = model {
+                cli_providers::validate_model(model)?;
+            }
             model.map(str::to_owned)
         };
         if provider == "claude" {
             if reasoning.is_some_and(|level| !CLAUDE_EFFORT_LEVELS.contains(&level)) {
                 return Err("Unsupported Claude effort level".into());
             }
-        } else if !own && provider != "codex" && reasoning.is_some() {
+        } else if !own
+            && provider != "codex"
+            && reasoning.is_some_and(|level| !cli_providers::accepts_reasoning(provider, level))
+        {
             return Err(
                 "This native structured adapter does not support reasoning selection".into(),
             );
@@ -1798,6 +1862,7 @@ impl StructuredSessionManager {
             );
             let item = StructuredSessionInventory {
                 id: metadata.id,
+                session_incarnation: state.session_incarnation,
                 title: metadata.title,
                 cwd: metadata.cwd,
                 provider: metadata.provider,
@@ -1903,7 +1968,12 @@ impl StructuredSessionManager {
         paired: Option<&crate::auth::PairedInputAuthority>,
         method: &str,
     ) -> Result<Value, StructuredControlError> {
-        let admission = SessionReadAdmission { app, local, paired };
+        let admission = SessionReadAdmission {
+            app,
+            local,
+            paired,
+            nonblocking: false,
+        };
         admission
             .validate_scope(self, method, "/api/structured/sessions")
             .map_err(ThreadUpdateFailure::control)?;
@@ -1932,7 +2002,12 @@ impl StructuredSessionManager {
         paired: Option<&crate::auth::PairedInputAuthority>,
         method: &str,
     ) -> Result<Option<StructuredSessionSnapshot>, StructuredControlError> {
-        let admission = SessionReadAdmission { app, local, paired };
+        let admission = SessionReadAdmission {
+            app,
+            local,
+            paired,
+            nonblocking: false,
+        };
         admission
             .validate_scope(self, method, &format!("/api/structured/sessions/{id}"))
             .map_err(ThreadUpdateFailure::control)?;
@@ -2300,7 +2375,7 @@ impl StructuredSessionManager {
         id: &str,
         updates: StructuredThreadUpdate,
     ) -> Result<Option<StructuredThreadMetadata>, String> {
-        self.update_thread_inner(user_id, id, updates, None)
+        self.update_thread_inner(user_id, id, updates, None, None)
             .await
             .map_err(ThreadUpdateFailure::message)
     }
@@ -2347,6 +2422,7 @@ impl StructuredSessionManager {
             id,
             updates,
             Some(ThreadPatchAdmission { app, local, paired }),
+            None,
         )
         .await
         .map_err(ThreadUpdateFailure::control)
@@ -2358,6 +2434,7 @@ impl StructuredSessionManager {
         id: &str,
         updates: StructuredThreadUpdate,
         admission: Option<ThreadPatchAdmission<'_>>,
+        expected_auto_settle: Option<&StructuredSessionInventory>,
     ) -> Result<Option<StructuredThreadMetadata>, ThreadUpdateFailure> {
         let Some(session) = self.owned_session(user_id, id).await? else {
             return Ok(None);
@@ -2442,6 +2519,20 @@ impl StructuredSessionManager {
         }
         if state.deleting || state.retiring {
             return Err("Session is being retired".into());
+        }
+        if let Some(expected) = expected_auto_settle {
+            let unchanged = expected.id == state.id
+                && expected.session_incarnation == state.session_incarnation
+                && expected.latest_seq
+                    == state.events.last().map_or(0, StructuredSessionEvent::seq)
+                && expected
+                    .thread
+                    .as_ref()
+                    .map(|thread| &thread.last_activity_at)
+                    == state.thread.as_ref().map(|thread| &thread.last_activity_at);
+            if !unchanged {
+                return Ok(None);
+            }
         }
         let mut snapshot = snapshot_from_state(&state);
         let mut thread = snapshot.thread.unwrap_or_else(|| {
@@ -2686,9 +2777,9 @@ impl StructuredSessionManager {
             .map_err(StructuredControlError::internal)?
             .ok_or_else(StructuredControlError::not_found)?;
         let mut state = session.state.lock().await;
-        // Claude Code takes --model/--effort fresh on every turn, so it can change between turns too.
-        let claude = state.provider == "claude";
-        if state.provider != "codex" && !claude {
+        let provider = state.provider.as_str();
+        let claude = provider == "claude";
+        if !cli_providers::is_structured_cli(provider) {
             return Err(StructuredControlError::conflict(
                 "This agent does not support changing selection in an existing chat",
             ));
@@ -2700,6 +2791,18 @@ impl StructuredSessionManager {
             return Err(StructuredControlError::invalid(
                 "Claude Code supports effort levels low to max and has no speed setting",
             ));
+        }
+        if !matches!(provider, "codex" | "claude") {
+            if service_tier.is_some() {
+                return Err(StructuredControlError::invalid(
+                    "This native structured adapter has no speed setting",
+                ));
+            }
+            if reasoning.is_some_and(|level| !cli_providers::accepts_reasoning(provider, level)) {
+                return Err(StructuredControlError::invalid(
+                    "Unsupported reasoning effort for this native structured adapter",
+                ));
+            }
         }
         if state.deleting
             || state.retiring
@@ -2713,6 +2816,7 @@ impl StructuredSessionManager {
                 "Wait for the current response and cleanup before changing model",
             ));
         }
+        cli_providers::validate_model(model).map_err(StructuredControlError::invalid)?;
         let model = model.trim();
         if service_tier
             .flatten()
@@ -2722,12 +2826,8 @@ impl StructuredSessionManager {
                 "Invalid Codex speed setting",
             ));
         }
-        if model.is_empty()
-            || model.len() > 200
-            || model
-                .chars()
-                .any(|character| character.is_control() || character.is_whitespace())
-            || reasoning.is_some_and(|effort| {
+        if provider == "codex"
+            && reasoning.is_some_and(|effort| {
                 !matches!(
                     effort,
                     "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
@@ -2735,7 +2835,7 @@ impl StructuredSessionManager {
             })
         {
             return Err(StructuredControlError::invalid(
-                "Invalid model or reasoning effort",
+                "Invalid Codex reasoning effort",
             ));
         }
         let mut snapshot = snapshot_from_state(&state);
@@ -3274,10 +3374,12 @@ impl StructuredSessionManager {
         let spawned = match spawned {
             Ok(spawned) => spawned,
             Err(error) => {
+                let provider_label = crate::agent_runtime::builtin_cli(&state.provider)
+                    .map_or(state.provider.as_str(), |provider| provider.label);
                 let failed = StructuredSessionEvent::Error {
                     ts: now_ts(),
                     seq: next_session_seq(&state.events)?,
-                    message: format!("Could not start Claude: {error}"),
+                    message: format!("Could not start {provider_label}: {error}"),
                     code: None,
                 };
                 self.persist_event(&mut state, &failed, true)?;
@@ -4658,7 +4760,7 @@ impl StructuredSessionManager {
             ));
         }
         #[cfg(unix)]
-        let queued_authority = if queued {
+        let (queued_authority, queued_paired_grant) = if queued {
             let proof =
                 queue::verify_queue_authority_for_admission(self, &state, &request_id, &text)?;
             if proof.is_none() && (cfg!(not(test)) || self.inner.local_admission.get().is_some()) {
@@ -4666,9 +4768,21 @@ impl StructuredSessionManager {
                     "Queued message needs authorization. Sign in locally, edit and save the message, then resume the queue",
                 ));
             }
-            proof.map(crate::auth::LocalAuthority::from_verified_queue)
+            match proof {
+                Some(crate::followup_queue::VerifiedQueueAuthority::Paired(grant)) => {
+                    (None, Some(grant))
+                }
+                Some(local) => (
+                    Some(
+                        crate::auth::LocalAuthority::from_verified_queue(local)
+                            .map_err(StructuredControlError::conflict)?,
+                    ),
+                    None,
+                ),
+                None => (None, None),
+            }
         } else {
-            None
+            (None, None)
         };
         #[cfg(unix)]
         let authority = if queued {
@@ -4721,6 +4835,32 @@ impl StructuredSessionManager {
                         "Credential admission unavailable",
                     ));
                 }
+            }
+        }
+        #[cfg(unix)]
+        if let Some(grant) = &queued_paired_grant {
+            self.validate_live_owner(user_id)
+                .map_err(StructuredControlError::internal)?;
+            let admission = self.inner.local_admission.get().ok_or_else(|| {
+                StructuredControlError::internal("Paired credential admission unavailable")
+            })?;
+            let (checked, confirmed) = admission
+                .accept_paired(user_id, grant, |check| check())
+                .map_err(|message| {
+                    if message == "Owner input is busy" {
+                        StructuredControlError {
+                            code: "paired_owner_busy",
+                            message,
+                        }
+                    } else {
+                        StructuredControlError::conflict(message)
+                    }
+                })?;
+            checked.map_err(StructuredControlError::conflict)?;
+            if !confirmed {
+                return Err(StructuredControlError::internal(
+                    "Paired credential admission unavailable",
+                ));
             }
         }
         if state.events.iter().any(|event|matches!(event,StructuredSessionEvent::CommandAccepted{request_id:id,..} if id==&request_id)){return Err(StructuredControlError::conflict("requestId was accepted as a different command"));}
@@ -4868,11 +5008,15 @@ impl StructuredSessionManager {
             return Err(StructuredControlError::conflict("Conversation storage is full; start a new conversation. Existing request receipts are preserved."));
         }
         #[cfg(unix)]
+        let mut paired_grant = queued_paired_grant.clone();
+        #[cfg(unix)]
         if let Some(paired) = paired {
             let app_state = app_state
                 .ok_or_else(|| StructuredControlError::internal("Paired admission unavailable"))?;
             crate::paired_environments::validate_message_authority(app_state, paired, user_id)
                 .map_err(StructuredControlError::conflict)?;
+            paired_grant =
+                crate::paired_environments::capture_paired_grant(app_state, paired, user_id).ok();
             self.validate_live_owner(user_id)
                 .map_err(StructuredControlError::internal)?;
         }
@@ -4925,6 +5069,36 @@ impl StructuredSessionManager {
                 }
                 Err(error) => Err(error.to_string()),
             }
+        } else if let Some(grant) = &queued_paired_grant {
+            let admission_result = self
+                .inner
+                .local_admission
+                .get()
+                .ok_or_else(|| "Paired credential admission unavailable".to_string())
+                .and_then(|admission| {
+                    admission.accept_paired(user_id, grant, |check| {
+                        self.persist_snapshot_with_mode(
+                            user_id,
+                            &snapshot,
+                            state.session_incarnation,
+                            false,
+                            false,
+                            true,
+                            Some(check),
+                        )
+                    })
+                });
+            match admission_result {
+                Ok((result, confirmed)) => {
+                    if !confirmed && result.is_ok() {
+                        tracing::warn!(
+                            "Paired credential outcome uncertain after canonical acceptance"
+                        );
+                    }
+                    result
+                }
+                Err(error) => Err(error),
+            }
         } else {
             self.persist_snapshot(user_id, &snapshot, state.session_incarnation)
         };
@@ -4939,6 +5113,13 @@ impl StructuredSessionManager {
                     code: e.code,
                     message: e.message,
                 })?;
+            }
+            #[cfg(unix)]
+            if queued_paired_grant.is_some() && error == "Owner input is busy" {
+                return Err(StructuredControlError {
+                    code: "paired_owner_busy",
+                    message: error,
+                });
             }
             return Err(StructuredControlError::internal(error));
         }
@@ -4982,6 +5163,8 @@ impl StructuredSessionManager {
                         .is_some()
                 })
                 .cloned(),
+            #[cfg(unix)]
+            paired_authority: paired_grant,
         };
         state.events = snapshot.events;
         state.updated_at = snapshot.updated_at;
@@ -7416,6 +7599,8 @@ const MAX_STRUCTURED_EVENTS: usize = 32768;
 #[serde(rename_all = "camelCase")]
 pub struct StructuredSessionInventory {
     id: String,
+    #[serde(skip)]
+    session_incarnation: Option<SessionIncarnation>,
     title: String,
     cwd: String,
     provider: String,
@@ -7976,6 +8161,35 @@ impl StructuredProcessController for V4StructuredController {
         self.gate.answer(id, answers, self.sink.as_ref()).await
     }
     #[cfg(unix)]
+    async fn private_output_preview(
+        &self,
+        approval_id: &str,
+        action_id: &str,
+        context: &PairedDecisionContext,
+    ) -> Result<(String, Value), String> {
+        let actor = self
+            .resources
+            .background_actor(self.gate.scope())
+            .ok_or("Private output review is unavailable")?;
+        actor.private_preview(approval_id, action_id, context).await
+    }
+    #[cfg(unix)]
+    async fn private_output_decision(
+        &self,
+        approval_id: &str,
+        action_id: &str,
+        token: &str,
+        context: &PairedDecisionContext,
+    ) -> Result<DecisionReceipt, String> {
+        let actor = self
+            .resources
+            .background_actor(self.gate.scope())
+            .ok_or("Private output review is unavailable")?;
+        actor
+            .private_decision(approval_id, action_id, token, context)
+            .await
+    }
+    #[cfg(unix)]
     async fn send_paired_decision(
         &self,
         id: Option<&str>,
@@ -8114,6 +8328,9 @@ fn default_structured_title(provider: &str) -> String {
         "claude" => "Claude Code".to_string(),
         "codex" => "Codex".to_string(),
         "gemini" => "Gemini CLI".to_string(),
+        "agy" => "Antigravity".to_string(),
+        "opencode" => "OpenCode".to_string(),
+        "grok" => "Grok CLI".to_string(),
         other if !other.is_empty() => {
             let mut characters = other.chars();
             let Some(first) = characters.next() else {
@@ -8226,19 +8443,16 @@ impl ClaudeStructuredProvider {
         options: StructuredSpawnOptions,
         claude_bin: &str,
     ) -> Result<SpawnedStructuredProcess, String> {
-        let is_windows = cfg!(windows);
         let args = Self::args(
             &options,
             matches!(std::env::var("CLAUDE_ASSUME_YES").as_deref(), Ok("true")),
         );
 
-        let mut command = if is_windows {
-            let mut command = Command::new("cmd");
-            command.arg("/C").arg(&claude_bin);
-            command
-        } else {
-            Command::new(&claude_bin)
-        };
+        // Never route the prompt through `cmd /C`: shell metacharacters in it
+        // (`&`, `|`, `%VAR%`) would be interpreted as commands. Rust launches
+        // `.cmd`/`.bat` shims directly with hardened argument escaping and
+        // refuses arguments it cannot escape safely.
+        let mut command = Command::new(claude_bin);
 
         command
             .args(&args)
@@ -8293,13 +8507,12 @@ impl ClaudeStructuredProvider {
 
         Ok(SpawnedStructuredProcess {
             controller,
-            events: rx,
+            events: rx.into(),
         })
     }
     fn args(options: &StructuredSpawnOptions, assume_yes: bool) -> Vec<String> {
         let mut args = vec![
             "-p".to_string(),
-            options.prompt.clone(),
             "--output-format".to_string(),
             "stream-json".to_string(),
             "--verbose".to_string(),
@@ -8395,7 +8608,59 @@ impl ClaudeStructuredProvider {
             args.push("--append-system-prompt".to_owned());
             args.push(SHARED_BROWSER_INSTRUCTIONS.to_owned());
         }
+        // `--` ends option parsing, so a prompt starting with `-` stays a prompt.
+        args.push("--".to_owned());
+        args.push(options.prompt.clone());
         args
+    }
+}
+
+/// One stream-json event is a single line; larger lines are skipped, never buffered.
+const CLAUDE_EVENT_LINE_LIMIT: usize = 16 * 1024 * 1024;
+
+enum BoundedLine {
+    Line(Vec<u8>),
+    TooLong,
+    Eof,
+}
+
+/// Reads one newline-terminated line, holding at most `limit` bytes. An
+/// over-long line is consumed through its newline without being stored.
+async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    limit: usize,
+) -> std::io::Result<BoundedLine> {
+    let mut line = Vec::new();
+    let mut too_long = false;
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            return Ok(if too_long {
+                BoundedLine::TooLong
+            } else if line.is_empty() {
+                BoundedLine::Eof
+            } else {
+                BoundedLine::Line(line)
+            });
+        }
+        let newline = chunk.iter().position(|byte| *byte == b'\n');
+        let take = newline.map_or(chunk.len(), |index| index + 1);
+        if !too_long {
+            if line.len() + take > limit {
+                too_long = true;
+                line = Vec::new();
+            } else {
+                line.extend_from_slice(&chunk[..take]);
+            }
+        }
+        reader.consume(take);
+        if newline.is_some() {
+            return Ok(if too_long {
+                BoundedLine::TooLong
+            } else {
+                BoundedLine::Line(line)
+            });
+        }
     }
 }
 
@@ -8535,9 +8800,20 @@ async fn read_claude_events(
         let mut session_id = initial_session_id.unwrap_or_else(|| "unknown".to_string());
         let mut accumulated_text = String::new();
         let mut current_tool_name: HashMap<String, String> = HashMap::new();
-        let mut lines = BufReader::new(stdout).lines();
+        let mut reader = BufReader::new(stdout);
 
-        while let Ok(Some(line)) = lines.next_line().await {
+        loop {
+            let line = match read_bounded_line(&mut reader, CLAUDE_EVENT_LINE_LIMIT).await {
+                Ok(BoundedLine::Line(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+                Ok(BoundedLine::TooLong) => {
+                    tracing::warn!(
+                        limit = CLAUDE_EVENT_LINE_LIMIT,
+                        "Claude emitted an event larger than the supported size; it was skipped"
+                    );
+                    continue;
+                }
+                Ok(BoundedLine::Eof) | Err(_) => break,
+            };
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -9810,7 +10086,7 @@ impl V4Job {
                 _ => None,
             };
             #[cfg(unix)]
-            let _delegation_turn = if matches!(&work, V4Work::Turn(_)) {
+            let _delegation_turn = if let V4Work::Turn(options) = &work {
                 manager
                     .inner
                     .delegation_supervisor
@@ -9828,7 +10104,8 @@ impl V4Job {
                                 scope,
                                 generation,
                             )
-                            .ok()?,
+                            .ok()?
+                            .with_paired_authority(options.paired_authority.clone()),
                         );
                         controller.resources.bind_delegation(&turn).ok()?;
                         Some(turn)
@@ -9959,6 +10236,13 @@ impl V4Job {
                         .err();
             }
             let mut blocked = !healthy || terminal.is_err() || settlement_error.is_some();
+            // A new turn may be admitted as soon as finalization releases the
+            // session barrier. Retire the old turn-scoped actors first.
+            #[cfg(unix)]
+            {
+                drop(_background_turn);
+                drop(_delegation_turn);
+            }
             if !blocked {
                 if let Err(error) = manager
                     .settle_finalization(&owner, &session_id, generation, owns_barrier)
@@ -10934,6 +11218,82 @@ mod image_delete_failure_tests {
 #[cfg(test)]
 mod codex_selection_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn native_cli_selection_updates_validate_provider_options_and_persist() {
+        let data = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let config = AppConfig {
+            data_dir: data.path().into(),
+            ..Default::default()
+        };
+        let manager = StructuredSessionManager::new(config.clone());
+        for (provider, reasoning, unsupported) in [
+            ("agy", Some("max"), "ultra"),
+            ("gemini", None, "low"),
+            ("opencode", None, "low"),
+            ("grok", Some("high"), "max"),
+        ] {
+            let session = manager
+                .create_session(
+                    "owner",
+                    workspace.path().to_str().unwrap(),
+                    Some(provider),
+                    Some("auto"),
+                    None,
+                )
+                .await
+                .unwrap();
+            for (model, effort, tier, message) in [
+                (
+                    "vendor/model",
+                    Some(unsupported),
+                    None,
+                    "Unsupported reasoning effort",
+                ),
+                (
+                    "vendor/model",
+                    reasoning,
+                    Some(Some("fast")),
+                    "no speed setting",
+                ),
+                ("--invalid", reasoning, None, "Invalid model"),
+            ] {
+                let error = manager
+                    .update_codex_options("owner", &session.id, model, effort, tier)
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.code, "invalid");
+                assert!(error.message.contains(message), "{}", error.message);
+            }
+            let before = manager
+                .get_session("owner", &session.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (before.model.as_deref(), before.reasoning),
+                (Some("auto"), None)
+            );
+            manager
+                .update_codex_options("owner", &session.id, "vendor/model", reasoning, None)
+                .await
+                .unwrap();
+            let after = StructuredSessionManager::new(config.clone())
+                .get_session("owner", &session.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (
+                    after.model.as_deref(),
+                    after.reasoning.as_deref(),
+                    after.service_tier
+                ),
+                (Some("vendor/model"), reasoning, None)
+            );
+        }
+    }
 
     #[tokio::test]
     async fn codex_speed_is_validated_persisted_and_model_changes_keep_it() {

@@ -36,9 +36,7 @@ async fn collect(process: &mut SpawnedStructuredProcess) -> Vec<StructuredSessio
     .expect("Fixture must finish")
 }
 
-async fn next_approval(
-    events: &mut mpsc::UnboundedReceiver<StructuredSessionEvent>,
-) -> (String, String, Value) {
+async fn next_approval(events: &mut StructuredProcessEvents) -> (String, String, Value) {
     while let Some(event) = events.recv().await {
         if let StructuredSessionEvent::ApprovalRequired {
             approval_id: Some(id),

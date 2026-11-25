@@ -130,6 +130,32 @@ fn direct_owner(
     }
     Ok(token)
 }
+/// The auth generation of the direct login that opened a tunnel. Tunnels stay bound to it
+/// instead of to the access JWT, which expires after an hour.
+fn direct_generation(
+    state: &AppState,
+    token: &str,
+    user: &AuthenticatedUser,
+) -> Result<i64, ApiError> {
+    let now_ms = i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000)
+        .unwrap_or(i64::MAX);
+    crate::auth::authenticate_local_with_authority(state, token)
+        .ok()
+        .and_then(|(_, authority)| authority.valid_for(&user.user_id, now_ms))
+        .map(|(generation, _)| generation)
+        .ok_or_else(|| ApiError {
+            status: StatusCode::FORBIDDEN,
+            message: "Manage tunnels from the home server with a direct login".into(),
+        })
+}
+/// A tunnel outlives its original access token (up to `MAX_LIFETIME`) but ends as soon as the
+/// user logs out, changes password, or is otherwise revoked, which advance the auth generation.
+fn session_still_valid(state: &AppState, user: &AuthenticatedUser, generation: i64) -> bool {
+    state
+        .validate_auth_generation(&user.user_id, generation)
+        .is_ok()
+        && crate::auth::runtime_identity(state, user.clone()).is_ok()
+}
 async fn list(
     State(state): State<AppState>,
     Extension(user): Extension<AuthenticatedUser>,
@@ -160,6 +186,7 @@ async fn create(
     Json(input): Json<Create>,
 ) -> Result<Json<Tunnel>, ApiError> {
     let token = direct_owner(&state, &headers, &user)?;
+    let generation = direct_generation(&state, &token, &user)?;
     if input.target_port == 0 {
         return Err(ApiError::bad_request(
             "Remote service port must be between 1 and 65535",
@@ -220,7 +247,7 @@ async fn create(
     let task_view = view.clone();
     tokio::spawn(async move {
         run_listener(
-            state, user, token, origin, credential, task_view, listener, stop, receiver,
+            state, user, generation, origin, credential, task_view, listener, stop, receiver,
         )
         .await;
     });
@@ -264,7 +291,7 @@ async fn remote_live(origin: &str, credential: &str) -> bool {
 async fn run_listener(
     state: AppState,
     user: AuthenticatedUser,
-    token: String,
+    generation: i64,
     origin: String,
     credential: String,
     view: Tunnel,
@@ -281,7 +308,7 @@ async fn run_listener(
         _=&mut deadline=>break,
         _=receiver.changed()=>break,
         _=heartbeat.tick()=>{
-         let valid=crate::auth::authenticate_local_token(&state,&token).is_ok() && crate::paired_environments::tunnel_destination(&state,&user,&view.environment_id.to_string()).is_ok_and(|(url,key)|url==origin&&key==credential);
+         let valid=session_still_valid(&state,&user,generation) && crate::paired_environments::tunnel_destination(&state,&user,&view.environment_id.to_string()).is_ok_and(|(url,key)|url==origin&&key==credential);
          if !valid || !remote_live(&origin,&credential).await {break;}
         },
         accepted=listener.accept()=>{let Ok((stream,_))=accepted else{break;};let Ok(permit)=slots.clone().try_acquire_owned() else{drop(stream);continue;};let url=origin.clone();let key=credential.clone();let rx=receiver.clone();let port=view.target_port;tokio::spawn(async move{let _permit=permit;forward(stream,&url,&key,port,rx).await;});}
@@ -432,6 +459,42 @@ mod tests {
         assert!(validate_port(&state, 0).is_err());
         assert!(validate_port(&state, state.config().port).is_err());
         assert!(validate_port(&state, 5432).is_ok());
+    }
+
+    #[test]
+    fn tunnel_session_follows_auth_generation_not_access_token_lifetime() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new_with_external_auth(
+            terminal_v4_core::AppConfig {
+                data_dir: dir.path().into(),
+                jwt_secret: "tunnel-session-secret".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        let public = state
+            .create_local_user_for_test("tunnel-owner", "old-password")
+            .unwrap();
+        let user = AuthenticatedUser {
+            user_id: public.id.clone(),
+            username: public.username.clone(),
+        };
+        let token = crate::auth::issue_access_token(
+            &state.config().jwt_secret,
+            &public.id,
+            &public.username,
+        );
+        let generation = direct_generation(&state, &token, &user).unwrap();
+        assert_eq!(generation, 0);
+        // No token is consulted, so the hour-long access JWT expiring cannot end the tunnel.
+        assert!(session_still_valid(&state, &user, generation));
+
+        state
+            .change_password(&user, "old-password", "new-password")
+            .unwrap();
+        assert!(!session_still_valid(&state, &user, generation));
+        assert!(direct_generation(&state, &token, &user).is_err());
     }
 }
 
