@@ -27,10 +27,27 @@ function timestamp(value) {
   const date = new Date(typeof value === 'number' ? value * 1000 : value);
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleString();
 }
+function formatProfileLabel(profile) {
+  if (!profile) return '';
+  if (profile === 'observer') return 'Observer';
+  if (profile === 'custom') return 'Custom access';
+  return 'Operator';
+}
+function getDeviceStatusMeta(status) {
+  if (status?.checkError) {
+    return { tone: 'error', label: `Could not check connection: ${status.checkError}` };
+  }
+  if (!status) {
+    return { tone: 'checking', label: 'Checking connection…' };
+  }
+  return status.connected
+    ? { tone: 'online', label: 'Online' }
+    : { tone: 'offline', label: 'Offline' };
+}
 function PermissionSummary({ profile, capabilities }) {
   if (!profile) return null;
   const enabled = CAPABILITIES.filter(([key]) => capabilities?.[key]).map(([, title]) => title);
-  return <small className="remote-device-permissions">{profile === 'observer' ? 'Observer' : profile === 'custom' ? 'Custom access' : 'Operator'}: {enabled.length ? enabled.join(', ') : 'View existing sessions and browse files'}</small>;
+  return <small className="remote-device-permissions">{formatProfileLabel(profile)}: {enabled.length ? enabled.join(', ') : 'View existing sessions and browse files'}</small>;
 }
 function DeviceEntry({ environment, active, status, busy, onSelect, onSave, onDisconnect }) {
   const [editing, setEditing] = useState(false);
@@ -38,6 +55,14 @@ function DeviceEntry({ environment, active, status, busy, onSelect, onSave, onDi
   const [tags, setTags] = useState((environment.tags || []).join(', '));
   const [favorite, setFavorite] = useState(Boolean(environment.favorite));
   const name = environment.label || environment.url;
+  const isActive = active?.id === environment.id;
+  const statusMeta = getDeviceStatusMeta(status);
+  const effectiveProfile = status?.profile || environment.profile;
+  const effectiveCapabilities = status?.capabilities || environment.capabilities;
+  const profileLabel = formatProfileLabel(effectiveProfile);
+  const hostInfo = [environment.hostname, environment.os, environment.deviceId && 'ID ' + environment.deviceId].filter(Boolean).join(' · ');
+  const lastSeenText = !status?.connected ? timestamp(environment.lastSeenAt) : '';
+  const lastUsedText = timestamp(environment.lastUsedAt);
   function edit() {
     setAlias(environment.label || ''); setTags((environment.tags || []).join(', '));
     setFavorite(Boolean(environment.favorite)); setEditing(true);
@@ -47,30 +72,50 @@ function DeviceEntry({ environment, active, status, busy, onSelect, onSave, onDi
     const saved = await onSave(environment.id, { label: alias.trim(), favorite, tags: [...new Set(tags.split(',').map(tag => tag.trim()).filter(Boolean))] });
     if (saved) setEditing(false);
   }
-  return <article className="remote-device-entry">
-    <div className="remote-environment-row">
-      <div><strong>{environment.favorite && <span aria-label="Favorite">★ </span>}{name}</strong>
-        <small>{environment.url}</small>
-        {(environment.hostname || environment.os || environment.deviceId) && <small>{[environment.hostname, environment.os, environment.deviceId && 'ID ' + environment.deviceId].filter(Boolean).join(' · ')}</small>}
-        <small className={'remote-device-status ' + (status?.connected ? 'online' : '')}>{status?.checkError ? `Could not check connection: ${status.checkError}` : status ? (status.connected ? 'Online' : 'Offline') : 'Checking connection…'}</small>
-        {!status?.connected && timestamp(environment.lastSeenAt) && <small>Last seen {timestamp(environment.lastSeenAt)}</small>}
-        {timestamp(environment.lastUsedAt) && <small>Last used {timestamp(environment.lastUsedAt)}</small>}
-        {environment.lastWorkspace && <small>Recent workspace: {environment.lastWorkspace}</small>}
-        {environment.tags?.length > 0 && <div className="remote-device-tags">{environment.tags.map(tag => <span key={tag}>{tag}</span>)}</div>}
-        <PermissionSummary profile={status?.profile || environment.profile} capabilities={status?.capabilities || environment.capabilities} />
-        {environment.insecureTransport && <small>Unencrypted connection</small>}
+  return <article className={`remote-device-entry${isActive ? ' is-active' : ''}`}>
+    <div className="remote-device-header">
+      <div className="remote-device-identity">
+        <span className={`remote-device-dot is-${statusMeta.tone}`} aria-hidden="true" />
+        <strong className="remote-device-name">
+          {environment.favorite && <span className="remote-device-star" aria-label="Favorite">★ </span>}
+          {name}
+        </strong>
+        <span className={`remote-device-badge is-${statusMeta.tone}`}>
+          <span className={`remote-device-status${statusMeta.tone === 'online' ? ' online' : ''}`}>{statusMeta.label}</span>
+          {profileLabel && <>
+            <span className="remote-device-badge-sep" aria-hidden="true">·</span>
+            <span className="remote-device-profile-badge">{profileLabel}</span>
+          </>}
+        </span>
       </div>
       <div className="remote-device-actions">
-        <button type="button" disabled={busy} aria-pressed={active?.id === environment.id} onClick={() => onSelect(environment)}>Use {name}</button>
+        <button type="button" className="remote-device-use-btn" disabled={busy} aria-label={'Use ' + name} aria-pressed={isActive} onClick={() => onSelect(environment)}>Use</button>
         <button type="button" disabled={busy} aria-label={'Edit ' + name} onClick={edit}>Edit</button>
-        <button type="button" disabled={busy} aria-label={'Disconnect ' + name} onClick={() => onDisconnect(environment)}>Disconnect</button>
+        <button type="button" className="remote-device-disconnect-btn" disabled={busy} aria-label={'Disconnect ' + name} onClick={() => onDisconnect(environment)}>Disconnect</button>
       </div>
     </div>
+    <div className="remote-device-meta">
+      <span className="remote-device-meta-item remote-device-url" title={environment.url}>{environment.url}</span>
+      {hostInfo && <span className="remote-device-meta-item">{hostInfo}</span>}
+      {lastSeenText && <span className="remote-device-meta-item">Last seen {lastSeenText}</span>}
+      {lastUsedText && <span className="remote-device-meta-item">Last used {lastUsedText}</span>}
+      {environment.lastWorkspace && <span className="remote-device-meta-item remote-device-workspace">Recent workspace: {environment.lastWorkspace}</span>}
+      {environment.insecureTransport && <span className="remote-device-meta-item remote-device-warning">Unencrypted connection</span>}
+    </div>
+    {(environment.tags?.length > 0 || effectiveProfile) && (
+      <div className="remote-device-subfooter">
+        {environment.tags?.length > 0 && <div className="remote-device-tags">{environment.tags.map(tag => <span key={tag}>{tag}</span>)}</div>}
+        <PermissionSummary profile={effectiveProfile} capabilities={effectiveCapabilities} />
+      </div>
+    )}
     {editing && <form className="remote-device-editor" onSubmit={save}>
       <label>Device alias<input required maxLength={80} disabled={busy} value={alias} onChange={event => setAlias(event.target.value)} /></label>
       <label>Tags (comma separated)<input maxLength={500} disabled={busy} value={tags} onChange={event => setTags(event.target.value)} /></label>
       <label className="remote-environment-consent"><input type="checkbox" disabled={busy} checked={favorite} onChange={event => setFavorite(event.target.checked)} />Favorite device</label>
-      <button type="submit" disabled={busy}>Save device</button> <button type="button" disabled={busy} onClick={() => setEditing(false)}>Cancel edit</button>
+      <div className="remote-device-editor-actions">
+        <button type="submit" disabled={busy}>Save device</button>
+        <button type="button" disabled={busy} onClick={() => setEditing(false)}>Cancel edit</button>
+      </div>
     </form>}
   </article>;
 }
@@ -159,12 +204,29 @@ export function RemoteEnvironmentsPanel({ onSelected, children }) {
         <label className="remote-environment-consent"><input type="checkbox" checked={favoritesOnly} onChange={event => setFavoritesOnly(event.target.checked)} />Favorites only</label>
         <button type="button" disabled={busy} aria-busy={refreshing} onClick={() => { setError(''); reload(); }}>Refresh devices</button>
       </div>
-      <div className="remote-environment-row"><div><strong>This server</strong><small>{window.location.host}</small></div>
-        <button type="button" onClick={() => select(null)} aria-pressed={!active}>Use this server</button></div>
-      {!devices.length && !error && <p role="status">{refreshing ? 'Checking devices…' : data.environments?.length ? 'No devices match your search.' : 'No paired devices yet.'}</p>}
-      {devices.map(environment => <DeviceEntry key={environment.id} environment={environment} active={active} status={statuses[environment.id]} busy={busy} onSelect={select}
-        onSave={(id, fields) => perform(async () => { await request('/' + encodeURIComponent(id), { method: 'PATCH', body: fields }); if (getActiveEnvironment()?.id === id) setActiveEnvironment({ ...getActiveEnvironment(), ...fields }); await reload(); })}
-        onDisconnect={environment => perform(async () => { await request('/' + encodeURIComponent(environment.id), { method: 'DELETE' }); if (getActiveEnvironment()?.id === environment.id) setActiveEnvironment(null); await reload(); })} />)}
+      <div className="remote-device-list">
+        <article className={`remote-device-entry remote-device-local${!active ? ' is-active' : ''}`}>
+          <div className="remote-device-header">
+            <div className="remote-device-identity">
+              <span className="remote-device-dot is-online" aria-hidden="true" />
+              <strong className="remote-device-name">This server</strong>
+              <span className="remote-device-badge is-online">
+                <span className="remote-device-status online">Local</span>
+              </span>
+            </div>
+            <div className="remote-device-actions">
+              <button type="button" className="remote-device-use-btn" onClick={() => select(null)} aria-pressed={!active}>Use this server</button>
+            </div>
+          </div>
+          <div className="remote-device-meta">
+            <span className="remote-device-meta-item remote-device-url">{window.location.host}</span>
+          </div>
+        </article>
+        {!devices.length && !error && <p className="remote-device-empty" role="status">{refreshing ? 'Checking devices…' : data.environments?.length ? 'No devices match your search.' : 'No paired devices yet.'}</p>}
+        {devices.map(environment => <DeviceEntry key={environment.id} environment={environment} active={active} status={statuses[environment.id]} busy={busy} onSelect={select}
+          onSave={(id, fields) => perform(async () => { await request('/' + encodeURIComponent(id), { method: 'PATCH', body: fields }); if (getActiveEnvironment()?.id === id) setActiveEnvironment({ ...getActiveEnvironment(), ...fields }); await reload(); })}
+          onDisconnect={environment => perform(async () => { await request('/' + encodeURIComponent(environment.id), { method: 'DELETE' }); if (getActiveEnvironment()?.id === environment.id) setActiveEnvironment(null); await reload(); })} />)}
+      </div>
     </section>
     <form onSubmit={connect}><h3>Pair another server</h3>
       <p>On the other server, open Server → Manage servers and create a pairing code. Paste it here before it expires.</p>

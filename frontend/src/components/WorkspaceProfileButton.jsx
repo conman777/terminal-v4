@@ -16,7 +16,7 @@ function readFileText(file) {
   });
 }
 
-function WorkspaceProfileEditor({ workspacePath, aiOptions, onInsertContext, onSaved, onClose, triggerRef }) {
+export function WorkspaceProfileEditor({ workspacePath, aiOptions, onInsertContext, onSaved, onClose, triggerRef, embedded = false }) {
   const [profile, setProfile] = useState(null);
   const [savedProfile, setSavedProfile] = useState(null);
   const [error, setError] = useState('');
@@ -29,6 +29,7 @@ function WorkspaceProfileEditor({ workspacePath, aiOptions, onInsertContext, onS
   const fieldId = useId();
 
   useEffect(() => {
+    if (embedded) return undefined;
     const background = [...new Set([document.getElementById('root'), triggerRef.current?.closest('[role="dialog"]')])].filter(Boolean);
     const previous = background.map(element => element.inert);
     background.forEach(element => { element.inert = true; });
@@ -51,7 +52,7 @@ function WorkspaceProfileEditor({ workspacePath, aiOptions, onInsertContext, onS
       .catch(loadError => {
         if (!controller.signal.aborted) setError(loadError.message);
       });
-    dialogRef.current?.focus();
+    if (!embedded) dialogRef.current?.focus();
     return () => { mountedRef.current = false; controller.abort(); };
   }, [workspacePath]);
 
@@ -73,7 +74,7 @@ function WorkspaceProfileEditor({ workspacePath, aiOptions, onInsertContext, onS
     } finally {
       if (mountedRef.current) {
         setSaving(false);
-        dialogRef.current?.focus();
+        if (!embedded) dialogRef.current?.focus();
       }
     }
   }
@@ -102,6 +103,7 @@ function WorkspaceProfileEditor({ workspacePath, aiOptions, onInsertContext, onS
   }
 
   function handleKeyDown(event) {
+    if (embedded) return;
     if (event.key === 'Escape') {
       event.stopPropagation();
       if (!saving) onClose();
@@ -124,17 +126,7 @@ function WorkspaceProfileEditor({ workspacePath, aiOptions, onInsertContext, onS
   const contextWithinBudget = Array.from(context).length <= 50000;
   const dirty = profile && JSON.stringify(profile) !== JSON.stringify(savedProfile);
 
-  return createPortal(
-    <div className="modal-overlay workspace-profile-overlay" onClick={event => {
-      event.stopPropagation();
-      if (event.target === event.currentTarget && !saving) onClose();
-    }}>
-      <section className="workspace-profile-dialog" role="dialog" aria-modal="true" aria-labelledby={fieldId + '-title'}
-        tabIndex={-1} ref={dialogRef} onKeyDown={handleKeyDown}>
-        <header>
-          <div><h2 id={fieldId + '-title'}>Workspace knowledge</h2><p title={workspacePath}>{workspacePath}</p></div>
-          <button type="button" onClick={onClose} disabled={saving} aria-label="Close workspace knowledge">×</button>
-        </header>
+  const content = <>
         {error && <p role="alert" className="workspace-profile-error">{error}</p>}
         {!profile && !error && <p role="status">Loading workspace…</p>}
         {profile && <form onSubmit={handleSave}>
@@ -177,6 +169,21 @@ function WorkspaceProfileEditor({ workspacePath, aiOptions, onInsertContext, onS
             <button type="submit" disabled={saving}>Save workspace</button>
           </footer>
         </form>}
+  </>;
+  if (embedded) return <section className="workspace-profile-embedded" aria-label="Workspace knowledge" ref={dialogRef}>{content}</section>;
+
+  return createPortal(
+    <div className="modal-overlay workspace-profile-overlay" onClick={event => {
+      event.stopPropagation();
+      if (event.target === event.currentTarget && !saving) onClose();
+    }}>
+      <section className="workspace-profile-dialog" role="dialog" aria-modal="true" aria-labelledby={fieldId + '-title'}
+        tabIndex={-1} ref={dialogRef} onKeyDown={handleKeyDown}>
+        <header>
+          <div><h2 id={fieldId + '-title'}>Workspace knowledge</h2><p title={workspacePath}>{workspacePath}</p></div>
+          <button type="button" onClick={onClose} disabled={saving} aria-label="Close workspace knowledge">×</button>
+        </header>
+        {content}
       </section>
     </div>, document.body,
   );

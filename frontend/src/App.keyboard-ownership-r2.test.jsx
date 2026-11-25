@@ -34,6 +34,11 @@ it('Cmd+T opens the explicit terminal launcher just like the New terminal button
   expect(screen.getByRole('dialog')).toHaveAccessibleName('New terminal');
 });
 
+function clickPaneFullscreen(host) {
+  fireEvent.click(host.querySelector('[aria-label="More pane actions"]'));
+  fireEvent.click(host.querySelector('[aria-label="Fullscreen"]'));
+}
+
 it('retains the actual structured conversation and composer nodes across fullscreen transfer and exit', async () => {
   const view = await openWorkspace(true);
   await waitFor(() => expect(view.container.querySelectorAll('.desktop-conversation-view')).toHaveLength(2));
@@ -42,7 +47,7 @@ it('retains the actual structured conversation and composer nodes across fullscr
     return {host, input:host.querySelector('textarea.status-composer-input'), conversation:host.querySelector('.desktop-conversation-view')};
   });
   expect(nodes.every(node => node.conversation)).toBe(true);
-  fireEvent.click(nodes[0].host.querySelector('[aria-label="Fullscreen"]'));
+  clickPaneFullscreen(nodes[0].host);
   fireEvent.keyDown(document.body, {key:'2', metaKey:true});
   fireEvent.keyDown(document.body, {key:'Escape'});
   expect(nodes.map(({host,input,conversation}) => ({hostRetained:host.isConnected, inputRetained:host.querySelector('textarea.status-composer-input') === input, conversationRetained:host.querySelector('.desktop-conversation-view') === conversation, draft:input.value}))).toEqual([R1.a,R1.b].map(item => ({hostRetained:true,inputRetained:true,conversationRetained:true,draft:item.text})));
@@ -50,7 +55,7 @@ it('retains the actual structured conversation and composer nodes across fullscr
 });
 it('Cmd+2 while fullscreen keeps selected session and visible pane aligned', async () => {
   const view = await openWorkspace(true);
-  fireEvent.click(screen.getAllByRole('button', { name: 'Fullscreen', exact:true })[0]);
+  clickPaneFullscreen(view.container.querySelector('[data-pane-host="pane-1"]'));
   await screen.findByRole('button', { name: 'Exit fullscreen', exact:true });
   fireEvent.keyDown(document.body, { key:'2', metaKey:true });
   await waitFor(() => expect(getEnvironmentStorage().getItem('lastActiveSession')).toBe(R1.b.id));
@@ -60,7 +65,7 @@ it('Cmd+2 while fullscreen keeps selected session and visible pane aligned', asy
 });
 it('Escape dismisses the pane session menu without exiting fullscreen', async () => {
   const view = await openWorkspace(true);
-  fireEvent.click(screen.getAllByRole('button', { name: 'Fullscreen', exact:true })[0]);
+  clickPaneFullscreen(view.container.querySelector('[data-pane-host="pane-1"]'));
   await screen.findByRole('button', { name: 'Exit fullscreen', exact:true });
   const visibleHost = view.container.querySelector('[data-pane-host="pane-1"]');
   fireEvent.click(visibleHost.querySelector('.ph-session-btn'));
@@ -72,7 +77,7 @@ it('Escape dismisses the pane session menu without exiting fullscreen', async ()
 });
 it('Cmd+W after fullscreen pane selection closes the displayed conversation', async () => {
   const view = await openWorkspace(true);
-  fireEvent.click(screen.getAllByRole('button', { name: 'Fullscreen', exact:true })[0]);
+  clickPaneFullscreen(view.container.querySelector('[data-pane-host="pane-1"]'));
   await screen.findByRole('button', { name: 'Exit fullscreen', exact:true });
   fireEvent.keyDown(document.body, { key:'2', metaKey:true });
   await waitFor(() => expect(getEnvironmentStorage().getItem('lastActiveSession')).toBe(R1.b.id));
@@ -85,7 +90,7 @@ it('Cmd+W after fullscreen pane selection closes the displayed conversation', as
 
 it('keyboard focus in pane B makes Close target B', async () => {
   const view = await openWorkspace(true);
-  const button = view.container.querySelector('[data-pane-host="pane-2"] [aria-label="Reconnect terminal"]');
+  const button = view.container.querySelector('[data-pane-host="pane-2"] [aria-label="More pane actions"]');
   button.focus();
   expect(button).toHaveFocus();
   fireEvent.keyDown(button, { key:'w', metaKey:true });
@@ -108,10 +113,11 @@ it('a pending history reopen cannot restore focus to a closed pane', async () =>
   });
   fireEvent.keyDown(document.body, {key:'2', metaKey:true});
   fireEvent.click(screen.getByRole('button', {name:'Project tools', exact:true}));
+  fireEvent.click(screen.getByRole('tab', {name:'Project', exact:true}));
   fireEvent.click(screen.getByRole('tab', {name:'History', exact:true}));
   fireEvent.click(await screen.findByRole('button', {name:/Synthetic saved B/}));
   await waitFor(() => expect(resolveThread).toBeTypeOf('function'));
-  fireEvent.click(screen.getByRole('button', {name:'Close workspace tools', exact:true}));
+  fireEvent.click(screen.getByRole('button', {name:'Close tools', exact:true}));
   fireEvent.click(view.container.querySelector('[data-pane-host="pane-2"] [aria-label="Close pane"]'));
   expect(view.container.querySelector('[data-pane-host="pane-2"]')).toBeNull();
   await act(async () => { resolveThread(); });

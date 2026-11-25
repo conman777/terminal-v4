@@ -261,4 +261,17 @@ describe('real AuthProvider and apiFetch lifecycle', () => {
     await waitFor(() => expect(getAccessToken()).toBeNull()); expect(getRefreshToken()).toBeNull(); expect(getUser()).toBeNull(); expect(screen.getByLabelText('Username')).toBeVisible(); expect(getAuthInitializing()).toBe(false);
   });
 
+
+  it('signOutLocally clears the session without calling the server or showing a cleanup notice', async () => {
+    await mount();
+    calls.length = 0;
+    await act(async () => { auth.signOutLocally(); });
+    expect({
+      user: screen.getByTestId('auth-user').textContent,
+      notice: screen.getByTestId('cleanup-notice').textContent,
+      access: getAccessToken(),
+      refresh: getRefreshToken(),
+      serverCalls: calls.map(call => call.url),
+    }).toEqual({ user: 'signed-out', notice: '', access: null, refresh: null, serverCalls: [] });
+  });
 });

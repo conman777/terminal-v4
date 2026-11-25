@@ -789,8 +789,8 @@
 .pro-fb-footer { background: transparent; padding: 16px 20px; gap: 12px; }
 .pro-folder-browser .pro-fb-footer-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-ui); color: var(--text-secondary); }
 .pro-folder-browser .pro-fb-footer-path svg { color: var(--text-muted); }
-.pro-folder-browser .pro-fb-btn-select { background: var(--text-primary); color: var(--bg-base); border-color: transparent; }
-.pro-folder-browser .pro-fb-btn-select:hover:not(:disabled) { background: var(--text-secondary); color: var(--bg-base); transform: none; }
+.pro-folder-browser .pro-fb-btn-select { background: var(--accent-fill); color: var(--accent-fill-foreground); border-color: var(--accent-fill); }
+.pro-folder-browser .pro-fb-btn-select:hover:not(:disabled) { background: var(--accent-fill-hover); color: var(--accent-fill-foreground); border-color: transparent; transform: none; }
 .pro-folder-browser .tv4-agent-model-picker-compact .tv4-agent-reasoning-field > span { font-family: var(--font-ui); letter-spacing: 0; text-transform: none; font-size: 12px; }
 .pro-fb-launch-settings [role="alert"] { font-size: 12px; color: var(--error); margin: 0; }
 .pro-folder-browser :is(button, input, summary, select):focus-visible { outline: 2px solid var(--accent-primary-light); outline-offset: 2px; }

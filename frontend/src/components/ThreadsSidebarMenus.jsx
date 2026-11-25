@@ -22,7 +22,8 @@ function usePopover() {
   return { open, setOpen, rootRef, triggerRef, onKeyDown };
 }
 
-export function ThreadsProjectFilter({ projects, selectedPath, onSelectPath, onCreateSession, onCloseProject }) {
+export function ThreadsProjectFilter({ projects, selectedPath, onSelectPath, onCreateSession, onCloseProject, onAddProject }) {
+  const selectedProject = selectedPath ? projects.find(project => project.normalizedPath === selectedPath) : null;
   const { open, setOpen, rootRef, triggerRef, onKeyDown } = usePopover();
   const panelId = useId();
   const choose = path => { onSelectPath(path); setOpen(false); triggerRef.current?.focus(); };
@@ -31,7 +32,8 @@ export function ThreadsProjectFilter({ projects, selectedPath, onSelectPath, onC
       <button ref={triggerRef} type="button" className={`pro-toolbar-icon ${selectedPath ? 'active' : ''}`} aria-label="Filter threads by project"
         title="Filter threads by project" aria-pressed={Boolean(selectedPath)} aria-expanded={open} aria-controls={open ? panelId : undefined}
         onClick={() => setOpen(value => !value)}>
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4" /></svg>
+        {selectedProject ? <ProjectBadge name={selectedProject.projectName} />
+          : <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4" /></svg>}
       </button>
       {open && <div className="threads-popover threads-project-filter" id={panelId} role="dialog" aria-label="Projects">
         <button type="button" className="threads-project-row-select" aria-pressed={!selectedPath} aria-label="Show all projects" onClick={() => choose(null)}>
@@ -64,6 +66,10 @@ export function ThreadsProjectFilter({ projects, selectedPath, onSelectPath, onC
             </div>
           </div>;
         })}
+        {onAddProject && <button type="button" className="threads-project-row-select threads-project-add" aria-label="Add Project" onClick={() => { setOpen(false); onAddProject(); }}>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+          <span className="threads-project-row-name">Add project…</span>
+        </button>}
       </div>}
     </div>
   );

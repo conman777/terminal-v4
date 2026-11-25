@@ -63,7 +63,7 @@ describe('App thread rename recovery', () => {
     fireEvent.click(screen.getByRole('button', {name: 'Initialize Session'}));
     await waitFor(() => expect(document.querySelector('.threads-card')).toBeInTheDocument());
     fireEvent.click(await screen.findByRole('button', {name: `Thread actions for ${R1.a.topic}`}));
-    fireEvent.click(screen.getByRole('menuitem', {name: 'Rename session'}));
+    fireEvent.click(screen.getByRole('menuitem', {name: 'Rename thread'}));
     const input = screen.getByRole('textbox', {name: 'Thread title'});
     fireEvent.change(input, {target: {value: title}});
     fireEvent.keyDown(input, {key: 'Enter'});
@@ -109,7 +109,7 @@ describe('App thread rename recovery', () => {
     fireEvent.click(screen.getByRole('button', {name: 'Initialize Session'}));
     await waitFor(() => expect(document.querySelector('.threads-card')).toBeInTheDocument());
     fireEvent.click(await screen.findByRole('button', {name: `Thread actions for ${R1.a.topic}`}));
-    fireEvent.click(screen.getByRole('menuitem', {name: 'Rename session'}));
+    fireEvent.click(screen.getByRole('menuitem', {name: 'Rename thread'}));
     const input = screen.getByRole('textbox', {name: 'Thread title'});
     fireEvent.change(input, {target: {value: 'Old environment title'}});
     fireEvent.keyDown(input, {key: 'Enter'});
@@ -137,7 +137,7 @@ describe('App thread rename recovery', () => {
     fireEvent.click(screen.getByRole('button', {name: 'Initialize Session'}));
     await waitFor(() => expect(document.querySelector('.threads-card')).toBeInTheDocument());
     fireEvent.click(await screen.findByRole('button', {name: `Thread actions for ${R1.a.topic}`}));
-    fireEvent.click(screen.getByRole('menuitem', {name: 'Rename session'}));
+    fireEvent.click(screen.getByRole('menuitem', {name: 'Rename thread'}));
     const input = screen.getByRole('textbox', {name: 'Thread title'});
     fireEvent.change(input, {target: {value: '😀'.repeat(21)}});
     fireEvent.keyDown(input, {key: 'Enter'});
@@ -215,7 +215,7 @@ describe('App thread rename recovery', () => {
         fireEvent.click(within(dialog).getByRole('button', {name: 'Save'}));
       } else {
         fireEvent.click(await screen.findByRole('button', {name: `Thread actions for ${R1.a.topic}`}));
-        fireEvent.click(screen.getByRole('menuitem', {name: 'Rename session'}));
+        fireEvent.click(screen.getByRole('menuitem', {name: 'Rename thread'}));
         const input = screen.getByRole('textbox', {name: 'Thread title'});
         fireEvent.change(input, {target: {value: title}});
         fireEvent.keyDown(input, {key: 'Enter'});

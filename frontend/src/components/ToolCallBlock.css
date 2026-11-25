@@ -23,8 +23,9 @@
 .cc-message.cc-transcript-message .cc-user-bubble {
   max-width: min(88%, 40rem);
   padding: 10px 16px;
-  border-radius: 18px;
-  background: color-mix(in srgb, var(--text-primary) 6%, var(--bg-base));
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  background: var(--bg-surface);
   color: var(--text-primary);
   font: inherit;
 }
@@ -72,7 +73,7 @@
 }
 .cc-copy-error { color: var(--error); font: 12px/1.4 var(--font-ui); }
 
-.cc-message.cc-tool-compact .cc-tool-header { min-height: 32px; }
+.cc-message.cc-tool-compact .cc-tool-header { min-height: 32px; border-radius: var(--ui-control-radius, 8px); }
 .cc-message.cc-tool-compact .cc-tool-state.is-completed {
   position: static;
   width: auto;
@@ -92,7 +93,7 @@
   min-height: 32px;
   margin-top: 4px;
   padding: 4px 8px;
-  border-radius: 6px;
+  border-radius: var(--ui-control-radius, 8px);
   font: 13px/1.4 var(--font-ui);
 }
 .cc-message.cc-tool-compact .cc-show-more-btn:hover { background: var(--bg-hover); }
@@ -102,9 +103,9 @@
   max-height: 360px;
   overflow: auto;
   border: 1px solid var(--border-subtle);
-  border-radius: 8px;
+  border-radius: var(--ui-control-radius, 8px);
   background: var(--bg-surface);
-  font: 12px/1.6 var(--font-mono);
+  font: 13px/1.55 var(--font-mono);
 }
 .cc-message.cc-tool-compact .diff-line-content { white-space: pre-wrap; overflow-wrap: anywhere; }
 .cc-message.cc-tool-compact .diff-add { color: var(--success); background: color-mix(in srgb, var(--success) 7%, transparent); }
@@ -130,24 +131,24 @@
 
 .cc-message.cc-activity .cc-activity-card {
   border: 1px solid var(--border-subtle);
-  border-radius: 8px;
+  border-radius: var(--ui-panel-radius, 12px);
   background: var(--bg-surface);
   box-shadow: none;
   font-family: var(--font-ui);
 }
-.cc-message.cc-activity .cc-activity-header { gap: 8px; padding: 12px; }
+.cc-message.cc-activity .cc-activity-header { gap: 8px; padding: 12px 14px; }
 .cc-message.cc-activity .cc-activity-title { color: var(--text-primary); font: 500 13px/1.5 var(--font-ui); }
 .cc-message.cc-activity .cc-activity-subtitle { margin-top: 2px; color: var(--text-secondary); font: 12px/1.5 var(--font-ui); }
 .cc-message.cc-activity .cc-activity-toggle,
 .cc-message.cc-activity .cc-activity-more,
-.cc-message.cc-activity .cc-activity-group-header { min-height: 32px; border-radius: 6px; font: 13px/1.4 var(--font-ui); }
+.cc-message.cc-activity .cc-activity-group-header { min-height: 32px; border-radius: var(--ui-control-radius, 8px); font: 13px/1.4 var(--font-ui); }
 .cc-message.cc-activity .cc-activity-chip { border: none; border-radius: 6px; background: var(--bg-hover); color: var(--text-secondary); }
 .cc-message.cc-activity .cc-activity-chip-name,
 .cc-message.cc-activity .cc-activity-count { text-transform: none; letter-spacing: normal; font: 12px/1.4 var(--font-ui); }
 .cc-message.cc-activity .cc-activity-group-name { text-transform: none; letter-spacing: normal; font: 500 13px/1.4 var(--font-ui); }
 .cc-message.cc-activity .cc-activity-item-text { color: var(--text-secondary); font: 12px/1.5 var(--font-ui); }
 .cc-message.cc-activity .cc-activity-raw { font: 12px/1.6 var(--font-mono); }
-.cc-message.cc-system { border-radius: 8px; color: var(--text-secondary); font: 12px/1.6 var(--font-ui); }
+.cc-message.cc-system { border-radius: var(--ui-control-radius, 8px); color: var(--text-secondary); font: 12px/1.6 var(--font-ui); }
 .cc-message.cc-system.error { color: var(--error); background: color-mix(in srgb, var(--error) 7%, var(--bg-base)); }
 
 .cc-message :is(.cc-copy-button, .cc-show-more-btn, .cc-activity-toggle, .cc-activity-more, .cc-activity-group-header, .file-link, [data-conversation-scroll-region]):focus-visible {

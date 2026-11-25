@@ -1,5 +1,5 @@
 import { getActiveEnvironment, getEnvironmentSignal, subscribeEnvironment } from '../utils/remoteEnvironments';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { getCompactSessionSubtitle, getSessionDisplayInfo } from '../utils/sessionDisplay';
 import { downloadProjectArchive } from '../utils/projectArchiveDownload';
@@ -53,6 +53,95 @@ function TerminalGlyph() {
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <polyline points="4 17 10 11 4 5" />
       <line x1="12" y1="19" x2="20" y2="19" />
+    </svg>
+  );
+}
+
+function ThemeGlyph({ theme }) {
+  return theme === 'dark' ? (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="5" />
+      <line x1="12" y1="1" x2="12" y2="3" />
+      <line x1="12" y1="21" x2="12" y2="23" />
+      <line x1="4.22" y1="4.22" x2="5.64" y2="5.64" />
+      <line x1="18.36" y1="18.36" x2="19.78" y2="19.78" />
+      <line x1="1" y1="12" x2="3" y2="12" />
+      <line x1="21" y1="12" x2="23" y2="12" />
+      <line x1="4.22" y1="19.78" x2="5.64" y2="18.36" />
+      <line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
+    </svg>
+  ) : (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+    </svg>
+  );
+}
+
+function SettingsGlyph() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </svg>
+  );
+}
+
+function MoreGlyph() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <circle cx="5" cy="12" r="1.75" />
+      <circle cx="12" cy="12" r="1.75" />
+      <circle cx="19" cy="12" r="1.75" />
+    </svg>
+  );
+}
+
+function GlobeGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M3 12h18M12 3a18 18 0 0 1 0 18 18 18 0 0 1 0-18" />
+    </svg>
+  );
+}
+
+function ViewToggleGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M3 10h18" />
+    </svg>
+  );
+}
+
+function SlidersGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <line x1="4" y1="6" x2="20" y2="6" />
+      <line x1="4" y1="12" x2="20" y2="12" />
+      <line x1="4" y1="18" x2="20" y2="18" />
+      <circle cx="9" cy="6" r="2" fill="var(--bg-surface)" />
+      <circle cx="15" cy="12" r="2" fill="var(--bg-surface)" />
+      <circle cx="11" cy="18" r="2" fill="var(--bg-surface)" />
+    </svg>
+  );
+}
+
+function KeyGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="8" cy="8" r="4.5" />
+      <path d="m11.5 11.5 9 9m-4-4 3-3m-6 0 3-3" />
+    </svg>
+  );
+}
+
+function SignOutGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+      <polyline points="16 17 21 12 16 7" />
+      <line x1="21" y1="12" x2="9" y2="12" />
     </svg>
   );
 }
@@ -141,6 +230,11 @@ export function MobileDrawer({
   const [archivedExpanded, setArchivedExpanded] = useState(false);
   const [searchArchivedExpanded, setSearchArchivedExpanded] = useState(true);
   const overlayRef = useRef(null);
+  const moreButtonRef = useRef(null);
+  const moreTrayId = useId();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreOpenRef = useRef(false);
+  moreOpenRef.current = moreOpen;
   const [projectsExpanded, setProjectsExpanded] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [threadSearch, setThreadSearch] = useState('');
@@ -287,7 +381,12 @@ export function MobileDrawer({
     return () => { restoreRequestRef.current = null; unsubscribeAuth(); unsubscribeEnvironment(); };
   }, []);
   useEffect(() => {
-    if (!isOpen) { restoreRequestRef.current = null; setRestorePendingId(null); setRestoreError(null); }
+    if (!isOpen) {
+      restoreRequestRef.current = null;
+      setRestorePendingId(null);
+      setRestoreError(null);
+      setMoreOpen(false);
+    }
   }, [isOpen]);
 
   const restoreArchived = async sessionId => {
@@ -373,6 +472,11 @@ export function MobileDrawer({
       if (targetDialog && targetDialog !== drawerRef.current) return;
       if (event.key === 'Escape') {
         event.preventDefault();
+        if (moreOpenRef.current) {
+          setMoreOpen(false);
+          moreButtonRef.current?.focus();
+          return;
+        }
         onClose();
         return;
       }
@@ -603,74 +707,33 @@ export function MobileDrawer({
         </div>
 
         <div className="mobile-drawer-content-modern">
-          <div className="mobile-drawer-section-modern">
+          <div className="md-primary-actions">
             <button
               type="button"
               className="md-new-session-btn"
               onClick={() => openAction(onCreateSession)}
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <line x1="12" y1="5" x2="12" y2="19" />
                 <line x1="5" y1="12" x2="19" y2="12" />
               </svg>
               <span>{newSessionLabel}</span>
             </button>
-            <div className="mobile-drawer-section-title-modern">Threads</div>
-            <div className="md-thread-search">
-              <input ref={threadSearchRef} type="search" className="md-search-input" aria-label="Search threads" placeholder="Search threads" maxLength={256} value={threadSearch} onChange={event => { setThreadSearch(event.target.value); setSearchArchivedExpanded(true); }} />
-              {threadSearch && <button type="button" className="md-clear-thread-search" aria-label="Clear thread search" onClick={() => { setThreadSearch(''); threadSearchRef.current?.focus(); }}>×</button>}
-            </div>
-            <div className="mobile-drawer-threads-modern">
-              {threadOrder.error && <div className="thread-reorder-notice" role="status"><span>{threadOrder.error}</span><button type="button" onClick={threadOrder.clearError}>Dismiss</button></div>}
-              <div className="threads-sr-only" aria-live="polite">{moveAnnouncement}</div>
-              {sessionLoadError && <div className="md-empty-state">Thread list may be incomplete</div>}
-              {threadSearch.trim() && <section aria-label="Saved conversation results" className="md-history-results">
-                <div className="mobile-drawer-section-title-modern">Conversation content</div>
-                {historySearch.loading && <div className="md-empty-state" role="status">Searching saved conversations…</div>}
-                {historySearch.error && <div className="md-empty-state" role="alert">{historySearch.error}</div>}
-                {!historySearch.loading && !historySearch.error && historySearch.rows.length === 0 && <div className="md-empty-state">No saved conversation matches</div>}
-                {historySearch.rows.map(row => <button key={row.sessionId} type="button" className="mobile-drawer-thread-item-modern md-history-result" disabled={!onSelectHistoryResult} onClick={() => { onSelectHistoryResult?.(row); onClose(); }}>
-                  <strong>{row.title || 'Untitled conversation'}</strong><span>{row.snippet || 'No saved messages yet.'}</span>
-                </button>)}
-              </section>}
-              {renderThreadGroups(otherGroups)}
-              {workingCount > 0 && <section aria-label="Working threads">
-                <div className="mobile-drawer-section-collapsible-modern"><span className="collapsible-title-modern">Working ({workingCount})</span></div>
-                {renderThreadGroups(workingGroups)}
-              </section>}
-              {snoozedGroups.length > 0 && <section aria-label="Snoozed threads">
-                <div className="mobile-drawer-section-collapsible-modern"><span className="collapsible-title-modern">Snoozed</span></div>
-                {renderThreadGroups(snoozedGroups)}
-              </section>}
-              {settledGroups.length > 0 && <section aria-label="Settled threads">
-                <div className="mobile-drawer-section-collapsible-modern"><span className="collapsible-title-modern">Settled</span></div>
-                {renderThreadGroups(settledGroups)}
-              </section>}
-              {visibleThreadGroups.length === 0 && !sessionLoadError && sessionsLoading && <div className="md-empty-state" role="status">Loading threads…</div>}
-              {visibleThreadGroups.length === 0 && !sessionLoadError && !sessionsLoading && (
-                <div className="md-empty-state">{threadSearch.trim() ? 'No matching active thread names or projects' : 'No active threads'}</div>
-              )}
-              {visibleArchived.length > 0 && <section aria-label="Archived threads">
-                <button type="button" className="mobile-drawer-section-collapsible-modern" aria-expanded={showArchivedThreads} onClick={() => searchingThreads ? setSearchArchivedExpanded(value => !value) : setArchivedExpanded(value => !value)}>
-                  <span className="collapsible-title-modern">Archived threads ({visibleArchived.length})</span>
-                  <DisclosureChevron expanded={showArchivedThreads} />
-                </button>
-                {showArchivedThreads && visibleArchived.map(session => {
-                  const title = getSessionDisplayInfo(session, 'Thread').primaryLabel;
-                  return <div key={session.id}>
-                    <button type="button" className="mobile-drawer-thread-item-modern" aria-label={`Restore ${title}`} disabled={Boolean(restorePendingId) || !onUnarchiveSession} onClick={() => restoreArchived(session.id)}>
-                      <span className="thread-item-main-modern"><span className="thread-item-title-modern">{title}</span></span>
-                      <span className="thread-item-meta-modern">{restorePendingId === session.id ? 'Restoring…' : 'Restore'}</span>
-                    </button>
-                    {restoreError?.sessionId === session.id && <p role="alert">{restoreError.message}</p>}
-                  </div>;
-                })}
-              </section>}
-            </div>
+            {onCreateTerminal && (
+              <button
+                type="button"
+                className="md-new-terminal-btn"
+                onClick={() => openAction(onCreateTerminal)}
+                aria-label="New terminal"
+                title="New terminal"
+              >
+                <TerminalGlyph />
+              </button>
+            )}
           </div>
 
           {showViewTabs ? (
-            <div className="mobile-drawer-toolbar-modern">
+            <div className="mobile-drawer-toolbar-modern" role="group" aria-label="View mode">
               {viewTabs.map((tab) => {
                 const icon = tab.key === 'terminal'
                   ? <TerminalGlyph />
@@ -693,68 +756,74 @@ export function MobileDrawer({
             </div>
           ) : null}
 
-          {(workspaceActions || onCreateTerminal) && (
-            <section className="mobile-drawer-section-modern md-workspace-actions" aria-label="Project actions">
-              <div className="mobile-drawer-section-title-modern">Project</div>
-              {workspaceActions}
-              {onCreateTerminal && <button type="button" className="md-action-item" onClick={() => openAction(onCreateTerminal)}><span aria-hidden="true">›_</span><span>New terminal</span></button>}
-            </section>
-          )}
-
-          <section className="mobile-drawer-section-modern" aria-label="Workspace utilities">
-            <div className="mobile-drawer-section-title-modern">Utilities</div>
-            <div className="md-action-list">
-              {onOpenWorkspaceBrowser && (
-                <button type="button" className="md-action-item" onClick={() => openAction(onOpenWorkspaceBrowser)}>
-                  <span>Browser</span>
-                </button>
-              )}
-              {onToggleChatMode && mobileView !== 'preview' && (
-                <button type="button" className="md-action-item" onClick={() => openAction(onToggleChatMode)}>
-                  <span>{chatMode ? 'Terminal view' : 'Conversation view'}</span>
-                </button>
-              )}
-              {menuItems.map((item) => (
-                <button
-                  key={item.label}
-                  type="button"
-                  className="md-action-item"
-                  disabled={Boolean(getActiveEnvironment())}
-                  title={getActiveEnvironment() ? "Available on the owning server directly" : undefined}
-                  onClick={item.onClick}
-                >
-                  {item.icon}
-                  <span>{item.label}</span>
-                </button>
-              ))}
+          <div className="mobile-drawer-section-modern">
+            <div className="mobile-drawer-section-title-modern">Threads</div>
+            <div className="md-thread-search">
+              <input ref={threadSearchRef} type="search" className="md-search-input" aria-label="Search threads" placeholder="Search threads" maxLength={256} value={threadSearch} onChange={event => { setThreadSearch(event.target.value); setSearchArchivedExpanded(true); }} />
+              {threadSearch && <button type="button" className="md-clear-thread-search" aria-label="Clear thread search" onClick={() => { setThreadSearch(''); threadSearchRef.current?.focus(); }}>×</button>}
             </div>
-          </section>
-
-          <section className="mobile-drawer-section-modern" aria-label="Application settings">
-            <div className="mobile-drawer-section-title-modern">Settings</div>
-            <div className="md-action-list">
-              {onToggleTheme && (
-                <button type="button" className="md-action-item" onClick={() => openAction(onToggleTheme)}>
-                  <span>{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span>
-                </button>
+            <div className="mobile-drawer-threads-modern">
+              {threadOrder.error && <div className="thread-reorder-notice" role="status"><span>{threadOrder.error}</span><button type="button" onClick={threadOrder.clearError}>Dismiss</button></div>}
+              <div className="threads-sr-only" aria-live="polite">{moveAnnouncement}</div>
+              {sessionLoadError && <div className="md-empty-state">Thread list may be incomplete</div>}
+              {threadSearch.trim() && <section aria-label="Saved conversation results" className="md-history-results">
+                <div className="mobile-drawer-section-title-modern">Conversation content</div>
+                {historySearch.loading && <div className="md-empty-state" role="status">Searching saved conversations…</div>}
+                {historySearch.error && <div className="md-empty-state" role="alert">{historySearch.error}</div>}
+                {!historySearch.loading && !historySearch.error && historySearch.rows.length === 0 && <div className="md-empty-state">No saved conversation matches</div>}
+                {historySearch.rows.map(row => <button key={row.sessionId} type="button" className="mobile-drawer-thread-item-modern md-history-result" disabled={!onSelectHistoryResult} onClick={() => { onSelectHistoryResult?.(row); onClose(); }}>
+                  <strong>{row.title || 'Untitled conversation'}</strong><span>{row.snippet || 'No saved messages yet.'}</span>
+                </button>)}
+              </section>}
+              {renderThreadGroups(otherGroups)}
+              {workingCount > 0 && <section className="md-shelf-section" aria-label="Working threads">
+                <div className="md-shelf-header">
+                  <span className="md-shelf-dot md-shelf-dot-working" aria-hidden="true" />
+                  <span className="collapsible-title-modern">Working ({workingCount})</span>
+                </div>
+                {renderThreadGroups(workingGroups)}
+              </section>}
+              {snoozedGroups.length > 0 && <section className="md-shelf-section" aria-label="Snoozed threads">
+                <div className="md-shelf-header">
+                  <svg className="md-shelf-icon md-shelf-icon-snoozed" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9" />
+                    <polyline points="12 7 12 12 15 14" />
+                  </svg>
+                  <span className="collapsible-title-modern">Snoozed</span>
+                </div>
+                {renderThreadGroups(snoozedGroups)}
+              </section>}
+              {settledGroups.length > 0 && <section className="md-shelf-section" aria-label="Settled threads">
+                <div className="md-shelf-header">
+                  <svg className="md-shelf-icon md-shelf-icon-settled" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg>
+                  <span className="collapsible-title-modern">Settled</span>
+                </div>
+                {renderThreadGroups(settledGroups)}
+              </section>}
+              {visibleThreadGroups.length === 0 && !sessionLoadError && sessionsLoading && <div className="md-empty-state" role="status">Loading threads…</div>}
+              {visibleThreadGroups.length === 0 && !sessionLoadError && !sessionsLoading && (
+                <div className="md-empty-state">{threadSearch.trim() ? 'No matching active thread names or projects' : 'No active threads'}</div>
               )}
-              {onOpenBrowserSettings && (
-                <button type="button" className="md-action-item" onClick={() => openAction(onOpenBrowserSettings)}>
-                  <span>Browser settings</span>
+              {visibleArchived.length > 0 && <section className="md-shelf-section" aria-label="Archived threads">
+                <button type="button" className="mobile-drawer-section-collapsible-modern" aria-expanded={showArchivedThreads} onClick={() => searchingThreads ? setSearchArchivedExpanded(value => !value) : setArchivedExpanded(value => !value)}>
+                  <span className="collapsible-title-modern">Archived threads ({visibleArchived.length})</span>
+                  <DisclosureChevron expanded={showArchivedThreads} />
                 </button>
-              )}
-              {onOpenApiSettings && (
-                <button type="button" className="md-action-item" onClick={() => openAction(onOpenApiSettings)}>
-                  <span>API settings</span>
-                </button>
-              )}
-              {onLogout && (
-                <button type="button" className="md-action-item" onClick={() => openAction(onLogout)}>
-                  <span>Sign out</span>
-                </button>
-              )}
+                {showArchivedThreads && visibleArchived.map(session => {
+                  const title = getSessionDisplayInfo(session, 'Thread').primaryLabel;
+                  return <div key={session.id}>
+                    <button type="button" className="mobile-drawer-thread-item-modern" aria-label={`Restore ${title}`} disabled={Boolean(restorePendingId) || !onUnarchiveSession} onClick={() => restoreArchived(session.id)}>
+                      <span className="thread-item-main-modern"><span className="thread-item-title-modern">{title}</span></span>
+                      <span className="thread-item-meta-modern">{restorePendingId === session.id ? 'Restoring…' : 'Restore'}</span>
+                    </button>
+                    {restoreError?.sessionId === session.id && <p role="alert">{restoreError.message}</p>}
+                  </div>;
+                })}
+              </section>}
             </div>
-          </section>
+          </div>
 
           <div className="mobile-drawer-section-modern">
             <button className="mobile-drawer-section-collapsible-modern" aria-expanded={projectsExpanded} onClick={() => setProjectsExpanded(!projectsExpanded)} type="button">
@@ -851,19 +920,111 @@ export function MobileDrawer({
           </div>
         </div>
 
-        {/* Footer */}
+        {/* Sticky 3-action footer + collapsible More tray */}
         <div className="mobile-drawer-footer-modern">
-          <button
-            type="button"
-            className="md-footer-settings-btn"
-            onClick={() => openAction(onOpenSettings)}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="12" cy="12" r="3" />
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
-            </svg>
-            <span>Settings</span>
-          </button>
+          {moreOpen && (
+            <div
+              id={moreTrayId}
+              className="md-more-tray"
+              role="region"
+              aria-label="More options"
+            >
+              {workspaceActions && (
+                <div className="md-more-section md-workspace-actions" role="group" aria-label="Project actions">
+                  <div className="mobile-drawer-section-title-modern">Project</div>
+                  {workspaceActions}
+                </div>
+              )}
+
+              {workspaceActions && <div className="md-more-divider" role="separator" />}
+
+              <div className="md-action-list md-more-list">
+                {onOpenWorkspaceBrowser && (
+                  <button type="button" className="md-action-item" onClick={() => openAction(onOpenWorkspaceBrowser)}>
+                    <GlobeGlyph />
+                    <span>Browser</span>
+                  </button>
+                )}
+                {onToggleChatMode && mobileView !== 'preview' && (
+                  <button type="button" className="md-action-item" onClick={() => openAction(onToggleChatMode)}>
+                    <ViewToggleGlyph />
+                    <span>{chatMode ? 'Terminal view' : 'Conversation view'}</span>
+                  </button>
+                )}
+                {menuItems.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    className="md-action-item"
+                    disabled={Boolean(getActiveEnvironment())}
+                    title={getActiveEnvironment() ? 'Available on the owning server directly' : undefined}
+                    onClick={item.onClick}
+                  >
+                    {item.icon}
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+              </div>
+
+              {(onOpenBrowserSettings || onOpenApiSettings || onLogout) && (
+                <>
+                  <div className="md-more-divider" role="separator" />
+                  <div className="md-action-list md-more-list">
+                    {onOpenBrowserSettings && (
+                      <button type="button" className="md-action-item" onClick={() => openAction(onOpenBrowserSettings)}>
+                        <SlidersGlyph />
+                        <span>Browser settings</span>
+                      </button>
+                    )}
+                    {onOpenApiSettings && (
+                      <button type="button" className="md-action-item" onClick={() => openAction(onOpenApiSettings)}>
+                        <KeyGlyph />
+                        <span>API settings</span>
+                      </button>
+                    )}
+                    {onLogout && (
+                      <button type="button" className="md-action-item danger" onClick={() => openAction(onLogout)}>
+                        <SignOutGlyph />
+                        <span>Sign out</span>
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          <div className="md-footer-bar">
+            {onToggleTheme && (
+              <button
+                type="button"
+                className="md-footer-btn"
+                onClick={() => openAction(onToggleTheme)}
+              >
+                <ThemeGlyph theme={theme} />
+                <span>{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="md-footer-btn md-footer-settings-btn"
+              onClick={() => openAction(onOpenSettings)}
+            >
+              <SettingsGlyph />
+              <span>Settings</span>
+            </button>
+            <button
+              ref={moreButtonRef}
+              type="button"
+              className={`md-footer-btn md-footer-more-btn${moreOpen ? ' active' : ''}`}
+              aria-expanded={moreOpen}
+              aria-controls={moreOpen ? moreTrayId : undefined}
+              onClick={() => setMoreOpen((open) => !open)}
+            >
+              <MoreGlyph />
+              <span>More</span>
+            </button>
+          </div>
         </div>
       </div>
       {relatedFor && allKnownSessions.some(session => session.id === relatedFor) && <ThreadLineageDialog

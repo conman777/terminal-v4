@@ -1,3 +1,4 @@
+import { withOrchestraInstructions } from '../utils/orchestraMode';
 import { setActiveEnvironment } from '../utils/remoteEnvironments';
 import { clearTokens, setTokens, setUser } from '../utils/auth';
 import fs from 'node:fs';
@@ -7,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MobileShell } from './MobileShell';
 import { RawInputPending } from './RawInputPending';
 import { getSupervisedInputQueues } from '../utils/supervisedRawInputQueue';
+import { withAttachmentWriteLock } from '../utils/attachmentWriteLock';
 
 let lastMobileTerminalProps = null;
 let lastStatusBarProps = null;
@@ -21,6 +23,7 @@ const mockUseStructuredSession = vi.fn();
 const mockListSessionGitBranches = vi.fn(() => Promise.resolve({ branches: [], currentBranch: null }));
 const mockCheckoutSessionGitBranch = vi.fn(() => Promise.resolve({ branches: [], currentBranch: null }));
 const mockCreateSession = vi.fn(() => Promise.resolve({ id: 'pty-mobile' }));
+const mockCloseSession = vi.fn(() => Promise.resolve());
 const echoThreadPatch = (_id, patch) => Promise.resolve({ ...patch });
 const mockUpdateThreadMetadata = vi.fn(echoThreadPatch);
 const mockRestoreSession = vi.fn(() => Promise.resolve());
@@ -164,6 +167,7 @@ vi.mock('../contexts/TerminalSessionContext', () => ({
       listSessionGitBranches: mockListSessionGitBranches,
       checkoutSessionGitBranch: mockCheckoutSessionGitBranch,
       createSession: mockCreateSession,
+      closeSession: mockCloseSession,
       updateThreadMetadata: mockUpdateThreadMetadata,
       restoreSession: mockRestoreSession,
       updateStructuredSessionSelection: mockUpdateStructuredSessionSelection,
@@ -241,6 +245,7 @@ function renderMobileShell(overrides = {}) {
       mobileView="terminal"
       showSessionStrip={overrides.showSessionStrip}
       threadTerminalOpen={overrides.threadTerminalOpen}
+      onThreadTerminalOpenChange={overrides.onThreadTerminalOpenChange}
       terminalSessions={overrides.terminalSessions}
       onViewChange={overrides.onViewChange ?? vi.fn()}
       chatMode={false}
@@ -259,6 +264,78 @@ function renderMobileShell(overrides = {}) {
 }
 
 describe('MobileShell', () => {
+  it('lets a phone user confirm closing the selected terminal without losing the conversation draft', async () => {
+    const session = { id: 'ss-mobile-close', runtime: 'codex', cwd: '/work/project' };
+    const terminals = [
+      { id: 'pty-mobile-first', isActive: true, thread: { companionOf: session.id }, createdAt: '2026-01-01' },
+      { id: 'pty-mobile-second', isActive: true, thread: { companionOf: session.id }, createdAt: '2026-01-02' },
+    ];
+    renderMobileShell({ sessions: [session], terminalSessions: [session, ...terminals], activeSessionId: session.id, threadTerminalOpen: true });
+    await screen.findByTestId('desktop-conversation-view');
+    fireEvent.change(screen.getByLabelText('Command composer'), { target: { value: 'Keep this draft' } });
+    const drawer = screen.getByRole('region', { name: 'Thread terminal' });
+    fireEvent.click(within(drawer).getByRole('tab', { name: 'Terminal 2' }));
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Close Terminal 2' }));
+    expect(mockCloseSession).not.toHaveBeenCalled();
+    const confirmation = within(drawer).getByRole('group', { name: 'Confirm closing Terminal 2' });
+    expect(within(confirmation).getByText(/Anything running in it will stop/)).toBeVisible();
+    fireEvent.click(within(confirmation).getByRole('button', { name: 'Close Terminal 2' }));
+    await waitFor(() => expect(mockCloseSession).toHaveBeenCalledWith('pty-mobile-second'));
+    expect(screen.getByLabelText('Command composer')).toHaveValue('Keep this draft');
+  });
+
+  it('keeps the selected terminal open when the confirmation is dismissed', async () => {
+    const session = { id: 'ss-mobile-keep-terminal', runtime: 'codex', cwd: '/work/project' };
+    const terminal = { id: 'pty-mobile-keep', isActive: true, thread: { companionOf: session.id } };
+    renderMobileShell({ sessions: [session], terminalSessions: [session, terminal], activeSessionId: session.id, threadTerminalOpen: true, onThreadTerminalOpenChange: vi.fn() });
+    const drawer = screen.getByRole('region', { name: 'Thread terminal' });
+    const close = within(drawer).getByRole('button', { name: 'Close Terminal 1' });
+    fireEvent.click(close);
+    const confirmation = within(drawer).getByRole('group', { name: 'Confirm closing Terminal 1' });
+    expect(within(confirmation).getByRole('button', { name: 'Keep open' })).toHaveFocus();
+    fireEvent.keyDown(confirmation, { key: 'Escape' });
+    expect(within(drawer).queryByRole('group', { name: 'Confirm closing Terminal 1' })).not.toBeInTheDocument();
+    expect(close).toHaveFocus();
+    expect(mockCloseSession).not.toHaveBeenCalled();
+  });
+
+  it('closes the drawer before removing its last terminal and reopens it on a failed close', async () => {
+    const session = { id: 'ss-mobile-last-terminal', runtime: 'codex', cwd: '/work/project' };
+    const terminal = { id: 'pty-mobile-last', isActive: true, thread: { companionOf: session.id } };
+    const onThreadTerminalOpenChange = vi.fn();
+    mockCreateSession.mockClear();
+    mockCloseSession.mockRejectedValueOnce(new Error('close failed'));
+    renderMobileShell({ sessions: [session], terminalSessions: [session, terminal], activeSessionId: session.id, threadTerminalOpen: true, onThreadTerminalOpenChange });
+    const drawer = screen.getByRole('region', { name: 'Thread terminal' });
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Close Terminal 1' }));
+    const confirmation = within(drawer).getByRole('group', { name: 'Confirm closing Terminal 1' });
+    fireEvent.click(within(confirmation).getByRole('button', { name: 'Close Terminal 1' }));
+    await waitFor(() => expect(onThreadTerminalOpenChange.mock.calls).toEqual([[session.id, false], [session.id, true]]));
+    expect(within(drawer).getByRole('alert')).toHaveTextContent('This terminal could not be closed.');
+    expect(mockCreateSession).not.toHaveBeenCalled();
+  });
+
+  it('does not reopen an old thread terminal when a pending close fails after switching threads', async () => {
+    const first = { id: 'ss-mobile-close-old', runtime: 'codex', cwd: '/work/project' };
+    const second = { id: 'ss-mobile-close-new', runtime: 'codex', cwd: '/work/project' };
+    const firstTerminal = { id: 'pty-mobile-close-old', isActive: true, thread: { companionOf: first.id } };
+    const secondTerminal = { id: 'pty-mobile-close-new', isActive: true, thread: { companionOf: second.id } };
+    const sessions = [first, second], terminals = [...sessions, firstTerminal, secondTerminal];
+    const onThreadTerminalOpenChange = vi.fn();
+    let finish;
+    mockCloseSession.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const view = renderMobileShell({ sessions, terminalSessions: terminals, activeSessionId: first.id, threadTerminalOpen: true, onThreadTerminalOpenChange });
+    let drawer = screen.getByRole('region', { name: 'Thread terminal' });
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Close Terminal 1' }));
+    fireEvent.click(within(within(drawer).getByRole('group', { name: 'Confirm closing Terminal 1' })).getByRole('button', { name: 'Close Terminal 1' }));
+    expect(onThreadTerminalOpenChange).toHaveBeenCalledWith(first.id, false);
+    view.rerender(<MobileShell sessions={sessions} terminalSessions={terminals} activeSessionId={second.id} threadTerminalOpen onThreadTerminalOpenChange={onThreadTerminalOpenChange} />);
+    await act(async () => finish({ ok: false }));
+    drawer = screen.getByRole('region', { name: 'Thread terminal' });
+    expect(within(drawer).queryByRole('alert')).not.toBeInTheDocument();
+    expect(onThreadTerminalOpenChange).toHaveBeenCalledTimes(1);
+    expect(await within(drawer).findByTestId('terminal-chat')).toHaveAttribute('data-session-id', secondTerminal.id);
+  });
   it('copies an earlier message into the current draft without discarding what was typed', async () => {
     const session = { id: 'ss-mobile-edit', runtime: 'codex', cwd: '/work/project' };
     renderMobileShell({ sessions: [session], activeSessionId: session.id });
@@ -266,6 +343,38 @@ describe('MobileShell', () => {
     fireEvent.change(screen.getByLabelText('Command composer'), { target: { value: 'Existing draft' } });
     act(() => lastConversationViewProps.onEditMessage('Earlier message'));
     expect(screen.getByLabelText('Command composer')).toHaveValue('Existing draft\n\nEarlier message');
+  });
+
+  it('renders crisp compact Plan and Orchestra pill toggles while keeping the Orchestra Ideas bar intact', async () => {
+    const session = { id: 'ss-mobile-pills', runtime: 'codex', cwd: '/work/project' };
+    localStorage.removeItem('terminalV4OrchestraView');
+    renderMobileShell({ sessions: [session], activeSessionId: session.id });
+    await screen.findByTestId('desktop-conversation-view');
+
+    const planBtn = screen.getByRole('button', { name: 'Plan mode' });
+    expect(planBtn).toHaveTextContent('Plan');
+    expect(planBtn.textContent).not.toMatch(/Plan mode:\s*(On|Off)/);
+    expect(planBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(planBtn).not.toHaveClass('active');
+
+    fireEvent.click(planBtn);
+    expect(planBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(planBtn).toHaveClass('active');
+    expect(planBtn).toHaveTextContent('Plan');
+
+    const orchestraBtn = screen.getByRole('button', { name: 'Orchestra' });
+    expect(orchestraBtn).toHaveTextContent('Orchestra');
+    expect(orchestraBtn.textContent).not.toMatch(/Orchestra:\s*(On|Off)/);
+    expect(orchestraBtn.querySelector('svg.orc-mark')).toBeInTheDocument();
+    expect(orchestraBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(orchestraBtn).not.toHaveClass('active');
+
+    fireEvent.click(orchestraBtn);
+    expect(orchestraBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(orchestraBtn).toHaveClass('active');
+    expect(await screen.findByRole('region', { name: 'Orchestra canvas' })).toBeInTheDocument();
+    expect(document.querySelector('.orc-ideas-mobile-bar')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Ideas/i })).toBeInTheDocument();
   });
 
   it('sends a plan request and implements a plan without losing a separate draft', async () => {
@@ -283,6 +392,53 @@ describe('MobileShell', () => {
     expect(state.sendMessage).toHaveBeenCalledWith('Implement the plan above.');
     expect(screen.getByLabelText('Command composer')).toHaveValue('Keep this follow-up');
     expect(screen.getByRole('button', { name: 'Plan mode' })).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('opens a thread that was started in Orchestra on the canvas on a device with no saved choice', async () => {
+    const session = { id: 'ss-mobile-orchestra-started', runtime: 'codex', cwd: '/work/project' };
+    localStorage.removeItem('terminalV4OrchestraView');
+    mockUseStructuredSession.mockReturnValue({ ...createStructuredSessionState(),
+      messages: [{ role: 'user', content: withOrchestraInstructions('Fix the UI'), messageId: 'u1' }] });
+    renderMobileShell({ sessions: [session], activeSessionId: session.id });
+    expect(await screen.findByRole('region', { name: 'Orchestra canvas' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Orchestra' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('sends a plan card answer with the Orchestra instructions', async () => {
+    const session = { id: 'ss-mobile-orchestra-plan', runtime: 'codex', cwd: '/work/project' };
+    localStorage.removeItem('terminalV4OrchestraView');
+    const plan = '```orchestra\n{"type":"plan","tasks":[{"title":"Check the composer"}]}\n```';
+    const state = { ...createStructuredSessionState(), sendMessage: vi.fn().mockResolvedValue({ accepted: true }),
+      messages: [{ role: 'user', content: withOrchestraInstructions('Fix the composer'), messageId: 'u1' }, { role: 'assistant', content: plan, messageId: 'a1' }] };
+    mockUseStructuredSession.mockReturnValue(state);
+    renderMobileShell({ sessions: [session], activeSessionId: session.id });
+    fireEvent.click(await screen.findByRole('button', { name: 'Start' }));
+    await waitFor(() => expect(state.sendMessage).toHaveBeenCalledWith(withOrchestraInstructions('Looks good. Start the plan.')));
+  });
+
+  it('switches a phone thread to the Orchestra canvas, replies to a step and keeps the choice per thread', async () => {
+    const session = { id: 'ss-mobile-orchestra', runtime: 'codex', cwd: '/work/project' };
+    localStorage.removeItem('terminalV4OrchestraView');
+    const state = { ...createStructuredSessionState(), sendMessage: vi.fn().mockResolvedValue({ accepted: true }),
+      messages: [{ role: 'user', content: 'Improve the composer', messageId: 'u1' },
+        { role: 'tool', toolName: 'Task', toolCallId: 't1', toolInput: { description: 'Audit the tray', prompt: 'Look at the tray' }, result: 'Tray is fine' },
+        { role: 'assistant', content: 'Here is the plan', messageId: 'a1' }] };
+    mockUseStructuredSession.mockReturnValue(state);
+    renderMobileShell({ sessions: [session], activeSessionId: session.id });
+    await screen.findByTestId('desktop-conversation-view');
+    fireEvent.click(screen.getByRole('button', { name: 'Orchestra' }));
+    const canvas = await screen.findByRole('region', { name: 'Orchestra canvas' });
+    expect(screen.queryByTestId('desktop-conversation-view')).not.toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem('terminalV4OrchestraView'))).toEqual({ [session.id]: true });
+    fireEvent.click(within(canvas).getByRole('button', { name: 'Select task 1: Audit the tray' }));
+    expect(screen.getByText('Re: Task 1 · Audit the tray')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Command composer'), { target: { value: 'Keep it to one row' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    await waitFor(() => expect(state.sendMessage).toHaveBeenCalledWith(withOrchestraInstructions('Keep it to one row', { step: 'Task 1 · Audit the tray' })));
+    await waitFor(() => expect(screen.queryByText('Re: Task 1 · Audit the tray')).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Orchestra' }));
+    expect(await screen.findByTestId('desktop-conversation-view')).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem('terminalV4OrchestraView'))).toEqual({ [session.id]: false });
   });
 
   it('starts a fork and a plan in a new thread with the same project and model', async () => {
@@ -549,6 +705,14 @@ describe('MobileShell', () => {
     expect(screen.getByLabelText('Command composer')).toHaveValue('keep this draft');
     expect(mockUseMobileChatTurns.mock.results.at(-1).value.handleChatSend).not.toHaveBeenCalled();
   });
+  it('hides private output review when the mobile workspace is covered', async () => {
+    const session = { id: 'ss-private-review', runtime: 'v4', cwd: '/work/project' };
+    const view = renderMobileShell({ sessions: [session], activeSessionId: session.id });
+    await screen.findByTestId('desktop-conversation-view');
+    expect(lastConversationViewProps.privateReviewVisible).toBe(true);
+    view.rerender(<MobileShell sessions={[session]} activeSessionId={session.id} visible={false} />);
+    expect(lastConversationViewProps.privateReviewVisible).toBe(false);
+  });
   it('keeps the phone terminal draft while HTTP acceptance is pending and after rejection', async () => {
     let rejectDelivery;
     const terminal = createMobileChatTurnsState();
@@ -579,6 +743,7 @@ describe('MobileShell', () => {
     mockCheckoutSessionGitBranch.mockClear();
     mockUpdateStructuredSessionSelection.mockClear();
     mockSendRawToSession.mockReset();
+    mockCloseSession.mockReset().mockResolvedValue(undefined);
     mockRawInputMode = 'legacy';
   });
 
@@ -589,6 +754,16 @@ describe('MobileShell', () => {
     const v4 = { ...session, id: 'ss-phone-v4-files', runtime: 'v4' };
     view.rerender(<MobileShell sessions={[v4]} activeSessionId={v4.id} />);
     expect(lastStatusBarProps).toMatchObject({ mentionRoot: '/work/project', allowAnyFile: false });
+  });
+
+  it('passes provider-reported context to the phone composer only for supported native sessions', () => {
+    mockUseStructuredSession.mockReturnValue({ ...createStructuredSessionState(), contextUsage: { contextTokens: 50, contextWindow: 200 } });
+    const session = { id: 'ss-phone-meter', runtime: 'codex', cwd: '/work/project' };
+    const view = renderMobileShell({ sessions: [session], activeSessionId: session.id });
+    expect(lastStatusBarProps.composerContext).toEqual({ percent: 25, label: 'Context 25%', tone: 'normal', detail: '50 of 200 tokens' });
+    const v4 = { ...session, runtime: 'v4' };
+    view.rerender(<MobileShell sessions={[v4]} activeSessionId={v4.id} />);
+    expect(lastStatusBarProps.composerContext).toBeNull();
   });
 
   it('reports an uncertain raw input without clearing the mobile draft', async () => {
@@ -664,14 +839,14 @@ describe('MobileShell', () => {
       if (key.includes('composerFiles:')) throw new Error('storage full');
       return original.call(this, key, value);
     });
-    act(() => lastStatusBarProps.onComposerAttachmentAdd({ name: 'private.txt', path: '/work/project/private.txt' }));
+    await act(async () => { lastStatusBarProps.onComposerAttachmentAdd({ name: 'private.txt', path: '/work/project/private.txt' }); });
     expect(screen.getByRole('alert')).toHaveTextContent('File selections could not be saved');
     expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
     await act(async () => { await lastStatusBarProps.onComposerSubmit('Review'); });
     expect(state.sendMessage).not.toHaveBeenCalled();
     setItem.mockRestore();
     fireEvent.click(screen.getByRole('button', { name: 'Retry saving files' }));
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
     act(() => clearTokens(true));
   });
@@ -683,7 +858,7 @@ describe('MobileShell', () => {
     mockUseStructuredSession.mockReturnValue(state);
     renderMobileShell({ sessions: [session], activeSessionId: session.id });
     fireEvent.change(screen.getByLabelText('Command composer'), { target: { value: 'Keep this message' } });
-    act(() => lastStatusBarProps.onComposerAttachmentAdd({ name: 'mine.txt', path: '/work/project/mine.txt' }));
+    await act(async () => { lastStatusBarProps.onComposerAttachmentAdd({ name: 'mine.txt', path: '/work/project/mine.txt' }); });
     const key = Object.keys(localStorage).find(value => value.includes('composerFiles:') && value.includes(session.id));
     const saved = JSON.stringify({ version: 1, sessionId: session.id, items: [{ name: 'saved.txt', path: '/work/project/saved.txt' }] });
     localStorage.setItem(key, saved);
@@ -708,6 +883,7 @@ describe('MobileShell', () => {
     const refresh = vi.fn();
     mockServerQueue = { status: 'available', snapshot: { revision: 1, mode: 'running', holdReason: null, items: [], order: [] }, reason: '', refresh };
     const state = { ...createStructuredSessionState(), isStreaming: true, sendMessage: vi.fn().mockResolvedValue({ accepted: true }) };
+    enqueueServerFollowup.mockClear();
     mockUseStructuredSession.mockReturnValue(state);
     try {
       renderMobileShell({ sessions: [session], activeSessionId: session.id });
@@ -725,6 +901,53 @@ describe('MobileShell', () => {
     }
   });
 
+  it('keeps the draft and asks to retry while the phone cannot yet tell whether a server queue exists mid-turn', async () => {
+    const session = { id: 'ss-phone-queue-unknown', runtime: 'codex', cwd: '/work/project' };
+    mockServerQueue = { status: 'unknown', snapshot: null, reason: '', refresh: () => {} };
+    const state = { ...createStructuredSessionState(), isStreaming: true, sendMessage: vi.fn().mockResolvedValue({ accepted: true }) };
+    enqueueServerFollowup.mockClear();
+    mockUseStructuredSession.mockReturnValue(state);
+    try {
+      renderMobileShell({ sessions: [session], activeSessionId: session.id });
+      fireEvent.change(screen.getByLabelText('Command composer'), { target: { value: 'Then run the tests' } });
+      await act(async () => { await lastStatusBarProps.onComposerSubmit('Then run the tests'); });
+      expect([state.sendMessage.mock.calls.length, enqueueServerFollowup.mock.calls.length, screen.getByLabelText('Command composer').value]).toEqual([0, 0, 'Then run the tests']);
+      expect(screen.getByText('Checking the follow-up queue. Your draft was kept; try again in a moment.')).toBeInTheDocument();
+    } finally {
+      mockServerQueue = { status: 'unavailable', snapshot: null, reason: 'fixture', refresh: () => {} };
+    }
+  });
+
+  it('holds a mid-turn phone message in the tab queue instead of interrupting when the server queue is unavailable', async () => {
+    const session = { id: 'ss-phone-native-queue', runtime: 'codex', cwd: '/work/project' };
+    sessionStorage.clear();
+    const state = { ...createStructuredSessionState(), isStreaming: true, sendMessage: vi.fn().mockResolvedValue({ accepted: true }) };
+    mockUseStructuredSession.mockReturnValue(state);
+    renderMobileShell({ sessions: [session], activeSessionId: session.id });
+    fireEvent.change(screen.getByLabelText('Command composer'), { target: { value: 'Then run the tests' } });
+    await act(async () => { await lastStatusBarProps.onComposerSubmit('Then run the tests'); });
+    const queued = await screen.findByRole('status', { name: 'Queued message' });
+    expect([state.sendMessage.mock.calls.length, queued.textContent.includes('Then run the tests'), screen.getByLabelText('Command composer').value]).toEqual([0, true, '']);
+  });
+
+  it.each([[false, false], [true, true]])('gives the phone Orchestra canvas the approval review controls (cleanup required: %s)', async (requiresCleanup, disabled) => {
+    const session = { id: `ss-phone-orchestra-review-${requiresCleanup}`, runtime: 'codex', cwd: '/work/project' };
+    localStorage.removeItem('terminalV4OrchestraView');
+    const approval = { approvalId: 'ap1', toolName: 'Bash', decisionUncertain: true, toolInput: { command: 'ls' } };
+    const state = { ...createStructuredSessionState(), requiresCleanup, pendingApproval: approval, reviewApproval: vi.fn(),
+      messages: [{ role: 'user', content: withOrchestraInstructions('Fix the UI'), messageId: 'u1' }] };
+    mockUseStructuredSession.mockReturnValue(state);
+    renderMobileShell({ sessions: [session], activeSessionId: session.id });
+    await screen.findByRole('region', { name: 'Orchestra canvas' });
+    fireEvent.click(screen.getByRole('checkbox'));
+    const acknowledge = screen.getByRole('button', { name: 'Acknowledge review' });
+    expect(acknowledge.disabled).toBe(disabled);
+    if (!disabled) {
+      fireEvent.click(acknowledge);
+      expect(state.reviewApproval).toHaveBeenCalledWith(approval);
+    }
+  });
+
   it('checks saved files before mobile send even if the cross-tab event is delayed', async () => {
     setUser({ id: 'mobile-attachment-late-event-fixture' });
     const session = { id: 'ss-phone-attachment-late-event', runtime: 'codex', cwd: '/work/project' };
@@ -732,7 +955,7 @@ describe('MobileShell', () => {
     mockUseStructuredSession.mockReturnValue(state);
     renderMobileShell({ sessions: [session], activeSessionId: session.id });
     fireEvent.change(screen.getByLabelText('Command composer'), { target: { value: 'Keep this message' } });
-    act(() => lastStatusBarProps.onComposerAttachmentAdd({ name: 'mine.txt', path: '/work/project/mine.txt' }));
+    await act(async () => { lastStatusBarProps.onComposerAttachmentAdd({ name: 'mine.txt', path: '/work/project/mine.txt' }); });
     const key = Object.keys(localStorage).find(value => value.includes('composerFiles:') && value.includes(session.id));
     localStorage.setItem(key, JSON.stringify({ version: 1, sessionId: session.id, items: [{ name: 'other.txt', path: '/work/project/other.txt' }] }));
     await act(async () => { await lastStatusBarProps.onComposerSubmit('Keep this message'); });
@@ -740,6 +963,97 @@ describe('MobileShell', () => {
     expect(screen.getByLabelText('Command composer')).toHaveValue('Keep this message');
     expect(screen.getByRole('alert')).toHaveTextContent('changed in another tab');
     act(() => clearTokens(true));
+  });
+
+  it('does not send a stale file selection when another tab wins the lock first', async () => {
+    setUser({ id: 'mobile-attachment-send-lock' });
+    const session = { id: 'ss-phone-attachment-send-lock', runtime: 'codex', cwd: '/work/project' };
+    const state = { ...createStructuredSessionState(), sendMessage: vi.fn().mockResolvedValue({ accepted: true }) };
+    mockUseStructuredSession.mockReturnValue(state);
+    renderMobileShell({ sessions: [session], activeSessionId: session.id });
+    fireEvent.change(screen.getByLabelText('Command composer'), { target: { value: 'Keep this message' } });
+    await act(async () => { lastStatusBarProps.onComposerAttachmentAdd({ name: 'mine.txt', path: '/work/project/mine.txt' }); });
+    let release;
+    withAttachmentWriteLock.mockImplementationOnce(action => new Promise(resolve => { release = () => resolve(action()); }));
+    let sending;
+    act(() => { sending = lastStatusBarProps.onComposerSubmit('Keep this message'); });
+    expect(state.sendMessage).not.toHaveBeenCalled();
+    await act(async () => {});
+    const key = Object.keys(localStorage).find(value => value.includes('composerFiles:') && value.includes(session.id));
+    localStorage.setItem(key, JSON.stringify({ version: 1, sessionId: session.id, items: [{ name: 'theirs.txt', path: '/work/project/theirs.txt' }] }));
+    await act(async () => { release(); await sending; });
+    expect(state.sendMessage).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Command composer')).toHaveValue('Keep this message');
+    expect(screen.getByText('mine.txt')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('changed in another tab');
+    act(() => clearTokens(true));
+  });
+
+  it('starts only one mobile send when the user submits twice while file validation waits', async () => {
+    setUser({ id: 'mobile-attachment-double-send' });
+    const session = { id: 'ss-phone-attachment-double-send', runtime: 'codex', cwd: '/work/project' };
+    const state = { ...createStructuredSessionState(), sendMessage: vi.fn().mockResolvedValue({ accepted: true }) };
+    mockUseStructuredSession.mockReturnValue(state);
+    renderMobileShell({ sessions: [session], activeSessionId: session.id });
+    fireEvent.change(screen.getByLabelText('Command composer'), { target: { value: 'Send once' } });
+    await act(async () => { lastStatusBarProps.onComposerAttachmentAdd({ name: 'mine.txt', path: '/work/project/mine.txt' }); });
+    let release;
+    withAttachmentWriteLock.mockImplementationOnce(action => new Promise(resolve => { release = () => resolve(action()); }));
+    let first, second;
+    act(() => { first = lastStatusBarProps.onComposerSubmit('Send once'); second = lastStatusBarProps.onComposerSubmit('Send once'); });
+    expect(state.sendMessage).not.toHaveBeenCalled();
+    await act(async () => { release(); await Promise.all([first, second]); });
+    expect(state.sendMessage).toHaveBeenCalledTimes(1);
+    expect(state.sendMessage.mock.calls[0][0]).toContain('/work/project/mine.txt');
+    act(() => clearTokens(true));
+  });
+
+  it('keeps a mobile draft if the conversation changes from streaming while validation waits', async () => {
+    setUser({ id: 'mobile-attachment-route-change' });
+    enqueueServerFollowup.mockClear();
+    const session = { id: 'ss-phone-attachment-route-change', runtime: 'codex', cwd: '/work/project' };
+    const state = { ...createStructuredSessionState(), isStreaming: true, sendMessage: vi.fn().mockResolvedValue({ accepted: true }) };
+    mockServerQueue = { status: 'available', snapshot: { revision: 1, order: [] }, refresh: vi.fn() };
+    mockUseStructuredSession.mockReturnValue(state);
+    try {
+      const view = renderMobileShell({ sessions: [session], activeSessionId: session.id });
+      fireEvent.change(screen.getByLabelText('Command composer'), { target: { value: 'Keep this message' } });
+      await act(async () => { lastStatusBarProps.onComposerAttachmentAdd({ name: 'mine.txt', path: '/work/project/mine.txt' }); });
+      let release, sending;
+      withAttachmentWriteLock.mockImplementationOnce(action => new Promise(resolve => { release = () => resolve(action()); }));
+      act(() => { sending = lastStatusBarProps.onComposerSubmit('Keep this message'); });
+      mockUseStructuredSession.mockReturnValue({ ...state, isStreaming: false });
+      view.rerender(<MobileShell sessions={[session]} activeSessionId={session.id} />);
+      await act(async () => { release(); await sending; });
+      expect(state.sendMessage).not.toHaveBeenCalled();
+      expect(enqueueServerFollowup).not.toHaveBeenCalled();
+      expect(screen.getByLabelText('Command composer')).toHaveValue('Keep this message');
+      expect(screen.getByText(/conversation or file selection changed while preparing/i)).toBeInTheDocument();
+    } finally {
+      mockServerQueue = { status: 'unavailable', snapshot: null, reason: 'fixture', refresh: () => {} };
+      act(() => clearTokens(true));
+    }
+  });
+
+  it('does not send from the old environment if the phone switches servers while validation waits', async () => {
+    setUser({ id: 'mobile-attachment-environment-switch' });
+    const session = { id: 'ss-phone-attachment-environment-switch', runtime: 'codex', cwd: '/work/project' };
+    const state = { ...createStructuredSessionState(), sendMessage: vi.fn().mockResolvedValue({ accepted: true }) };
+    mockUseStructuredSession.mockReturnValue(state);
+    try {
+      renderMobileShell({ sessions: [session], activeSessionId: session.id });
+      fireEvent.change(screen.getByLabelText('Command composer'), { target: { value: 'Keep original draft' } });
+      await act(async () => { lastStatusBarProps.onComposerAttachmentAdd({ name: 'mine.txt', path: '/work/project/mine.txt' }); });
+      let release, sending;
+      withAttachmentWriteLock.mockImplementationOnce(action => new Promise(resolve => { release = () => resolve(action()); }));
+      act(() => { sending = lastStatusBarProps.onComposerSubmit('Keep original draft'); });
+      act(() => setActiveEnvironment({ id: 'other-host', capabilities: { agentExecute: true } }));
+      await act(async () => { release(); await sending; });
+      expect(state.sendMessage).not.toHaveBeenCalled();
+      act(() => setActiveEnvironment(null));
+      expect(screen.getByLabelText('Command composer')).toHaveValue('Keep original draft');
+      expect(screen.getByText('mine.txt')).toBeInTheDocument();
+    } finally { act(() => clearTokens(true)); }
   });
 
   it('sends and clears only the current conversation’s attachments', async () => {
@@ -750,9 +1064,9 @@ describe('MobileShell', () => {
     const state = { ...createStructuredSessionState(), sendMessage: vi.fn().mockResolvedValue({ accepted: true }) };
     mockUseStructuredSession.mockReturnValue(state);
     const view = renderMobileShell({ sessions, activeSessionId: sessions[0].id });
-    act(() => lastStatusBarProps.onComposerAttachmentAdd({ name: 'first.txt', path: '/work/one/first.txt' }));
+    await act(async () => { lastStatusBarProps.onComposerAttachmentAdd({ name: 'first.txt', path: '/work/one/first.txt' }); });
     view.rerender(<MobileShell sessions={sessions} activeSessionId={sessions[1].id} />);
-    act(() => lastStatusBarProps.onComposerAttachmentAdd({ name: 'second.txt', path: '/work/two/second.txt' }));
+    await act(async () => { lastStatusBarProps.onComposerAttachmentAdd({ name: 'second.txt', path: '/work/two/second.txt' }); });
     fireEvent.change(screen.getByLabelText('Command composer'), { target: { value: 'Read this' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
     await waitFor(() => expect(screen.queryByText('second.txt')).not.toBeInTheDocument());
@@ -780,6 +1094,16 @@ describe('MobileShell', () => {
     expect(screen.getByLabelText('Command composer')).toHaveValue('Keep this Claude draft');
   });
 
+  it.each(['agy', 'gemini', 'opencode', 'grok'])('uses the structured %s model picker on mobile', async agentId => {
+    const session = { id: `ss-phone-${agentId}`, aiType: agentId.toUpperCase(), cwd: '/work/project', model: 'old-model' };
+    renderMobileShell({ sessions: [session], activeSessionId: session.id });
+    const picker = lastStatusBarProps.composerPrimaryAction;
+    expect(picker).toBeTruthy();
+    expect(picker.props.agentId).toBe(agentId);
+    await act(async () => { await picker.props.onChange({ model: 'new-model', reasoning: '' }); });
+    expect(mockUpdateStructuredSessionSelection).toHaveBeenCalledWith(session.id, { model: 'new-model', reasoning: null });
+  });
+
   it('routes mobile response cancellation to the composer and preserves read-only limits', async () => {
     const state = { ...createStructuredSessionState(), isStreaming: true, isInterrupting: false, requiresCleanup: false };
     mockUseStructuredSession.mockReturnValue(state);
@@ -801,7 +1125,7 @@ describe('MobileShell', () => {
     const sessions = [{ id: 'ss-phone-review', runtime: 'codex', title: 'Review', cwd: '/tmp' }];
     const view = renderMobileShell({ sessions, activeSessionId: 'ss-phone-review' });
     await screen.findByTestId('desktop-conversation-view');
-    expect(lastBrowserReviewOptions).toEqual({ sessionId: 'ss-phone-review', enabled: true, canDecide: true });
+    expect(lastBrowserReviewOptions).toEqual({ sessionId: 'ss-phone-review', enabled: true, canDecide: true, busy: false });
     expect(lastConversationViewProps).toMatchObject({ browserApprovals: browserReviewRequests, onBrowserApprove: decideBrowserReview });
     view.unmount();
     setActiveEnvironment({ id: 'phone-observer', capabilities: {} });
@@ -1011,7 +1335,7 @@ describe('MobileShell', () => {
     expect(screen.getByRole('tab', { selected: true })).toHaveTextContent('Cleanup required');
     fireEvent.change(screen.getByLabelText('Command composer'), { target: { value: 'Keep main phone draft' } });
     fireEvent.click(screen.getByRole('button', { name: 'Open follow-up queue' }));
-    expect(screen.getByRole('dialog', { name: 'Follow-up queue' })).toHaveTextContent('ss-phone-queue');
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Follow-up queue' })).toHaveTextContent('ss-phone-queue'));
     fireEvent.click(screen.getByRole('button', { name: 'Close queue' }));
     expect(screen.getByLabelText('Command composer')).toHaveValue('Keep main phone draft');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();

@@ -36,6 +36,7 @@ it.each([false, true])('launches the selected workspace without a session, prese
     fireEvent.change(await screen.findByLabelText('Username'), { target: { value: R1.username } });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: R1.password } });
     fireEvent.click(screen.getByRole('button', { name: 'Initialize Session' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Filter threads by project', exact: true }));
     fireEvent.click(await screen.findByRole('button', { name: 'Add Project', exact: true }));
     const dialog = await screen.findByRole('dialog', { name: 'Choose project' });
     fireEvent.click(await within(dialog).findByRole('button', { name: 'selected-node-project', exact: true }));

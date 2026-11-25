@@ -1,45 +1,114 @@
-.conversation-activity-group.cc-structured-activity { min-width: 0; margin: 12px 0 16px; color: var(--text-secondary); }
+.conversation-activity-group.cc-structured-activity {
+  min-width: 0;
+  margin: 6px 0 10px;
+  color: var(--text-muted);
+}
 .conversation-activity-group.cc-structured-activity > summary {
   box-sizing: border-box;
-  min-height: 32px;
+  min-height: 30px;
   gap: 8px;
-  border-radius: 6px;
-  font: 13px/1.5 var(--font-ui);
+  margin: 0 -8px;
+  padding: 4px 8px;
+  border-radius: var(--ui-control-radius, 8px);
+  color: var(--text-muted);
+  font: 12.5px/1.45 var(--font-ui);
+  transition: background-color 120ms, color 120ms;
+}
+.conversation-activity-group.cc-structured-activity > summary:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.conversation-activity-group.cc-structured-activity > summary:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
 }
 .cc-structured-activity .activity-summary-text { white-space: normal; overflow-wrap: anywhere; }
-.cc-structured-activity .activity-summary-failed { font: 12px/1.5 var(--font-ui); }
-.cc-structured-activity .conversation-activity-items { min-width: 0; }
+.cc-structured-activity .activity-summary-failed { font: 500 12px/1.5 var(--font-ui); color: var(--error); }
+.cc-structured-activity .conversation-activity-items {
+  min-width: 0;
+  margin: 4px 0 2px 6px;
+  padding: 2px 0 2px 12px;
+  border-left: 1px solid var(--border-subtle);
+}
 @media (pointer: coarse) {
   .conversation-activity-group.cc-structured-activity > summary { min-height: 44px; }
 }
 
-/* T3's "Worked for 2m 30s ›" row: one quiet disclosure per finished turn, with a hairline divider. */
-.conversation-work-group { margin: 8px 0 4px; }
+/* T3's "Worked for 2m 30s ›" row: one quiet muted disclosure per finished turn, with a hairline divider. */
+.conversation-work-group { margin: 10px 0 8px; }
 .conversation-work-toggle {
-  display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 2px 0; border: 0;
-  background: transparent; color: var(--text-secondary); font: 13px/1.5 var(--font-ui); cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  margin-left: -8px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: var(--ui-control-radius, 8px);
+  background: transparent;
+  color: var(--text-muted);
+  font: 500 12.5px/1.4 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 120ms, color 120ms;
 }
-.conversation-work-toggle:hover { color: var(--text-primary); }
+.conversation-work-toggle:hover { background: var(--bg-hover); color: var(--text-primary); }
+.conversation-work-toggle:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
 .conversation-work-chevron { display: inline-block; transition: transform 120ms; }
 .conversation-work-group.open .conversation-work-chevron { transform: rotate(90deg); }
 .conversation-work-group::after { content: ''; display: block; height: 1px; margin-top: 6px; background: var(--border-subtle); }
-.conversation-work-items { padding: 4px 0 0; }
+.conversation-work-items {
+  margin: 6px 0 4px 6px;
+  padding: 2px 0 2px 12px;
+  border-left: 1px solid var(--border-subtle);
+}
 @media (pointer: coarse) { .conversation-work-toggle { min-height: 44px; } }
 
-.structured-reasoning { margin: 8px 0; color: var(--text-secondary); font: 13px/1.6 var(--font-ui); }
-.structured-reasoning-label { display: block; margin-bottom: 2px; color: var(--text-muted); font: 500 12px/1.5 var(--font-ui); }
+.structured-reasoning {
+  margin: 6px 0 10px;
+  padding: 4px 0 4px 12px;
+  border-left: 2px solid var(--border-subtle);
+  color: var(--text-muted);
+  font: 13px/1.55 var(--font-ui);
+}
+.structured-reasoning-label {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--text-muted);
+  font: 500 11.5px/1.4 var(--font-ui);
+}
 .structured-reasoning-text { overflow-wrap: anywhere; }
 .structured-reasoning-text p { margin: 0 0 6px; }
+.structured-reasoning-text p:last-child { margin-bottom: 0; }
 .structured-reasoning-text .lightweight-markdown,
 .structured-reasoning-text .lightweight-markdown :is(p, strong, em, li, h1, h2, h3, h4) { color: inherit; font-size: 13px; }
-.structured-plan { margin: 10px 0; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: 8px; font: 13px/1.6 var(--font-ui); }
-.structured-plan-title { display: block; margin-bottom: 4px; color: var(--text-muted); font: 500 12px/1.5 var(--font-ui); }
-.structured-plan-explanation { margin: 0 0 6px; color: var(--text-secondary); }
-.structured-plan-steps { margin: 0; padding: 0; list-style: none; }
+
+.structured-plan {
+  margin: 10px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--ui-panel-radius, 12px);
+  background: var(--bg-surface);
+  font: 13px/1.55 var(--font-ui);
+}
+.structured-plan-title {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--text-muted);
+  font: 500 12px/1.4 var(--font-ui);
+}
+.structured-plan-explanation { margin: 0 0 8px; color: var(--text-secondary); }
+.structured-plan-steps { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
 .structured-plan-step { display: flex; gap: 8px; color: var(--text-primary); overflow-wrap: anywhere; }
-.structured-plan-step.status-completed { color: var(--text-secondary); }
+.structured-plan-step.status-completed { color: var(--text-muted); }
 .structured-plan-step.status-completed > span:last-child { text-decoration: line-through; }
 .structured-plan-icon { flex: 0 0 1em; color: var(--text-muted); text-align: center; }
 .structured-plan-step.status-inProgress .structured-plan-icon { color: var(--accent-primary); }
 .structured-plan-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.structured-working { margin: 8px 0; color: var(--text-secondary); font: 13px/1.5 var(--font-ui); font-variant-numeric: tabular-nums; }
+
+.structured-working {
+  margin: 8px 0;
+  color: var(--text-muted);
+  font: 12.5px/1.5 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}

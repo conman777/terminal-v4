@@ -183,3 +183,25 @@ describe('useSessionBrowserApprovals session and authority', () => {
     expect(ports.apiFetch).toHaveBeenCalledTimes(1); expect(posts()).toEqual([]);
   });
 });
+
+describe('useSessionBrowserApprovals polling cost', () => {
+  const IDLE_MS = 10000;
+
+  it('checks only every 10s while the agent is idle and nothing is waiting', async () => {
+    requests = [];
+    mount({ ...initial, busy: false }); await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(IDLE_MS - 1); });
+    expect(ports.apiFetch).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(ports.apiFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('checks at once when a run starts, then every 900ms while it runs', async () => {
+    requests = [];
+    const hook = mount({ ...initial, busy: false }); await flush();
+    hook.rerender({ ...initial, busy: true }); await flush();
+    expect(ports.apiFetch).toHaveBeenCalledTimes(2);
+    await poll();
+    expect(ports.apiFetch).toHaveBeenCalledTimes(3);
+  });
+});

@@ -9,6 +9,7 @@ import { AgentModelPicker } from './AgentModelPicker';
 import { serviceTierEntry } from '../utils/agentServiceTier';
 import { ComposerPicker } from './ComposerPicker';
 import { FollowupQueueButton } from './FollowupQueueButton';
+import { ErrorBoundary } from './ErrorBoundary';
 import { ConversationContextButton } from './ConversationContextButton';
 import { DesktopStatusBar } from './DesktopStatusBar';
 import { latestWorkspaceResponse } from '../utils/workspaceResponse';
@@ -26,7 +27,7 @@ import { shouldFallbackToTerminalView } from '../utils/conversationMode';
 import { getAiInitialCommand, getAiTypeOptions, inferSessionAiType } from '../utils/aiProviders';
 import { useReadyAiOptions } from '../hooks/useReadyAiOptions';
 import { getPreferredSessionTopic, isMeaningfulSessionTopic } from '../utils/sessionTopic';
-import { isStructuredSessionId, getStructuredAgentLabel, getComposerPlaceholder } from '../utils/structuredSessions';
+import { isStructuredSessionId, getStructuredAgentLabel, getComposerPlaceholder, getStructuredModelAgentId } from '../utils/structuredSessions';
 import { buildMentionThreads } from './composer-context/mentionThreads';
 import { TerminalAddToChat, useTerminalAddToChat } from './composer-context/TerminalAddToChat';
 import { resolveTerminalOwner } from './composer-context/addToChatState';
@@ -34,20 +35,27 @@ import { useCurrentPullRequest } from '../hooks/useCurrentPullRequest';
 import { parseTerminalRuntimeInfo, resolveForegroundAiType } from '../utils/terminalRuntimeInfo';
 import { ProjectBadge } from './ProjectBadge';
 import { ThreadDetailsCard } from './ThreadDetailsCard';
-import { withAttachedFiles } from '../utils/attachedFiles';
-import { PLAN_MARKER } from '../utils/planMode';
+import { withOrchestraInstructions } from '../utils/orchestraMode';
+import { useOrchestraView } from '../hooks/useOrchestraView';
+import { buildOrchestraGraph } from '../utils/orchestraGraph';
+import { OrchestraMark, OrchestraView } from './OrchestraView';
+import { OrchestraIdeasButton, OrchestraIdeasPanel } from './OrchestraIdeasPanel';
+import { useOrchestraIdeas } from '../hooks/useOrchestraIdeas';
+import { buildOrchestraViewProps } from '../utils/orchestraViewProps';
+import { OrchestraWorkerWatch } from './OrchestraWorkerWatch';
+import { useOrchestraTeam } from '../hooks/useOrchestraTeam';
+import { apiFetch } from '../utils/api';
 import { notifyAgent } from '../utils/agentNotifications';
 import { loadStash, stashDraft, takeStashed } from '../utils/draftStash';
-import { getNativeFollowupQueue, newNativeFollowup } from '../utils/nativeFollowupQueue';
-import { enqueueServerFollowup } from '../utils/serverFollowupQueue';
+import { getNativeFollowupQueue } from '../utils/nativeFollowupQueue';
 import { useServerFollowupQueue } from '../hooks/useServerFollowupQueue';
+import { useStructuredComposerSubmit } from '../hooks/useStructuredComposerSubmit';
 import { dismissLearningNudge, shouldNudgeLearning } from '../utils/learningNudge';
 import { contextMeter } from '../utils/contextUsage';
 import { OpenInEditorRow, PullRequestStatus, ThreadGitActions } from './ThreadCardActions';
 import { ProjectScripts } from './ProjectScripts';
 import { WorkspaceToolsButton } from './WorkspaceToolsButton';
 import { useWorkspaceGitStatus } from '../hooks/useWorkspaceGitStatus';
-import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useInstalledSkills } from '../hooks/useInstalledSkills';
 import { useThreadDrawerTerminal } from '../hooks/useThreadDrawerTerminal';
 import { ThreadTerminalDrawer } from './ThreadTerminalDrawer';
@@ -99,15 +107,7 @@ function getPaneSessionLabel(session) {
   return getPreferredSessionTopic(session.thread?.topic, session.title || 'New session');
 }
 
-const THREAD_DETAILS_KEY = 'tv4ThreadDetailsOpen';
-function readThreadDetailsPreference() {
-  try { return localStorage.getItem(THREAD_DETAILS_KEY) !== 'false'; } catch { return true; }
-}
-function writeThreadDetailsPreference(open) {
-  try { localStorage.setItem(THREAD_DETAILS_KEY, String(open)); } catch { /* preference is optional */ }
-}
-
-export const TerminalPane = memo(function TerminalPane({
+const TerminalPaneContent = function TerminalPaneContent({
   pane,
   isActive,
   isFullscreen,
@@ -123,6 +123,7 @@ export const TerminalPane = memo(function TerminalPane({
   showBrowser = false,
   onToggleBrowser,
   onOpenFiles,
+  onRevealProjectFile,
   onFindInThread,
   onStartThreadWithPrompt,
   onMinimizeMainTerminal,
@@ -138,9 +139,6 @@ export const TerminalPane = memo(function TerminalPane({
   onSetSessionAiType,
   onAddCustomAiProvider,
   onStartWorkspaceTask,
-  onStartProjectChat,
-  projects = [],
-  recentFolders = [],
   onSelectHistorySession,
   onWorkspaceResponseChange,
   desktopAllowTerminalInput = false,
@@ -157,9 +155,17 @@ export const TerminalPane = memo(function TerminalPane({
   const menuRef = useRef(null);
   const sessionTriggerRef = useRef(null);
   const sessionMenuId = useId();
+  const detailsWrapRef = useRef(null);
+  const detailsTriggerRef = useRef(null);
+  const detailsPopoverId = useId();
+  const moreMenuRef = useRef(null);
+  const moreTriggerRef = useRef(null);
+  const moreMenuId = useId();
+  const prevActiveRef = useRef(isActive);
   const [isDragOver, setIsDragOver] = useState(false);
   const [isHeaderDragging, setIsHeaderDragging] = useState(false);
   const [showSessionMenu, setShowSessionMenu] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [threadAction, setThreadAction] = useState(null);
   const [threadRename, setThreadRename] = useState(null);
   const threadActionsRef = useRef(new Map());
@@ -169,9 +175,11 @@ export const TerminalPane = memo(function TerminalPane({
   const [isSessionBusy, setIsSessionBusy] = useState(false);
   const [launchQueued, setLaunchQueued] = useState(false);
   const { value: composerValue, setValue: setComposerValue, revision: composerDraftRevision, clearIfUnchanged: clearComposerDraft, error: composerDraftError, store: composerStore } = useComposerDraft(pane.sessionId);
-  const [composerAttachments, setComposerAttachments, attachmentDraftError, retryAttachmentDraft, restoredAttachments, attachmentConflict, useSavedAttachments, validateAttachmentDraft, getAttachmentSelectionToken, isAttachmentSelectionTokenCurrent] = useComposerFileAttachments(pane.sessionId);
+  const [composerAttachments, setComposerAttachments, attachmentDraftError, retryAttachmentDraft, restoredAttachments, attachmentConflict, useSavedAttachments, validateAttachmentDraft, getAttachmentSelectionToken, isAttachmentSelectionTokenCurrent, attachmentDraftSaving, dispatchWithAttachmentDraft, waitForAttachmentPersistence] = useComposerFileAttachments(pane.sessionId);
   const [composerSubmitting, setComposerSubmitting] = useState(false);
   const composerRequestRef = useRef(null);
+  const composerSessionRef = useRef(pane.sessionId);
+  composerSessionRef.current = pane.sessionId;
   const [modelUpdate, setModelUpdate] = useState(null);
   const modelRequestRef = useRef(null);
   const [viewModeNotice, setViewModeNotice] = useState('');
@@ -205,7 +213,7 @@ export const TerminalPane = memo(function TerminalPane({
     });
   }, []);
 
-  const { activeSessionId, listSessionGitBranches, checkoutSessionGitBranch, sendToSession, sendRawToSession, renameSession, updateThreadMetadata, updateStructuredSessionSelection, updateStructuredSessionAccess, createSession, closeSession, restoreSession } = useTerminalSession();
+  const { activeSessionId, listSessionGitBranches, checkoutSessionGitBranch, sendToSession, sendRawToSession, renameSession, updateThreadMetadata, updateStructuredSessionSelection, updateStructuredSessionAccess, createSession, createStructuredSession, selectSession, closeSession, restoreSession } = useTerminalSession();
 
   const selectableSessions = useMemo(
     () => sessions.filter((session) => !session.thread?.archived && !isCompanionSession(session)),
@@ -235,6 +243,7 @@ export const TerminalPane = memo(function TerminalPane({
   const isStructuredSession = isStructuredSessionId(pane.sessionId);
   const rawInputMode = useSupervisedInputCapability(isStructuredSession, pane.sessionId);
   const isClaudeChat = isStructuredSession && !isManagedConversation && currentSession?.aiType === 'claude';
+  const modelAgentId = getStructuredModelAgentId(currentSession);
   const cwdSession = useRef({ id: pane.sessionId, generation: 0 });
   if (cwdSession.current.id !== pane.sessionId) cwdSession.current = { id: pane.sessionId, generation: cwdSession.current.generation + 1 };
   const cwdGeneration = cwdSession.current.generation;
@@ -243,24 +252,19 @@ export const TerminalPane = memo(function TerminalPane({
   const sessionCwd = isStructuredSession ? currentSession?.cwd || ''
     : currentCwd || currentSession?.cwd || (isActive ? projectInfo?.cwd : '') || '';
   const matchingProjectInfo = !isStructuredSession && sessionCwd && projectInfo?.cwd === sessionCwd ? projectInfo : null;
-  const [detailsOpen, setDetailsOpen] = useState(() => readThreadDetailsPreference());
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  // Wide windows dock the card beside the conversation; narrower ones open it over the content on request.
   const installedSkills = useInstalledSkills(isStructuredSession ? sessionCwd : '');
   const [planMode, setPlanMode] = useState(false);
+  const [orchestraStep, setOrchestraStep] = useState(null);
+  useEffect(() => { setOrchestraStep(null); }, [pane.sessionId]);
   const nativeQueue = useMemo(() => getNativeFollowupQueue(pane.sessionId), [pane.sessionId, composerStore]);
   const { items: queuedMessages, error: queueError } = useSyncExternalStore(nativeQueue.subscribe, nativeQueue.getSnapshot);
   const serverQueue = useServerFollowupQueue(isClaudeChat || isCodexSession ? pane.sessionId : null);
   const [stashed, setStashed] = useState(loadStash);
   useEffect(() => { setPlanMode(false); }, [pane.sessionId]);
-  const detailsDocked = useMediaQuery('(min-width: 1280px)');
-  const [floatingDetailsOpen, setFloatingDetailsOpen] = useState(false);
-  const toggleDetails = useCallback(() => {
-    if (!detailsDocked) { setFloatingDetailsOpen(open => !open); return; }
-    setDetailsOpen(open => { writeThreadDetailsPreference(!open); return !open; });
-  }, [detailsDocked]);
-  const detailsVisible = Boolean(pane.sessionId) && isActive && (detailsDocked ? detailsOpen : floatingDetailsOpen);
-  const threadGit = useWorkspaceGitStatus(sessionCwd, { enabled: detailsVisible });
+  const detailsVisible = Boolean(pane.sessionId) && detailsOpen;
+  const threadGit = useWorkspaceGitStatus(sessionCwd, { enabled: Boolean(pane.sessionId) && (isActive || detailsOpen) });
   const drawerTerminal = useThreadDrawerTerminal({
     threadId: isStructuredSession ? pane.sessionId : null, cwd: sessionCwd, open: drawerOpen && terminalInputAllowed, enabled: terminalInputAllowed,
     sessions, createSession, closeSession, updateThreadMetadata, restoreSession,
@@ -335,6 +339,63 @@ export const TerminalPane = memo(function TerminalPane({
     ...(currentSession?.runtime ? { runtime: currentSession.runtime } : {}),
     ...(currentSession?.status ? { status: currentSession.status, statusSeq: currentSession.statusSeq } : {}),
   });
+  const [orchestraOn, setOrchestraEnabled] = useOrchestraView(pane.sessionId, structuredMessages);
+  const orchestraAvailable = isV4Session || isClaudeChat || isCodexSession;
+  const orchestraActive = orchestraAvailable && orchestraOn;
+  const [ideasOpen, setIdeasOpen] = useState(false);
+  useEffect(() => {
+    if (!orchestraActive) setIdeasOpen(false);
+  }, [orchestraActive, pane.sessionId]);
+  const orchestraIdeas = useOrchestraIdeas({
+    workspacePath: sessionCwd,
+    sessionId: pane.sessionId,
+    currentSession,
+    enabled: orchestraActive && Boolean(sessionCwd),
+    canExecute: sessionInputAllowed && agentExecutionAllowed,
+  });
+  const setOrchestraView = useCallback((enabled) => {
+    setOrchestraEnabled(enabled);
+    if (!enabled) setOrchestraStep(null);
+  }, [setOrchestraEnabled]);
+  const [orchestraTasks, setOrchestraTasks] = useState([]);
+  const orchestraGraph = useMemo(
+    () => (orchestraActive ? buildOrchestraGraph({ messages: structuredMessages, toolCalls: structuredToolCalls, pendingApproval, tasks: orchestraTasks }) : { steps: [], flow: null }),
+    [orchestraActive, structuredMessages, structuredToolCalls, pendingApproval, orchestraTasks]
+  );
+  const sendLeadMessage = useCallback(async (text) => {
+    const result = await structuredSendMessage(text);
+    if (result?.accepted !== true) throw new Error('The lead did not get the team results.');
+  }, [structuredSendMessage]);
+  const orchestraTeam = useOrchestraTeam({
+    lead: currentSession ? { id: currentSession.id, cwd: sessionCwd, accessMode: currentSession.accessMode, provider: currentSession.aiType } : null,
+    messages: structuredMessages, steps: orchestraGraph.steps, sessions, createStructuredSession, sendToSession,
+    updateAccess: updateStructuredSessionAccess, sendLeadMessage, leadBusy: structuredIsStreaming,
+  });
+  const orchestraTeamView = useMemo(() => (orchestraTeam.team ? {
+    members: orchestraTeam.team.members, workers: orchestraTeam.workers, snapshots: orchestraTeam.snapshots, states: orchestraTeam.states,
+    failures: orchestraTeam.failures, onApproveWorker: orchestraTeam.approveWorker, onRetryWorker: orchestraTeam.retryWorker, onOpenWorker: selectSession,
+  } : null), [orchestraTeam.team, orchestraTeam.workers, orchestraTeam.snapshots, orchestraTeam.states, orchestraTeam.failures,
+    orchestraTeam.approveWorker, orchestraTeam.retryWorker, selectSession]);
+  const sendOrchestraReply = useCallback(async (text) => {
+    const result = await structuredSendMessage(withOrchestraInstructions(text, { team: orchestraTeam.team || undefined }));
+    if (result?.completion) await result.completion;
+    if (result?.accepted !== true) throw new Error('Orchestra did not get that. Try again.');
+  }, [structuredSendMessage, orchestraTeam.team]);
+  const orchestraWatchesTasks = orchestraActive && Boolean(sessionCwd) && orchestraGraph.steps.some(step => step.kind === 'branch' && step.source === 'background' && step.tasks.some(task => task.status === 'running'));
+  useEffect(() => {
+    if (!orchestraWatchesTasks) return undefined;
+    const controller = new AbortController();
+    const load = async () => {
+      try {
+        const response = await apiFetch('/api/workspace/tasks?' + new URLSearchParams({ path: sessionCwd }), { signal: controller.signal });
+        const data = await response.json();
+        if (response.ok && Array.isArray(data?.tasks)) setOrchestraTasks(data.tasks.filter(task => task?.parentSessionId === pane.sessionId));
+      } catch { /* the canvas keeps the last known task state */ }
+    };
+    void load();
+    const timer = setInterval(load, 5000);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, [orchestraWatchesTasks, pane.sessionId, sessionCwd]);
   const latestResponse = latestWorkspaceResponse(isStructuredSession ? structuredMessages : turns, isStructuredSession ? structuredIsStreaming : isSessionBusy);
   const composerContext = contextMeter(structuredContextUsage);
   const userTurns = isStructuredSession ? structuredMessages.filter(message => message.role === 'user').length : 0;
@@ -346,6 +407,7 @@ export const TerminalPane = memo(function TerminalPane({
     && !structuredRequiresCleanup && !structuredHistoryOnly && structuredConnectionState === 'online';
   const browserReview = useSessionBrowserApprovals({
     sessionId: pane.sessionId, enabled: isStructuredSession && !isV4Session, canDecide: canReviewBrowser,
+    busy: Boolean(structuredIsStreaming || ['accepted', 'running'].includes(currentSession?.status)),
   });
   const { userImages, sendDraft: sendImageDraft } = useUserImageComposer({
     session: isV4Session ? currentSession : null, active: isStructuredSession,
@@ -384,6 +446,8 @@ export const TerminalPane = memo(function TerminalPane({
   useEffect(() => {
     setIsSessionBusy(false);
     setShowSessionMenu(false);
+    setDetailsOpen(false);
+    setMoreMenuOpen(false);
     setThreadRename(null);
     setThreadAction(threadActionsRef.current.has(pane.sessionId) ? { sessionId: pane.sessionId, pending: true } : null);
     setIsTerminalPanelOpen(false);
@@ -429,6 +493,16 @@ export const TerminalPane = memo(function TerminalPane({
     setViewModeNotice('');
   }, [isSendReady, launchQueued]);
 
+  // Close header popovers when this pane loses focus to another pane
+  useEffect(() => {
+    if (prevActiveRef.current && !isActive) {
+      setDetailsOpen(false);
+      setMoreMenuOpen(false);
+      setShowSessionMenu(false);
+    }
+    prevActiveRef.current = isActive;
+  }, [isActive]);
+
   // Close session menu on outside click
   useEffect(() => {
     if (!showSessionMenu) return;
@@ -440,6 +514,52 @@ export const TerminalPane = memo(function TerminalPane({
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [showSessionMenu]);
+
+  // Close thread details popover on outside click or Escape
+  useEffect(() => {
+    if (!detailsVisible) return;
+    const handleClickOutside = (e) => {
+      if (e.target instanceof Element && e.target.closest('.workspace-tools-overlay, [role="dialog"]')) return;
+      if (detailsWrapRef.current && !detailsWrapRef.current.contains(e.target)) {
+        setDetailsOpen(false);
+      }
+    };
+    const handleKeyDown = (e) => {
+      if (e.defaultPrevented || e.key !== 'Escape') return;
+      if (document.querySelector('.workspace-tools-overlay')) return;
+      e.preventDefault();
+      setDetailsOpen(false);
+      detailsTriggerRef.current?.focus();
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [detailsVisible]);
+
+  // Close more pane actions menu on outside click or Escape
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const handleClickOutside = (e) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e) => {
+      if (e.defaultPrevented || e.key !== 'Escape') return;
+      e.preventDefault();
+      setMoreMenuOpen(false);
+      moreTriggerRef.current?.focus();
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [moreMenuOpen]);
 
   useEffect(() => {
     if (!pane.sessionId) return;
@@ -508,6 +628,8 @@ export const TerminalPane = memo(function TerminalPane({
 
   const handleSessionClick = useCallback((e) => {
     e.stopPropagation();
+    setDetailsOpen(false);
+    setMoreMenuOpen(false);
     setShowSessionMenu(prev => !prev);
   }, []);
 
@@ -685,73 +807,23 @@ export const TerminalPane = memo(function TerminalPane({
     launchAiType(currentAiType);
   }, [currentAiType, launchAiType]);
 
-  const handleComposerSubmit = useCallback(async (text) => {
-    if (attachmentDraftError || !validateAttachmentDraft()) return;
-    if (!pane.sessionId || composerRequestRef.current || !environmentAllows(getActiveEnvironment(), isStructuredSession ? 'agentExecute' : 'terminalInput')) return;
-    if ((isClaudeChat || isCodexSession) && queueError && !queueError.startsWith('The follow-up queue could not be saved')) return;
-    if (queuedMessages.some(item => item.status === 'editing')) return;
-    const trimmed = typeof text === 'string' ? text.trim() : '';
-    const submittedAttachments = composerAttachments;
-    const submittedDraftRevision = composerDraftRevision;
-    const attachmentPaths = submittedAttachments.map(attachment => attachment?.path).filter(path => typeof path === 'string' && path.trim());
-    const payload = isV4Session && userImages ? withAttachedFiles(typeof text === 'string' ? text : '', attachmentPaths)
-      : isStructuredSession ? `${planMode && (isClaudeChat || isCodexSession) ? PLAN_MARKER : ''}${withAttachedFiles(trimmed, attachmentPaths)}`
-        : [attachmentPaths.join(' '), trimmed].filter(Boolean).join(' ').trim();
-    if (!payload.trim() && !(isV4Session && userImages?.items.length)) return;
-    if ((isClaudeChat || isCodexSession) && serverQueue.status === 'unknown' && structuredIsStreaming) {
-      setIsNoticePersistent(true); setViewModeNotice('Checking the follow-up queue. Your draft was kept; try again in a moment.');
-      return;
-    }
-    if ((isClaudeChat || isCodexSession) && serverQueue.status === 'available' && (structuredIsStreaming || serverQueue.snapshot?.order.length)) {
-      const request = {};
-      composerRequestRef.current = request;
-      setComposerSubmitting(true);
-      try {
-        const queued = await enqueueServerFollowup(pane.sessionId, payload);
-        if (composerRequestRef.current !== request) return;
-        clearComposerDraft(submittedDraftRevision, trimmed);
-        setComposerAttachments(current => current.filter(attachment => !submittedAttachments.includes(attachment)));
-        serverQueue.refresh();
-        setIsNoticePersistent(false);
-        setViewModeNotice(queued.mode === 'held' ? 'Queued on the server. The queue is paused: open Queue to resume it.' : 'Queued on the server.');
-      } catch (error) {
-        if (composerRequestRef.current === request) { setIsNoticePersistent(true); setViewModeNotice(error.message || 'Could not queue this message. Your draft was kept.'); }
-      } finally {
-        if (composerRequestRef.current === request) { composerRequestRef.current = null; setComposerSubmitting(false); }
-      }
-      return;
-    }
-    if ((isClaudeChat || isCodexSession) && (structuredIsStreaming || queuedMessages.length)) {
-      if (composerDraftError && queuedMessages.some(item => item.text === payload)) return;
-      const item = newNativeFollowup(payload);
-      if (!nativeQueue.update(current => [...current, item])) return;
-      if (!composerDraftError) clearComposerDraft(submittedDraftRevision, trimmed);
-      setComposerAttachments(current => current.filter(attachment => !submittedAttachments.includes(attachment)));
-      return;
-    }
-    const request = {};
-    composerRequestRef.current = request;
-    setComposerSubmitting(true);
-    try {
-      const result = isV4Session && userImages ? await sendImageDraft(payload)
-        : isStructuredSession ? await structuredSendMessage(payload) : handleChatSend(payload);
-      if (result?.completion) await result.completion;
-      if (composerRequestRef.current !== request) return;
-      if (isStructuredSession && result?.accepted !== true) {
-        setIsNoticePersistent(true); setViewModeNotice('Message was not accepted. Your draft was kept.');
-        return;
-      }
-      if (!result?.draftManaged) {
-        clearComposerDraft(submittedDraftRevision, trimmed);
-        setComposerAttachments(current => current.filter(attachment => !submittedAttachments.includes(attachment)));
-      }
-      setIsNoticePersistent(false); setViewModeNotice(result?.queued ? 'Terminal is still connecting. Command queued.' : '');
-    } catch (error) {
-      if (composerRequestRef.current === request) { setIsNoticePersistent(true); setViewModeNotice(error.message || 'Send failed. Your draft was kept.'); }
-    } finally {
-      if (composerRequestRef.current === request) { composerRequestRef.current = null; setComposerSubmitting(false); }
-    }
-  }, [attachmentDraftError, validateAttachmentDraft, composerAttachments, composerDraftError, composerDraftRevision, clearComposerDraft, handleChatSend, isClaudeChat, isCodexSession, isStructuredSession, isV4Session, nativeQueue, pane.sessionId, planMode, queueError, queuedMessages, serverQueue, structuredIsStreaming, structuredSendMessage, userImages, sendImageDraft, setComposerAttachments]);
+  const { handleComposerSubmit } = useStructuredComposerSubmit({
+    sessionId: pane.sessionId, session: currentSession, planMode, userImages, sendImageDraft, handleChatSend,
+    isStructuredSession, isV4Session, isClaudeChat, isCodexSession, sessionInputAllowed,
+    structured: {
+      isStreaming: structuredIsStreaming, isSending: structuredIsSending, isInterrupting: structuredIsInterrupting,
+      sendMessage: structuredSendMessage, connectionState: structuredConnectionState,
+      historyOnly: structuredHistoryOnly, requiresCleanup: structuredRequiresCleanup,
+    },
+    orchestra: { active: orchestraActive, step: orchestraStep, team: orchestraTeam.team },
+    clearOrchestraStep: () => setOrchestraStep(null),
+    serverQueue, nativeQueue, queuedMessages, queueError,
+    attachments: { items: composerAttachments, setItems: setComposerAttachments, draftError: attachmentDraftError, validate: validateAttachmentDraft, dispatch: dispatchWithAttachmentDraft },
+    draft: { error: composerDraftError, revision: composerDraftRevision, clear: clearComposerDraft },
+    requestRef: composerRequestRef, setSubmitting: setComposerSubmitting,
+    isSessionCurrent: id => composerSessionRef.current === id,
+    notify: (message, { persistent }) => { setIsNoticePersistent(persistent); setViewModeNotice(message); },
+  });
 
   const modelUpdatePending = modelUpdate?.sessionId === pane.sessionId && modelUpdate.pending;
   const modelUpdateError = modelUpdate?.sessionId === pane.sessionId ? modelUpdate.error : '';
@@ -761,7 +833,7 @@ export const TerminalPane = memo(function TerminalPane({
 
   const handleSelectModel = useCallback(async (next) => {
     const sessionId = pane.sessionId;
-    if (!(isCodexSession || isClaudeChat) || !sessionId || modelChangeDisabled || modelRequestRef.current || !next?.model) return;
+    if (!modelAgentId || !sessionId || modelChangeDisabled || modelRequestRef.current || !next?.model) return;
     const serviceTierChanged = next.serviceTier !== undefined && (next.serviceTier ?? null) !== (currentSession?.serviceTier ?? null);
     if (next.model === currentSession?.model && (next.reasoning || '') === (currentSession?.reasoning || '') && !serviceTierChanged) return;
     const request = {};
@@ -775,9 +847,8 @@ export const TerminalPane = memo(function TerminalPane({
     } finally {
       if (modelRequestRef.current === request) modelRequestRef.current = null;
     }
-  }, [currentSession?.model, currentSession?.reasoning, currentSession?.serviceTier, isClaudeChat, isCodexSession, modelChangeDisabled, pane.sessionId, updateStructuredSessionSelection]);
+  }, [currentSession?.model, currentSession?.reasoning, currentSession?.serviceTier, modelAgentId, modelChangeDisabled, pane.sessionId, updateStructuredSessionSelection]);
 
-  const projectPaths = [...new Set([sessionCwd, ...projects.map(project => project.path), ...recentFolders].filter(Boolean))];
 
   const handleStructuredRawSend = useCallback(async (data) => {
     if (!pane.sessionId) return undefined;
@@ -824,33 +895,6 @@ export const TerminalPane = memo(function TerminalPane({
     launchAiType(provider.id, provider.initialCommand);
   }, [launchAiType, onAddCustomAiProvider, onSetSessionAiType, pane.sessionId]);
 
-  useEffect(() => {
-    const head = queuedMessages[0];
-    if (!head || serverQueue.status === 'available') return;
-    if (structuredIsStreaming && head.status === 'waiting') {
-      nativeQueue.update(current => current.map(item => item.id === head.id ? { ...item, status: 'queued' } : item));
-      return;
-    }
-    if (!(isClaudeChat || isCodexSession) || !sessionInputAllowed || structuredHistoryOnly || structuredRequiresCleanup || structuredConnectionState !== 'online') return;
-    if (structuredIsStreaming || head.status !== 'queued') return;
-    if (!nativeQueue.update(current => current[0]?.id === head.id && current[0].status === 'queued'
-      ? current.map(item => item.id === head.id ? { ...item, status: 'sending' } : item) : current)) return;
-    (async () => {
-      let accepted = false;
-      try { accepted = (await structuredSendMessage(head.text))?.accepted === true; } catch { /* Keep an unconfirmed send for review. */ }
-      const saved = nativeQueue.update(current => {
-        const index = current.findIndex(item => item.id === head.id && item.status === 'sending');
-        if (index < 0) return current;
-        const updated = [...current];
-        if (accepted) {
-          updated.splice(index, 1);
-          if (index === 0 && updated[0]?.status === 'queued') updated[0] = { ...updated[0], status: 'waiting' };
-        } else updated[index] = { ...updated[index], status: 'held' };
-        return updated;
-      });
-      if (!saved) nativeQueue.holdLocal(head.id);
-    })();
-  }, [isClaudeChat, isCodexSession, nativeQueue, queuedMessages, serverQueue.status, sessionInputAllowed, structuredConnectionState, structuredHistoryOnly, structuredIsStreaming, structuredRequiresCleanup, structuredSendMessage]);
   const stashCurrentDraft = useCallback(() => {
     if (!composerValue.trim()) return;
     setStashed(stashDraft(composerValue));
@@ -863,10 +907,21 @@ export const TerminalPane = memo(function TerminalPane({
   }, [composerValue, setComposerValue]);
 
   const handleImplementPlan = useCallback(async () => {
+    if (composerRequestRef.current) return;
+    const sessionId = pane.sessionId;
+    const request = {};
+    composerRequestRef.current = request;
+    setComposerSubmitting(true);
     setPlanMode(false);
-    const result = await structuredSendMessage('Implement the plan above.');
-    if (result?.accepted !== true) { setIsNoticePersistent(true); setViewModeNotice('The agent did not accept the request to implement the plan.'); }
-  }, [structuredSendMessage]);
+    try {
+      const result = await structuredSendMessage('Implement the plan above.');
+      if (composerRequestRef.current === request && result?.accepted !== true) { setIsNoticePersistent(true); setViewModeNotice('The agent did not accept the request to implement the plan.'); }
+    } catch (error) {
+      if (composerRequestRef.current === request) { setIsNoticePersistent(true); setViewModeNotice(error.message || 'Unable to implement the plan.'); }
+    } finally {
+      if (composerRequestRef.current === request && composerSessionRef.current === sessionId) { composerRequestRef.current = null; setComposerSubmitting(false); }
+    }
+  }, [pane.sessionId, structuredSendMessage]);
   const handleImplementPlanInNewThread = useCallback(plan => {
     onStartThreadWithPrompt?.(`Implement this plan:\n\n${plan}`, currentSession);
   }, [currentSession, onStartThreadWithPrompt]);
@@ -899,6 +954,10 @@ export const TerminalPane = memo(function TerminalPane({
 
   const handleHeaderDragStart = useCallback((e) => {
     if (!pane.sessionId) return;
+    if (e.target instanceof Element && e.target.closest('.thread-details-card, .ph-more-menu, .ph-session-menu, input, textarea')) {
+      e.preventDefault();
+      return;
+    }
     e.dataTransfer.setData('pane-drag', JSON.stringify({
       paneId: pane.id,
       sessionId: pane.sessionId,
@@ -911,6 +970,27 @@ export const TerminalPane = memo(function TerminalPane({
   const handleHeaderDragEnd = useCallback(() => {
     setIsHeaderDragging(false);
   }, []);
+
+  const composerAccess = currentSession?.accessMode || 'auto-edit';
+  const showsAccess = isClaudeChat || isCodexSession;
+  const composerModelAgentId = isCodexSession ? 'codex' : modelAgentId;
+  const accessInPicker = showsAccess && Boolean(composerModelAgentId);
+  const accessSettings = accessInPicker ? <div className="composer-access-setting">
+    <span className="composer-setting-label">Access</span>
+    <div className="composer-access-options" role="radiogroup" aria-label="Access">
+      {ACCESS_OPTIONS.map(option => <button key={option.value} type="button" role="radio" aria-checked={option.value === composerAccess}
+        data-access={option.value} disabled={modelChangeDisabled} onClick={() => handleSelectAccess(option.value)}>{option.label}</button>)}
+    </div>
+    <p className="composer-access-description">{ACCESS_OPTIONS.find(option => option.value === composerAccess)?.description}</p>
+  </div> : null;
+  const v4ContextUsage = composerContext || { percent: null, tone: 'normal', label: 'Conversation context', detail: 'no usage reported yet' };
+  const headerBranch = threadGit.branch || (!isStructuredSession ? (sessionGitBranchInfo?.currentBranch || matchingProjectInfo?.gitBranch || null) : null);
+  const hasGitDiff = Boolean(threadGit.available && ((threadGit.added || 0) > 0 || (threadGit.removed || 0) > 0));
+  const hasMoreLayoutActions = Boolean(
+    (canSplit && !isFullscreen)
+    || (showPreview && !isFullscreen && onMinimizeMainTerminal)
+    || selectableSessions.length > 1
+  );
 
   return (
     <div
@@ -1014,31 +1094,90 @@ export const TerminalPane = memo(function TerminalPane({
         </div>
 
         <div className="ph-controls" role="group" aria-label="Pane controls">
-          {isStructuredSession && onFindInThread && <button
-            type="button"
-            className="ph-btn"
-            aria-label="Find in thread"
-            title="Find in thread"
-            onClick={event => {
-              event.stopPropagation();
-              const opener = event.currentTarget;
-              opener.focus({ preventScroll: true });
-              if (!isActive) onFocus?.(pane.id);
-              onFindInThread(pane.id, pane.sessionId, opener);
-            }}
-          >
-            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 4 4" /></svg>
-          </button>}
-          {pane.sessionId && <button
-            type="button"
-            className="ph-btn"
-            aria-label="Toggle thread details panel"
-            aria-pressed={detailsVisible}
-            title="Thread details"
-            onClick={event => { event.stopPropagation(); toggleDetails(); }}
-          >
-            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M7 9h10M7 13h10M7 17h6" /></svg>
-          </button>}
+          {orchestraActive && sessionCwd && (
+            <OrchestraIdeasButton
+              count={orchestraIdeas.activeCount}
+              open={ideasOpen}
+              onClick={event => {
+                event.stopPropagation();
+                setIdeasOpen(open => !open);
+              }}
+            />
+          )}
+
+          {pane.sessionId && (
+            <div
+              className="ph-details-wrap"
+              ref={detailsWrapRef}
+              onKeyDown={event => {
+                if (event.key === 'Escape' && detailsVisible) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setDetailsOpen(false);
+                  detailsTriggerRef.current?.focus();
+                }
+              }}
+            >
+              <button
+                ref={detailsTriggerRef}
+                type="button"
+                className={`ph-btn ph-details-trigger${detailsVisible ? ' is-open' : ''}`}
+                aria-label="Toggle thread details panel"
+                aria-expanded={detailsVisible}
+                aria-controls={detailsVisible ? detailsPopoverId : undefined}
+                title={headerBranch ? `Thread details · ${headerBranch}` : 'Thread details'}
+                onClick={event => {
+                  event.stopPropagation();
+                  if (!isActive) onFocus?.(pane.id);
+                  setMoreMenuOpen(false);
+                  setShowSessionMenu(false);
+                  setDetailsOpen(open => !open);
+                }}
+              >
+                <svg aria-hidden="true" className="ph-details-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  {headerBranch ? (
+                    <>
+                      <circle cx="6" cy="5" r="2" />
+                      <circle cx="18" cy="7" r="2" />
+                      <circle cx="6" cy="19" r="2" />
+                      <path d="M6 7v10M18 9a8 8 0 0 1-8 8H6" />
+                    </>
+                  ) : (
+                    <>
+                      <rect x="3" y="4" width="18" height="16" rx="2" />
+                      <path d="M7 9h10M7 13h10M7 17h6" />
+                    </>
+                  )}
+                </svg>
+                <span className="ph-details-label">{headerBranch || 'Thread details'}</span>
+                {hasGitDiff && (
+                  <span className="ph-details-delta">
+                    <span className="ph-details-added">+{threadGit.added.toLocaleString()}</span>
+                    <span className="ph-details-removed">−{threadGit.removed.toLocaleString()}</span>
+                  </span>
+                )}
+              </button>
+
+              {detailsVisible && (
+                <ThreadDetailsCard
+                  id={detailsPopoverId}
+                  popover
+                  machine={environment?.label || environment?.url || 'This server'}
+                  cwd={sessionCwd}
+                  git={threadGit}
+                  onOpenFiles={onOpenFiles ? (path => { setDetailsOpen(false); onOpenFiles(path); }) : undefined}
+                  renderChanges={({ icon, label }) => <WorkspaceToolsButton initialTool="git" ariaLabel="Review changes" icon={icon} label={label}
+                    workspacePath={sessionCwd} currentSessionId={pane.sessionId} onStartTask={onStartWorkspaceTask} />}
+                  editorAction={<OpenInEditorRow cwd={sessionCwd} />}
+                  scriptsAction={sessionCwd && environmentAllows(environment, 'terminalInput') ? <ProjectScripts cwd={sessionCwd} onRun={handleRunScript} /> : null}
+                >
+                  {threadGit.branch && <ThreadGitActions cwd={sessionCwd} branch={threadGit.branch} files={threadGit.files} onChanged={threadGit.refresh} />}
+                  {threadGit.branch && <PullRequestStatus cwd={sessionCwd} branch={threadGit.branch} />}
+                </ThreadDetailsCard>
+              )}
+            </div>
+          )}
+
           {isStructuredSession && <button
             type="button"
             className="ph-btn"
@@ -1049,109 +1188,206 @@ export const TerminalPane = memo(function TerminalPane({
           >
             <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 15h18" /></svg>
           </button>}
-          {onToggleBrowser && <button
-            type="button"
-            className="ph-btn ph-browser-btn"
-            aria-label="Toggle browser pane"
-            aria-pressed={showBrowser}
-            title="Browser"
-            onClick={event => { event.stopPropagation(); onToggleBrowser(); }}
+
+          <div
+            className="ph-more-wrap"
+            ref={moreMenuRef}
+            onKeyDown={event => {
+              if (event.key === 'Escape' && moreMenuOpen) {
+                event.preventDefault();
+                event.stopPropagation();
+                setMoreMenuOpen(false);
+                moreTriggerRef.current?.focus();
+              }
+            }}
           >
-            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M15 4v16" /></svg>
-          </button>}
-          <span className="ph-divider" />
-          {/* Reconnect */}
-          <button
-            type="button"
-            className="ph-btn"
-            onClick={(e) => { e.stopPropagation(); handleRefreshTerminal(); }}
-            title="Reconnect terminal"
-            aria-label="Reconnect terminal"
-          >
-            <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-              <polyline points="21 3 21 9 15 9" />
-            </svg>
-          </button>
+            <button
+              ref={moreTriggerRef}
+              type="button"
+              className={`ph-btn ph-more-btn${moreMenuOpen ? ' is-open' : ''}`}
+              aria-label="More pane actions"
+              aria-expanded={moreMenuOpen}
+              aria-controls={moreMenuOpen ? moreMenuId : undefined}
+              title="More pane actions"
+              onClick={event => {
+                event.stopPropagation();
+                setDetailsOpen(false);
+                setShowSessionMenu(false);
+                setMoreMenuOpen(open => !open);
+              }}
+            >
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                <circle cx="5" cy="12" r="1.8" />
+                <circle cx="12" cy="12" r="1.8" />
+                <circle cx="19" cy="12" r="1.8" />
+              </svg>
+            </button>
 
-          {/* Split buttons */}
-          {canSplit && !isFullscreen && (
-            <>
-
-              <button
-                type="button"
-                className="ph-btn"
-                onClick={(e) => { e.stopPropagation(); onSplit(pane.id, 'horizontal'); }}
-                title="Split side by side"
-                aria-label="Split horizontally"
-              >
-                <svg aria-hidden="true" width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5">
-                  <rect x="1.5" y="2" width="11" height="10" rx="1.5" />
-                  <line x1="7" y1="2" x2="7" y2="12" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                className="ph-btn"
-                onClick={(e) => { e.stopPropagation(); onSplit(pane.id, 'vertical'); }}
-                title="Split top and bottom"
-                aria-label="Split vertically"
-              >
-                <svg aria-hidden="true" width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5">
-                  <rect x="1.5" y="2" width="11" height="10" rx="1.5" />
-                  <line x1="1.5" y1="7" x2="12.5" y2="7" />
-                </svg>
-              </button>
-            </>
-          )}
-
-          {/* Minimize to show preview */}
-          {showPreview && !isFullscreen && onMinimizeMainTerminal && (
-            <>
-
-              <button
-                type="button"
-                className="ph-btn"
-                onClick={(e) => { e.stopPropagation(); onMinimizeMainTerminal(); }}
-                title="Minimize terminal (show browser)"
-                aria-label="Minimize terminal"
-              >
-                <svg aria-hidden="true" width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="1" y="2" width="6" height="10" rx="1" />
-                  <polyline points="8 5 11 7 8 9" />
-                </svg>
-              </button>
-            </>
-          )}
-
-          {/* Fullscreen */}
-          {selectableSessions.length > 1 && (
-            <>
-              <span className="ph-divider" />
-              <button
-                type="button"
-                className="ph-btn"
-                onClick={(e) => { e.stopPropagation(); onFullscreen(pane.id); }}
-                title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-                aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-              >
-                {isFullscreen ? (
-                  <svg aria-hidden="true" width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5">
-                    <polyline points="5 1.5 1.5 1.5 1.5 5" />
-                    <polyline points="9 12.5 12.5 12.5 12.5 9" />
-                    <line x1="1.5" y1="1.5" x2="5.5" y2="5.5" />
-                    <line x1="8.5" y1="8.5" x2="12.5" y2="12.5" />
-                  </svg>
-                ) : (
-                  <svg aria-hidden="true" width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5">
-                    <polyline points="8.5 1.5 12.5 1.5 12.5 5.5" />
-                    <polyline points="5.5 12.5 1.5 12.5 1.5 8.5" />
-                    <line x1="12.5" y1="1.5" x2="8.5" y2="5.5" />
-                    <line x1="1.5" y1="12.5" x2="5.5" y2="8.5" />
-                  </svg>
+            {moreMenuOpen && (
+              <div className="ph-more-menu" id={moreMenuId} role="group" aria-label="More pane actions">
+                {isStructuredSession && onFindInThread && (
+                  <button
+                    type="button"
+                    className="ph-menu-item"
+                    aria-label="Find in thread"
+                    title="Find in thread"
+                    onClick={event => {
+                      event.stopPropagation();
+                      const opener = moreTriggerRef.current || event.currentTarget;
+                      setMoreMenuOpen(false);
+                      opener.focus({ preventScroll: true });
+                      if (!isActive) onFocus?.(pane.id);
+                      onFindInThread(pane.id, pane.sessionId, opener);
+                    }}
+                  >
+                    <svg aria-hidden="true" className="ph-menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 4 4" /></svg>
+                    <span className="ph-menu-title">Find in thread</span>
+                  </button>
                 )}
-              </button>
-            </>
+
+                {onToggleBrowser && (
+                  <button
+                    type="button"
+                    className={`ph-menu-item ph-browser-btn${showBrowser ? ' active' : ''}`}
+                    aria-label="Toggle browser pane"
+                    aria-pressed={showBrowser}
+                    title="Browser"
+                    onClick={event => {
+                      event.stopPropagation();
+                      setMoreMenuOpen(false);
+                      onToggleBrowser();
+                    }}
+                  >
+                    <svg aria-hidden="true" className="ph-menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M15 4v16" /></svg>
+                    <span className="ph-menu-title">Browser</span>
+                    {showBrowser && (
+                      <svg aria-hidden="true" className="ph-menu-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                        <polyline points="20 6 9 17 4 12" />
+                      </svg>
+                    )}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="ph-menu-item"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMoreMenuOpen(false);
+                    handleRefreshTerminal();
+                  }}
+                  title="Reconnect terminal"
+                  aria-label="Reconnect terminal"
+                >
+                  <svg aria-hidden="true" className="ph-menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                    <polyline points="21 3 21 9 15 9" />
+                  </svg>
+                  <span className="ph-menu-title">Reconnect</span>
+                </button>
+
+                {hasMoreLayoutActions && <div className="ph-menu-divider" role="separator" />}
+
+                {canSplit && !isFullscreen && (
+                  <>
+                    <button
+                      type="button"
+                      className="ph-menu-item"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMoreMenuOpen(false);
+                        onSplit(pane.id, 'horizontal');
+                      }}
+                      title="Split side by side"
+                      aria-label="Split horizontally"
+                    >
+                      <svg aria-hidden="true" className="ph-menu-icon" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5">
+                        <rect x="1.5" y="2" width="11" height="10" rx="1.5" />
+                        <line x1="7" y1="2" x2="7" y2="12" />
+                      </svg>
+                      <span className="ph-menu-title">Split side by side</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ph-menu-item"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMoreMenuOpen(false);
+                        onSplit(pane.id, 'vertical');
+                      }}
+                      title="Split top and bottom"
+                      aria-label="Split vertically"
+                    >
+                      <svg aria-hidden="true" className="ph-menu-icon" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5">
+                        <rect x="1.5" y="2" width="11" height="10" rx="1.5" />
+                        <line x1="1.5" y1="7" x2="12.5" y2="7" />
+                      </svg>
+                      <span className="ph-menu-title">Split top and bottom</span>
+                    </button>
+                  </>
+                )}
+
+                {showPreview && !isFullscreen && onMinimizeMainTerminal && (
+                  <button
+                    type="button"
+                    className="ph-menu-item"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMoreMenuOpen(false);
+                      onMinimizeMainTerminal();
+                    }}
+                    title="Minimize terminal (show browser)"
+                    aria-label="Minimize terminal"
+                  >
+                    <svg aria-hidden="true" className="ph-menu-icon" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                      <rect x="1" y="2" width="6" height="10" rx="1" />
+                      <polyline points="8 5 11 7 8 9" />
+                    </svg>
+                    <span className="ph-menu-title">Minimize</span>
+                  </button>
+                )}
+
+                {selectableSessions.length > 1 && !isFullscreen && (
+                  <button
+                    type="button"
+                    className="ph-menu-item"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMoreMenuOpen(false);
+                      onFullscreen(pane.id);
+                    }}
+                    title="Fullscreen"
+                    aria-label="Fullscreen"
+                  >
+                    <svg aria-hidden="true" className="ph-menu-icon" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5">
+                      <polyline points="8.5 1.5 12.5 1.5 12.5 5.5" />
+                      <polyline points="5.5 12.5 1.5 12.5 1.5 8.5" />
+                      <line x1="12.5" y1="1.5" x2="8.5" y2="5.5" />
+                      <line x1="1.5" y1="12.5" x2="5.5" y2="8.5" />
+                    </svg>
+                    <span className="ph-menu-title">Fullscreen</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Exit fullscreen */}
+          {selectableSessions.length > 1 && isFullscreen && (
+            <button
+              type="button"
+              className="ph-btn"
+              onClick={(e) => { e.stopPropagation(); onFullscreen(pane.id); }}
+              title="Exit fullscreen"
+              aria-label="Exit fullscreen"
+            >
+              <svg aria-hidden="true" width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <polyline points="5 1.5 1.5 1.5 1.5 5" />
+                <polyline points="9 12.5 12.5 12.5 12.5 9" />
+                <line x1="1.5" y1="1.5" x2="5.5" y2="5.5" />
+                <line x1="8.5" y1="8.5" x2="12.5" y2="12.5" />
+              </svg>
+            </button>
           )}
 
           {/* Close pane */}
@@ -1176,29 +1412,42 @@ export const TerminalPane = memo(function TerminalPane({
         {isStructuredSession && structuredHistoryOnly && <p role="status" aria-label="Connection recovery" className="remote-readonly-notice">{structuredActionError}</p>}
         {composerDraftError && composerDraftError !== structuredActionError && <p role="alert" className="remote-readonly-notice">{composerDraftError}</p>}
         {attachmentDraftError && <AttachmentDraftStatus error={attachmentDraftError} conflict={attachmentConflict} currentItems={composerAttachments} onRetry={retryAttachmentDraft} onUseSaved={useSavedAttachments} />}
+        {attachmentDraftSaving && <p role="status" className="remote-readonly-notice">Saving file selections…</p>}
         {restoredAttachments && !attachmentDraftError && <p role="status" className="remote-readonly-notice">Restored file selections. Check the files before sending; they may have changed.</p>}
         {modelUpdateError && <p role="alert" className="remote-readonly-notice">{modelUpdateError}</p>}
         {modelUpdatePending && <p role="status" className="remote-readonly-notice">Updating model for the next turn…</p>}
         {!sessionInputAllowed && <p role="status" className="remote-readonly-notice">Read-only access: this device can view this session. Ask its owner to grant input permission.</p>}
-        {detailsVisible && <ThreadDetailsCard
-          floating={!detailsDocked}
-          machine={environment?.label || environment?.url || 'This server'}
-          cwd={sessionCwd}
-          git={threadGit}
-          onOpenFiles={onOpenFiles}
-          renderChanges={({ icon, label }) => <WorkspaceToolsButton initialTool="git" ariaLabel="Review changes" icon={icon} label={label}
-            workspacePath={sessionCwd} currentSessionId={pane.sessionId} onStartTask={onStartWorkspaceTask} />}
-          editorAction={<OpenInEditorRow cwd={sessionCwd} />}
-          scriptsAction={sessionCwd && environmentAllows(environment, 'terminalInput') ? <ProjectScripts cwd={sessionCwd} onRun={handleRunScript} /> : null}
-        >
-          {threadGit.branch && <ThreadGitActions cwd={sessionCwd} branch={threadGit.branch} files={threadGit.files} onChanged={threadGit.refresh} />}
-          {threadGit.branch && <PullRequestStatus cwd={sessionCwd} branch={threadGit.branch} />}
-        </ThreadDetailsCard>}
         {pane.sessionId ? (
           <div className={`terminal-with-status${useTerminalFirstLayout ? ' terminal-first' : ''}`}>
             <div className={`desktop-terminal-stack${isTerminalPanelOpen ? ' terminal-panel-open' : ''}${useTerminalFirstLayout ? ' terminal-first' : ''}`}>
               {/* CliActivityStrip removed — interactive prompts handled in terminal directly */}
-              {!useTerminalFirstLayout && useConversationFirstLayout && (
+              {!useTerminalFirstLayout && useConversationFirstLayout && orchestraActive && (
+                <div className="desktop-conversation-surface">
+                  <ErrorBoundary name="Orchestra view" resetKey={pane.sessionId}>
+                  <OrchestraView {...buildOrchestraViewProps({
+                    sessionId: pane.sessionId, session: currentSession, graph: orchestraGraph, workspacePath: sessionCwd,
+                    structured: { reviewApproval: structuredReviewApproval, requiresCleanup: structuredRequiresCleanup, isInterrupting: structuredIsInterrupting,
+                      isStreaming: structuredIsStreaming, approve: structuredApprove, isApproving: structuredIsApproving, actionError: structuredActionError },
+                    sessionInputAllowed, agentExecutionAllowed, isCodexSession, isClaudeChat,
+                    onSend: sendOrchestraReply, selectedStep: orchestraStep, onSelectStep: setOrchestraStep,
+                    onFileClick: isActive && onRevealProjectFile ? target => onRevealProjectFile({ ...target, paneId: pane.id, desktopId: currentDesktopId }) : undefined,
+                    team: orchestraTeamView,
+                  })} />
+                  </ErrorBoundary>
+                  <OrchestraIdeasPanel
+                    open={ideasOpen}
+                    workspacePath={sessionCwd}
+                    ideas={orchestraIdeas}
+                    canPlan={sessionInputAllowed && agentExecutionAllowed}
+                    onPlanTasks={sendOrchestraReply}
+                    onClose={() => setIdeasOpen(false)}
+                  />
+                </div>
+              )}
+              {orchestraTeam.active && Object.values(orchestraTeam.workers).map(worker => (
+                <OrchestraWorkerWatch key={worker.sessionId} worker={worker} onReport={orchestraTeam.reportWorker} onApprover={orchestraTeam.registerApprover} />
+              ))}
+              {!useTerminalFirstLayout && useConversationFirstLayout && !orchestraActive && (
                 <div className="desktop-conversation-surface">
                   <LazyDesktopConversationView
                     showHeader={!isStructuredSession}
@@ -1211,6 +1460,8 @@ export const TerminalPane = memo(function TerminalPane({
                     onImageUpload={!isV4Session && sessionInputAllowed && environmentAllows(environment, 'fileWrite') && environmentAllows(environment, 'transfer') ? handleImageUpload : undefined}
                     sessionId={pane.sessionId}
                     workspacePath={isStructuredSession ? sessionCwd : ''}
+                    filePreviewVisible={isActive}
+                    onRevealProjectFile={isActive && onRevealProjectFile ? target => onRevealProjectFile({ ...target, paneId: pane.id, desktopId: currentDesktopId }) : undefined}
                     aiType={currentAiType}
                     connectionState={resolvedConnectionState}
                     isSendReady={isStructuredSession ? structuredConnectionState === 'online' : isSendReady}
@@ -1341,6 +1592,7 @@ export const TerminalPane = memo(function TerminalPane({
                 onAddCustomAiCommand={handleAddCustomAiCommand}
                 onLaunchAi={handleLaunchAgent}
                 composerValue={composerValue}
+                composerDraftStore={composerStore}
                 composerAttachments={composerAttachments}
                 attachmentsEnabled
                 skills={installedSkills}
@@ -1354,10 +1606,11 @@ export const TerminalPane = memo(function TerminalPane({
                 onComposerSubmit={handleComposerSubmit}
                 onComposerAttachmentAdd={handleComposerAttachmentAdd}
                 onComposerAttachmentRemove={handleComposerAttachmentRemove}
+                waitForAttachmentPersistence={waitForAttachmentPersistence}
                 getAttachmentSelectionToken={getAttachmentSelectionToken}
                 isAttachmentSelectionTokenCurrent={isAttachmentSelectionTokenCurrent}
                 composerPlaceholder={sessionInputAllowed ? getComposerPlaceholder({ isStructuredSession, session: currentSession, foregroundAiType: currentAiType, customProviders: customAiProviders }) : "Read-only remote session"}
-                composerSubmitDisabled={Boolean(attachmentDraftError) || (isStructuredSession && structuredHistoryOnly) || queuedMessages.some(item => item.status === 'editing')}
+                composerSubmitDisabled={Boolean(attachmentDraftError) || attachmentDraftSaving || (isStructuredSession && structuredHistoryOnly) || queuedMessages.some(item => item.status === 'editing')}
                 composerDisabled={!pane.sessionId || !sessionInputAllowed || composerSubmitting || modelUpdatePending || (isStructuredSession && (structuredIsSending || structuredIsInterrupting))}
                 runtimeInfo={isStructuredSession ? { label: `${getStructuredAgentLabel(currentSession)}${currentSession?.model ? ` · ${currentSession.model}` : ''}` } : runtimeInfo}
                 gitBranches={sessionGitBranchInfo?.branches || []}
@@ -1365,56 +1618,47 @@ export const TerminalPane = memo(function TerminalPane({
                 isLoadingGitBranches={isLoadingGitBranches}
                 isSwitchingGitBranch={isSwitchingGitBranch}
                 onSelectGitBranch={environmentAllows(environment, 'fileWrite') ? handleSelectGitBranch : undefined}
+                showSessionContext={!isStructuredSession}
+                composerContext={isStructuredSession ? composerContext : null}
+                contextControl={isV4Session ? <ConversationContextButton
+                  sessionId={pane.sessionId} active={true} usage={v4ContextUsage}
+                  controlState={structuredControlState}
+                  onStopConversation={sessionInputAllowed ? structuredInterrupt : undefined}
+                  isStopping={structuredIsInterrupting} stopError={structuredControlError}
+                  requiresCleanup={structuredRequiresCleanup}
+                  conversationBusy={Boolean(structuredIsStreaming || ['accepted', 'running'].includes(currentSession?.status))}
+                  readOnly={!sessionInputAllowed}
+                /> : undefined}
                 composerSecondaryAction={(
-                  <div className="status-permission-picker">
-                    {isCodexSession ? <>
-                      <ComposerPicker label="Project" menuTitle="New chat in project" value={sessionCwd} placeholder="Choose project"
-                        className="workspace-start-project-picker" disabled={!onStartProjectChat}
-                        icon={<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /></svg>}
-                        options={projectPaths.map(path => ({ value: path, label: projects.find(project => project.path === path)?.name || path.split(/[\\/]/).filter(Boolean).pop() || path, description: path === sessionCwd ? 'Current conversation' : `Start a new chat in ${path}` }))}
-                        onChange={path => { if (path !== sessionCwd) onStartProjectChat?.(path); }}
-                        action={onStartProjectChat ? { label: 'Browse for project folder', text: 'New chat in another folder…', onClick: () => onStartProjectChat(null) } : undefined} />
-                      <div className="workspace-start-model" aria-busy={modelUpdatePending ? 'true' : undefined}>
-                        <AgentModelPicker compact agentId="codex" syncSelection={false} disabled={modelChangeDisabled}
-                          value={currentSession?.model ? { model: currentSession.model, reasoning: currentSession.reasoning || '', ...serviceTierEntry(currentSession.serviceTier) } : null}
-                          onChange={handleSelectModel} />
-                      </div>
-                    </> : isClaudeChat ? <div className="workspace-start-model" aria-busy={modelUpdatePending ? 'true' : undefined}>
-                        <AgentModelPicker compact agentId="claude" syncSelection={false} disabled={modelChangeDisabled}
-                          value={currentSession?.model ? { model: currentSession.model, reasoning: currentSession.reasoning || '' } : null}
-                          onChange={handleSelectModel} />
-                      </div> : isStructuredSession && <span className="session-composer-context">{getStructuredAgentLabel(currentSession)}{currentSession?.model ? ` · ${currentSession.model}` : ''}</span>}
+                  <div className="status-permission-picker composer-controls">
                     <div className="session-composer-actions">
-                    {(isV4Session || serverQueue.status === 'available') && <FollowupQueueButton sessionId={pane.sessionId} queue={serverQueue} />}
-                    {isV4Session && <ConversationContextButton
-                      sessionId={pane.sessionId} active={true}
-                      controlState={structuredControlState}
-                      onStopConversation={sessionInputAllowed ? structuredInterrupt : undefined}
-                      isStopping={structuredIsInterrupting} stopError={structuredControlError}
-                      requiresCleanup={structuredRequiresCleanup}
-                      conversationBusy={Boolean(structuredIsStreaming || ['accepted', 'running'].includes(currentSession?.status))}
-                      readOnly={!sessionInputAllowed}
-                    />}
-                    {isStructuredSession && <ComposerPicker label="Stashed drafts" menuTitle="Stashed drafts" className="session-stash-picker" placeholder={stashed.length ? `Stash (${stashed.length})` : 'Stash'}
-                      value="" disabled={!stashed.length && !composerValue.trim()}
-                      options={stashed.map(item => ({ value: item.id, label: item.text.slice(0, 60), description: new Date(item.at).toLocaleString() }))}
-                      onChange={restoreStashed}
-                      action={composerValue.trim() ? { label: 'Stash this draft', text: 'Stash this draft', onClick: stashCurrentDraft } : undefined} />}
-                    {(isClaudeChat || isCodexSession) && composerContext && <span className="session-context-meter" role="img" aria-label={`${composerContext.label}: ${composerContext.detail}`} title={composerContext.detail}>
-                      <svg width="14" height="14" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="15" fill="none" stroke="var(--border-default)" strokeWidth="4" /><circle cx="18" cy="18" r="15" fill="none" stroke={composerContext.percent > 85 ? 'var(--error)' : 'var(--accent-primary)'} strokeWidth="4" strokeDasharray={`${composerContext.percent * 0.9425} 94.25`} transform="rotate(-90 18 18)" /></svg>
-                      <span>{composerContext.percent}%</span>
-                    </span>}
-                    {(isClaudeChat || isCodexSession) && <button type="button" className={`session-plan-toggle${planMode ? ' active' : ''}`}
-                      aria-label="Plan mode" aria-pressed={planMode} title="Plan first: the agent proposes a plan without changing anything"
-                      onClick={() => setPlanMode(value => !value)}>
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01" /></svg>
-                      <span>Plan</span>
-                    </button>}
-                    {(isClaudeChat || isCodexSession) && <ComposerPicker label="Access" menuTitle="Access" className="session-access-picker"
-                      value={currentSession?.accessMode || 'auto-edit'} options={ACCESS_OPTIONS}
+                    {showsAccess && (!accessInPicker || composerAccess !== 'auto-edit') && <ComposerPicker label="Access" menuTitle="Access"
+                      className={`session-access-picker composer-access-chip composer-access-chip-${composerAccess}`}
+                      value={composerAccess} options={ACCESS_OPTIONS}
                       disabled={modelChangeDisabled} onChange={handleSelectAccess}
-                      icon={<svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0 1.75 2.5v4.16c0 4.09 2.56 7.8 6.25 9.34 3.69-1.54 6.25-5.25 6.25-9.34V2.5L8 0Zm4.75 6.66c0 3.26-1.93 6.22-4.75 7.62-2.82-1.4-4.75-4.36-4.75-7.62V3.52L8 1.63l4.75 1.89v3.14Z" /></svg>} />}
+                      icon={composerAccess === 'supervised'
+                        ? <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 8V3.2a1 1 0 0 1 2 0V7m0-4.6a1 1 0 0 1 2 0V7m0-3.6a1 1 0 0 1 2 0V8m0-2.6a1 1 0 0 1 2 0V10a5 5 0 0 1-5 5h-.4a4 4 0 0 1-3.2-1.6L1.8 10.6a1 1 0 0 1 1.5-1.3L5 10.6" /></svg>
+                        : <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0 1.75 2.5v4.16c0 4.09 2.56 7.8 6.25 9.34 3.69-1.54 6.25-5.25 6.25-9.34V2.5L8 0Zm4.75 6.66c0 3.26-1.93 6.22-4.75 7.62-2.82-1.4-4.75-4.36-4.75-7.62V3.52L8 1.63l4.75 1.89v3.14Z" /></svg>} />}
+                    {orchestraAvailable && <button type="button" className={`session-plan-toggle session-orchestra-toggle${orchestraOn ? ' active' : ''}`}
+                      aria-label="Orchestra" aria-pressed={orchestraOn} title="Orchestra: the agent asks first, proposes a plan, and delegates tasks you can follow on a canvas"
+                      onClick={() => setOrchestraView(!orchestraOn)}>
+                      <OrchestraMark size={14} className={undefined} />
+                      {orchestraOn && <span>Orchestra</span>}
+                    </button>}
+                    {orchestraActive && orchestraStep && <span className="orchestra-step-chip" title={`Replying to ${orchestraStep.label}`}>
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 4 2.5 7.5 6 11M2.5 7.5H10a3.5 3.5 0 0 1 3.5 3.5v1" /></svg>
+                      <span>{orchestraStep.label}</span>
+                      <button type="button" aria-label="Stop replying to this step" onClick={() => setOrchestraStep(null)}>
+                        <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+                      </button>
+                    </span>}
+                    {(isV4Session || serverQueue.status === 'available') && <FollowupQueueButton sessionId={pane.sessionId} queue={serverQueue} variant="icon" />}
                     </div>
+                    {composerModelAgentId ? <div className="workspace-start-model composer-model-slot" aria-busy={modelUpdatePending ? 'true' : undefined}>
+                      <AgentModelPicker compact composerTrigger agentId={composerModelAgentId} syncSelection={false} disabled={modelChangeDisabled} showSpeed={isCodexSession}
+                        value={currentSession?.model ? { model: currentSession.model, reasoning: currentSession.reasoning || '', ...(isCodexSession ? serviceTierEntry(currentSession.serviceTier) : {}) } : null}
+                        onChange={handleSelectModel} settings={accessSettings} />
+                    </div> : isStructuredSession && <span className="session-composer-context">{getStructuredAgentLabel(currentSession)}{currentSession?.model ? ` · ${currentSession.model}` : ''}</span>}
                   </div>
                 )}
               />
@@ -1434,5 +1678,13 @@ export const TerminalPane = memo(function TerminalPane({
         )}
       </div>
     </div>
+  );
+};
+
+export const TerminalPane = memo(function TerminalPane(props) {
+  return (
+    <ErrorBoundary name="pane" resetKey={props.pane?.sessionId}>
+      <TerminalPaneContent {...props} />
+    </ErrorBoundary>
   );
 });

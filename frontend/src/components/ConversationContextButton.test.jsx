@@ -39,3 +39,18 @@ it('passes the shared Stop and bounded canonical controls through unchanged with
   expect(panelMount.mock.calls.at(-1)[0]).toMatchObject({ onStopConversation: stop, controlState: controls, requiresCleanup: true, stopError: 'Unconfirmed' });
   view.unmount(); expect(stop).not.toHaveBeenCalled();
 });
+it('shows how full the context window is on a composer trigger and offers compaction once it is nearly full', () => {
+  const usage = (percent, tone) => ({ percent, tone, label: `Context ${percent}%`, detail: `${percent} of 100 tokens` });
+  const { rerender } = render(<ConversationContextButton sessionId="ss-context-usage" usage={usage(20, 'normal')} />);
+  const read = () => { const trigger = screen.getByRole('button', { name: 'Open conversation context' }); return [trigger.textContent, trigger.dataset.tone ?? null, trigger.title]; };
+  const normal = read();
+  rerender(<ConversationContextButton sessionId="ss-context-usage" usage={usage(75, 'warning')} />);
+  const warning = read();
+  rerender(<ConversationContextButton sessionId="ss-context-usage" usage={usage(94, 'critical')} />);
+  const critical = read();
+  fireEvent.click(screen.getByRole('button', { name: 'Open conversation context' }));
+  expect([normal, warning, critical, 'usage' in panelMount.mock.calls[0][0]]).toEqual([
+    ['', 'normal', 'Context 20% · 20 of 100 tokens'], ['75%', 'warning', 'Context 75% · 75 of 100 tokens'],
+    ['94% · Compact', 'critical', 'Context 94% · 94 of 100 tokens · Compact to free up space'], false,
+  ]);
+});

@@ -8,9 +8,13 @@ import { setUser } from '../utils/auth';
 import { WorkspaceStartView } from './WorkspaceStartView';
 
 const mocks = vi.hoisted(() => ({ available: false, upload: vi.fn() }));
-vi.mock('../utils/api', () => ({ apiFetch: async url => ({ ok: true, json: async () => String(url).startsWith('/api/agent/catalog')
-  ? { agents: [{ id: 'codex', label: 'Codex', runtime: 'v4', available: mocks.available, status: 'not-installed', capabilities: { structured: true },
-    models: [{ id: 'synthetic-model', label: 'Synthetic model', default: true }] }] } : {} }), uploadScreenshot: (...args) => mocks.upload(...args) }));
+vi.mock('../utils/api', () => ({
+  apiGet: async url => url === '/api/system/doctor' ? { ready: true, checks: [] } : { pullRequest: null },
+  apiFetch: async url => ({ ok: true, json: async () => String(url).startsWith('/api/agent/catalog')
+    ? { agents: [{ id: 'codex', label: 'Codex', runtime: 'v4', available: mocks.available, status: 'not-installed', capabilities: { structured: true },
+      models: [{ id: 'synthetic-model', label: 'Synthetic model', default: true }] }] } : {} }),
+  uploadScreenshot: (...args) => mocks.upload(...args),
+}));
 vi.mock('../contexts/AutocorrectContext', () => ({ useAutocorrect: () => ({ autocorrectEnabled: false, toggleAutocorrect() {} }) }));
 vi.mock('../hooks/useAutocorrectInput', () => ({ useAutocorrectInput: () => ({ handleKeyDown() {}, handleSelectionChange() {} }) }));
 vi.mock('./TerminalMicButton', () => ({ TerminalMicButton: () => null }));
@@ -22,7 +26,7 @@ beforeEach(() => { localStorage.clear(); setUser({ id: 'fixture-user' }); mocks.
 beforeAll(async () => {
   if (!enabled) return;
   css = (await Promise.all(['styles.css', 'ProUI.css', 'WorkspaceShell.css', 'WorkspaceUI.css', 'components/DesktopComposer.css',
-    'components/ComposerPicker.css', 'components/AgentModelPicker.css', 'components/ModelSettingsPopover.css']
+    'components/ComposerPicker.css', 'components/AgentModelPicker.css', 'components/ModelSettingsPopover.css', 'components/WorkspaceStartView.css']
     .map(file => readFile(resolve(process.cwd(), 'src', file), 'utf8')))).join('\n');
   browser = await chromium.launch({ executablePath: await managedChromiumPath(), headless: true });
   await mkdir(evidence, { recursive: true });
@@ -39,7 +43,7 @@ describe.skipIf(!enabled)('workspace launch prerequisites with managed Chromium'
     await waitFor(() => expect(screen.getByRole('button', { name: 'Start task' })).toBeEnabled());
     fireEvent.drop(composer.closest('form'), { dataTransfer: { types: ['Files'], files: [new File(['synthetic'], 'start-image.png', { type: 'image/png' })] } });
     const message = 'Images cannot be attached on this screen. Open a conversation to add images.';
-    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    expect(await screen.findByText(message)).toHaveAttribute('role', 'alert');
     expect(mocks.upload).not.toHaveBeenCalled();
     expect(submit).not.toHaveBeenCalled();
     const markup = view.container.innerHTML;
@@ -49,7 +53,7 @@ describe.skipIf(!enabled)('workspace launch prerequisites with managed Chromium'
       const page = await context.newPage();
       await context.route('**/*', route => route.abort());
       await page.setContent(`<style>${css}</style><main class="environment-shell environment-workspace" style="height:100%">${markup}</main>`);
-      const geometry = await page.getByRole('alert').evaluate(element => {
+      const geometry = await page.getByRole('alert').filter({ hasText: message }).evaluate(element => {
         const r = element.getBoundingClientRect();
         return { fits: r.x >= 0 && r.right <= innerWidth && r.y >= 0 && r.bottom <= innerHeight,
           noHorizontalOverflow: document.documentElement.scrollWidth === innerWidth,

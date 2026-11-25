@@ -278,6 +278,26 @@ describe('useStructuredSession websocket lifecycle', () => {
     vi.restoreAllMocks();
   });
 
+  it('resumes when the network drops while an expired token is being refreshed', async () => {
+    getAccessToken.mockReturnValue('expired-token');
+    isAccessTokenExpired.mockReturnValue(true);
+    let finishRefresh;
+    refreshTokens.mockReturnValue(new Promise(resolve => { finishRefresh = resolve; }));
+    const { unmount } = renderHook(() => useStructuredSession({ sessionId: 'ss-offline-refresh', active: true }));
+    await act(async () => { await Promise.resolve(); });
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    await act(async () => { finishRefresh({ accessToken: 'fresh-token' }); await Promise.resolve(); await Promise.resolve(); });
+    expect(MockWebSocket.instances).toHaveLength(0);
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    expect(MockWebSocket.instances).toHaveLength(1);
+    unmount();
+    vi.restoreAllMocks();
+  });
+
   it('keeps observer history visible while refusing prompts, approvals and interruption', async () => {
     setActiveEnvironment({id:'observer',capabilities:{}});
     const {result}=renderHook(()=>useStructuredSession({sessionId:'ss-observer',active:true}));

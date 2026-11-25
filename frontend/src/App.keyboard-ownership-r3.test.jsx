@@ -56,7 +56,7 @@ function deletedIds() {
 }
 it('same-task native focus in B followed by fullscreen shows B', async () => {
   const view = await openWorkspace(true);
-  const button = view.container.querySelector('[data-pane-host="pane-2"] [aria-label="Reconnect terminal"]');
+  const button = view.container.querySelector('[data-pane-host="pane-2"] [aria-label="More pane actions"]');
   act(() => {
     button.focus();
     button.dispatchEvent(new KeyboardEvent('keydown', {key:'\\', metaKey:true, bubbles:true, cancelable:true}));
@@ -65,7 +65,9 @@ it('same-task native focus in B followed by fullscreen shows B', async () => {
 });
 it('Escape from foreground Resources preserves background fullscreen ownership', async () => {
   const view = await openWorkspace(true);
-  fireEvent.click(view.container.querySelector('[data-pane-host="pane-2"] [aria-label="Fullscreen"]'));
+  const pane2 = view.container.querySelector('[data-pane-host="pane-2"]');
+  fireEvent.click(pane2.querySelector('[aria-label="More pane actions"]'));
+  fireEvent.click(pane2.querySelector('[aria-label="Fullscreen"]'));
   expect(observedLayout.current.fullscreenPaneId).toBe('pane-2');
   fireEvent.click(screen.getByRole('button',{name:'Settings',exact:true}));
   fireEvent.click(await screen.findByRole('button',{name:'Processes',exact:true}));

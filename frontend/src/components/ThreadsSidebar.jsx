@@ -10,12 +10,12 @@ import { projectNameFromPath } from '../utils/projectBadge';
 import { isSettledThread, isSnoozedThread } from '../utils/threadLifecycle';
 import { applyProjectOrder, moveRelative, stepTarget } from '../utils/threadOrder';
 import { useThreadOrder } from '../hooks/useThreadOrder';
+import { useSidebarProjectFolders } from '../utils/sidebarPreferences';
 import { useSnoozeExpiry } from '../hooks/useSnoozeExpiry';
 import ThreadLineageDialog from './ThreadLineageDialog';
 import './ThreadRelations.css';
 import './ThreadsSidebar.css';
 import { WorkspaceToolsButton } from './WorkspaceToolsButton';
-import { WorkspaceProfileButton } from './WorkspaceProfileButton';
 import { ThreadsAppsMenu, ThreadsProjectFilter } from './ThreadsSidebarMenus';
 
 function matchesSessionQuery(session, normalizedQuery) {
@@ -104,21 +104,28 @@ export default function ThreadsSidebar({
   onToggleFileManager,
   serverControl = null,
   logout,
+  projectFolders,
 }) {
+  const savedProjectFolders = useSidebarProjectFolders();
+  const showProjectFolders = typeof projectFolders === 'boolean' ? projectFolders : savedProjectFolders;
   const [showArchived, setShowArchived] = useState(false);
+  const [openShelves, setOpenShelves] = useState(() => ({ working: false, snoozed: false, settled: false }));
+  const [collapsedProjects, setCollapsedProjects] = useState(() => new Set());
   const [searchQuery, setSearchQuery] = useState('');
   const [projectFilter, setProjectFilter] = useState(null);
   const [historySearch, setHistorySearch] = useState({ rows: [], loading: false, error: '' });
   const accountMenuRef = useRef(null);
   const searchRef = useRef(null);
   const threadNodesRef = useRef(new Map());
+  const projectTogglesRef = useRef(new Map());
   const restoreThreadFocusRef = useRef(null);
   useLayoutEffect(() => {
-    const id = restoreThreadFocusRef.current;
+    const request = restoreThreadFocusRef.current;
     restoreThreadFocusRef.current = null;
-    if (id && document.activeElement === document.body) {
-      const target = threadNodesRef.current.get(id)?.querySelector('.threads-session-select');
-      if (target) target.focus();
+    if (request && document.activeElement === document.body) {
+      const target = threadNodesRef.current.get(request.sessionId)?.querySelector('.threads-session-select')
+        || projectTogglesRef.current.get(request.projectKey);
+      target?.focus();
     }
   });
   useEffect(() => {
@@ -241,11 +248,77 @@ export default function ThreadsSidebar({
   });
   const workingIds = new Set(workingSessions.map(session => session.id));
 
-  const branchPaths = useMemo(() => [...recentSessions, ...filteredPinnedSessions].map(session => session.cwd || session.thread?.projectPath), [recentSessions, filteredPinnedSessions]);
+  const branchPaths = useMemo(() => [
+    ...recentSessions.map(session => session.cwd || session.thread?.projectPath),
+    ...filteredPinnedSessions.map(session => session.cwd || session.thread?.projectPath),
+    ...visibleProjectGroups.map(group => group.projectPath),
+  ], [recentSessions, filteredPinnedSessions, visibleProjectGroups]);
   const branches = useProjectBranches(branchPaths);
 
+  const mainRecentSessions = recentSessions.filter(session => !snoozedIds.has(session.id) && !settledIds.has(session.id) && !workingIds.has(session.id));
+  const groupedRecentProjects = useMemo(() => {
+    const byPath = new Map();
+    for (const group of visibleProjectGroups) {
+      if (projectFilter && group.normalizedPath !== projectFilter) continue;
+      if (normalizedQuery && !matchesGroupQuery(group, normalizedQuery)) continue;
+      byPath.set(group.normalizedPath || '__ungrouped__', {
+        key: group.normalizedPath || '__ungrouped__',
+        projectName: group.projectName || projectNameFromPath(group.projectPath) || 'Threads',
+        projectPath: group.projectPath || '',
+        sessions: [],
+        latestActivity: 0,
+      });
+    }
+    for (const session of mainRecentSessions) {
+      const pathKey = sessionProjectPath(session) || '__ungrouped__';
+      if (!byPath.has(pathKey)) {
+        const rawPath = session.thread?.projectPath || session.groupPath || session.cwd || '';
+        byPath.set(pathKey, {
+          key: pathKey,
+          projectName: projectNames.get(pathKey) || projectNameFromPath(rawPath) || 'Threads',
+          projectPath: rawPath,
+          sessions: [],
+          latestActivity: 0,
+        });
+      }
+      const entry = byPath.get(pathKey);
+      entry.sessions.push(session);
+      const time = activityTime(session);
+      if (time > entry.latestActivity) entry.latestActivity = time;
+    }
+    return [...byPath.values()]
+      .filter(entry => entry.sessions.length > 0 || (!normalizedQuery && entry.projectPath))
+      .sort((a, b) => b.latestActivity - a.latestActivity);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleProjectGroups, mainRecentSessions, projectFilter, normalizedQuery, projectNames]);
+
+  const activeProjectKey = groupedRecentProjects.find(group => group.sessions.some(session => session.id === activeSessionId))?.key;
+  useLayoutEffect(() => {
+    if (!activeProjectKey) return;
+    setCollapsedProjects(previous => {
+      if (!previous.has(activeProjectKey)) return previous;
+      const next = new Set(previous);
+      next.delete(activeProjectKey);
+      return next;
+    });
+  }, [activeProjectKey, activeSessionId]);
+
+  const toggleProjectCollapsed = key => {
+    setCollapsedProjects(previous => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
   const visibleSessionCount = new Set([...filteredPinnedSessions, ...recentSessions, ...filteredArchivedSessions].map(session => session.id)).size;
+  const workingExpanded = Boolean(normalizedQuery) || openShelves.working || workingSessions.some(session => session.id === activeSessionId);
+  const snoozedExpanded = Boolean(normalizedQuery) || openShelves.snoozed || snoozedSessions.some(session => session.id === activeSessionId);
+  const settledExpanded = Boolean(normalizedQuery) || openShelves.settled || settledSessions.some(session => session.id === activeSessionId);
   const archivedExpanded = Boolean(normalizedQuery) || showArchived;
+  const hasAnyShelf = workingSessions.length > 0 || snoozedSessions.length > 0 || settledSessions.length > 0 || filteredArchivedSessions.length > 0;
+  const toggleShelf = key => setOpenShelves(previous => ({ ...previous, [key]: !previous[key] }));
   const hasAnyThread = recentSessions.length + filteredPinnedSessions.length + filteredArchivedSessions.length > 0;
 
   const [archivedNotice, setArchivedNotice] = useState(null);
@@ -263,12 +336,13 @@ export default function ThreadsSidebar({
   const allKnownSessions = useMemo(() => [...new Map([
     ...visibleProjectGroups.flatMap(group => group.allSessions), ...pinnedSessions, ...archivedSessions,
   ].map(session => [session.id, session])).values()], [visibleProjectGroups, pinnedSessions, archivedSessions]);
+  const relatedSession = allKnownSessions.find(session => session.id === relatedFor);
 
   const commitMove = (session, path, targetId, after) => {
     const current = applyProjectOrder(allKnownSessions.filter(item => !item.thread?.archived && sessionProjectPath(item) === path).sort((a, b) => activityTime(b) - activityTime(a)), threadOrder.orders, sessionProjectPath).map(item => item.id);
     const next = moveRelative(current, session.id, targetId, after);
     if (!next) return Promise.resolve({ ok: true });
-    restoreThreadFocusRef.current = session.id;
+    restoreThreadFocusRef.current = { sessionId: session.id, projectKey: path };
     setMoveAnnouncement(`Moved ${session.thread?.topic || session.title || 'thread'} to position ${next.indexOf(session.id) + 1} of ${next.length}`);
     return threadOrder.reorder(path, next);
   };
@@ -332,7 +406,9 @@ export default function ThreadsSidebar({
           const previous = threadNodesRef.current.get(session.id);
           if (node) threadNodesRef.current.set(session.id, node);
           else {
-            if (previous?.contains(document.activeElement)) restoreThreadFocusRef.current = session.id;
+            if (previous?.contains(document.activeElement)) {
+              restoreThreadFocusRef.current = { sessionId: session.id, projectKey: path || '__ungrouped__' };
+            }
             threadNodesRef.current.delete(session.id);
           }
         }}
@@ -378,16 +454,20 @@ export default function ThreadsSidebar({
         <button type="button" onClick={threadOrder.clearError}>Dismiss</button>
       </div>}
       <div className="threads-sr-only" aria-live="polite">{moveAnnouncement}</div>
-      {relatedFor && allKnownSessions.some(session => session.id === relatedFor) && <ThreadLineageDialog
-        session={allKnownSessions.find(session => session.id === relatedFor)}
+      {relatedFor && relatedSession && <ThreadLineageDialog
+        session={relatedSession}
         sessions={allKnownSessions}
         onOpen={onSelectSession}
-        onClose={() => { restoreThreadFocusRef.current = relatedFor; setRelatedFor(null); }}
+        onClose={() => {
+          restoreThreadFocusRef.current = { sessionId: relatedFor, projectKey: sessionProjectPath(relatedSession) || '__ungrouped__' };
+          setRelatedFor(null);
+        }}
       />}
       {!isCollapsed && (
         <div className="pro-sidebar-panel">
           <div className="pro-sidebar-header">
             <button className="pro-sidebar-brand" type="button" aria-label="Terminal v4 home" onClick={onOpenWorkspaceStart}>
+              <span className="pro-sidebar-brand-mark" aria-hidden="true">V4</span>
               <span className="pro-sidebar-kicker">Terminal v4</span>
             </button>
             <div className="pro-sidebar-header-actions">
@@ -402,36 +482,32 @@ export default function ThreadsSidebar({
           </div>
 
           <div className="pro-sidebar-toolbar">
-            <div className="pro-sidebar-search">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <circle cx="11" cy="11" r="8" />
-                <path d="m21 21-4.35-4.35" />
-              </svg>
-              <input
-                ref={searchRef}
-                type="text"
-                maxLength={256}
-                value={searchQuery}
-                onChange={(event) => { setSearchQuery(event.target.value); }}
-                onKeyDown={event => { if (event.key === 'Escape') setSearchQuery(''); }}
-                placeholder="Search"
-                aria-label="Search threads"
-              />
-              {searchQuery && <button className="pro-sidebar-search-clear" type="button" aria-label="Clear search" title="Clear search" onClick={() => { setSearchQuery(''); searchRef.current?.focus(); }}>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
-              </button>}
+            <div className="pro-sidebar-toolbar-row">
+              <div className="pro-sidebar-search">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8" />
+                  <path d="m21 21-4.35-4.35" />
+                </svg>
+                <input
+                  ref={searchRef}
+                  type="text"
+                  maxLength={256}
+                  value={searchQuery}
+                  onChange={(event) => { setSearchQuery(event.target.value); }}
+                  onKeyDown={event => { if (event.key === 'Escape') setSearchQuery(''); }}
+                  placeholder="Search threads…"
+                  aria-label="Search threads"
+                />
+                {searchQuery && <button className="pro-sidebar-search-clear" type="button" aria-label="Clear search" title="Clear search" onClick={() => { setSearchQuery(''); searchRef.current?.focus(); }}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+                </button>}
+              </div>
+              <ThreadsProjectFilter projects={visibleProjectGroups} selectedPath={projectFilter} onSelectPath={setProjectFilter}
+                onCreateSession={onCreateSession} onCloseProject={onCloseProject} onAddProject={onAddProject} />
+              <button className="pro-toolbar-icon pro-sidebar-new-thread" type="button" onClick={() => (onOpenWorkspaceStart || onCreateSession)?.()} aria-label="New thread" title="New thread">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
+              </button>
             </div>
-            <ThreadsProjectFilter projects={visibleProjectGroups} selectedPath={projectFilter} onSelectPath={setProjectFilter}
-              onCreateSession={onCreateSession} onCloseProject={onCloseProject} />
-            {onAddProject && <button className="pro-toolbar-icon" type="button" onClick={onAddProject} title="Add project" aria-label="Add Project">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2Z" /><path d="M12 11v5M9.5 13.5h5" /></svg>
-            </button>}
-            {onCreateTerminal && <button className="pro-toolbar-icon" type="button" onClick={onCreateTerminal} aria-label="New terminal" title="New terminal">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m4 6 6 6-6 6m9 1h7" /></svg>
-            </button>}
-            <button className="pro-toolbar-icon" type="button" onClick={() => (onOpenWorkspaceStart || onCreateSession)?.()} aria-label="New thread" title="New thread">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
-            </button>
           </div>
 
           <div className="pro-sidebar-tree threads-card-list" aria-label={sessionLoadError ? 'Thread list may be incomplete' : `${visibleSessionCount} ${visibleSessionCount === 1 ? 'thread' : 'threads'}`}>
@@ -456,39 +532,134 @@ export default function ThreadsSidebar({
               </div>
             )}
 
-            {workingSessions.length > 0 && <section className="pro-tree-section threads-working" aria-label="Working threads">
-              <div className="pro-section-title">Working ({workingSessions.length})</div>
-              {workingSessions.map(renderCard)}
-            </section>}
-
             <div className="pro-tree-section threads-recent">
-              {recentSessions.filter(session => !snoozedIds.has(session.id) && !settledIds.has(session.id) && !workingIds.has(session.id)).map(renderCard)}
+              {showProjectFolders ? <>
+              {groupedRecentProjects.map(group => {
+                const expanded = Boolean(normalizedQuery) || !collapsedProjects.has(group.key);
+                const groupBranch = group.projectPath ? branches?.[group.projectPath] || '' : '';
+                return (
+                  <section key={group.key} className="threads-project-group" aria-label={group.projectName}>
+                    <div className="threads-project-group-header">
+                      <button
+                        type="button"
+                        className="threads-project-group-toggle"
+                        ref={node => {
+                          if (node) projectTogglesRef.current.set(group.key, node);
+                          else projectTogglesRef.current.delete(group.key);
+                        }}
+                        aria-expanded={expanded}
+                        onClick={() => toggleProjectCollapsed(group.key)}
+                      >
+                        <span className={`threads-project-chevron${expanded ? ' expanded' : ''}`} aria-hidden="true">
+                          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m9 6 6 6-6 6" /></svg>
+                        </span>
+                        <span className="threads-project-group-name" title={group.projectPath || group.projectName}>{group.projectName}</span>
+                        {groupBranch && <span className="threads-project-group-branch" title={groupBranch}>{groupBranch}</span>}
+                      </button>
+                      {group.projectPath && onCreateSession && (
+                        <button
+                          type="button"
+                          className="threads-project-group-add"
+                          aria-label={`Start thread in ${group.projectName}`}
+                          title={`New thread in ${group.projectName}`}
+                          onClick={() => onCreateSession(group.projectPath)}
+                        >
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
+                        </button>
+                      )}
+                    </div>
+                    {expanded && group.sessions.length > 0 && (
+                      <div className="threads-project-group-list">
+                        {group.sessions.map(renderCard)}
+                      </div>
+                    )}
+                  </section>
+                );
+              })}
+              </> : mainRecentSessions.map((session, index) => renderCard(session, index, mainRecentSessions))}
               {!hasAnyThread && !sessionLoadError && sessionsLoading && <div className="pro-empty-state" role="status">Loading threads…</div>}
               {!hasAnyThread && !sessionLoadError && !sessionsLoading && <div className="pro-empty-state">{normalizedQuery ? 'No matching thread names or projects' : projectFilter ? 'No matching threads' : 'No threads yet'}</div>}
             </div>
 
-            {snoozedSessions.length > 0 && <section className="pro-tree-section threads-snoozed" aria-label="Snoozed threads">
-              <div className="pro-section-title">Snoozed</div>
-              {snoozedSessions.map(renderCard)}
-            </section>}
+            {hasAnyShelf && (
+              <div className="threads-lifecycle-shelves">
+                {workingSessions.length > 0 && (
+                  <section className="pro-tree-section threads-shelf threads-working" aria-label="Working threads">
+                    <button
+                      className="pro-section-title pro-section-disclosure threads-shelf-toggle"
+                      type="button"
+                      aria-label={`Working (${workingSessions.length})`}
+                      aria-expanded={workingExpanded}
+                      onClick={() => toggleShelf('working')}
+                    >
+                      <span className={`threads-project-chevron ${workingExpanded ? 'expanded' : ''}`} aria-hidden="true"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m9 6 6 6-6 6" /></svg></span>
+                      <span className="threads-shelf-dot threads-shelf-dot-working" aria-hidden="true" />
+                      <span className="threads-shelf-label">Working</span>
+                      <span className="threads-shelf-count">{workingSessions.length}</span>
+                    </button>
+                    {!workingExpanded && (
+                      <div className="threads-shelf-preview" aria-hidden="true">
+                        {workingSessions[0]?.thread?.topic || workingSessions[0]?.title || 'Running in background…'}
+                        {workingSessions.length > 1 ? ` +${workingSessions.length - 1}` : ''}
+                      </div>
+                    )}
+                    {workingExpanded && <div className="threads-shelf-list">{workingSessions.map(renderCard)}</div>}
+                  </section>
+                )}
 
-            {settledSessions.length > 0 && <section className="pro-tree-section threads-settled" aria-label="Settled threads">
-              <div className="pro-section-title">Settled</div>
-              {settledSessions.map(renderCard)}
-            </section>}
+                {snoozedSessions.length > 0 && (
+                  <section className="pro-tree-section threads-shelf threads-snoozed" aria-label="Snoozed threads">
+                    <button
+                      className="pro-section-title pro-section-disclosure threads-shelf-toggle"
+                      type="button"
+                      aria-label={`Snoozed (${snoozedSessions.length})`}
+                      aria-expanded={snoozedExpanded}
+                      onClick={() => toggleShelf('snoozed')}
+                    >
+                      <span className={`threads-project-chevron ${snoozedExpanded ? 'expanded' : ''}`} aria-hidden="true"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m9 6 6 6-6 6" /></svg></span>
+                      <svg className="threads-shelf-icon threads-shelf-icon-snoozed" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true"><circle cx="12" cy="12" r="9" /><polyline points="12 7 12 12 15 14" /></svg>
+                      <span className="threads-shelf-label">Snoozed</span>
+                      <span className="threads-shelf-count">{snoozedSessions.length}</span>
+                    </button>
+                    {snoozedExpanded && <div className="threads-shelf-list">{snoozedSessions.map(renderCard)}</div>}
+                  </section>
+                )}
 
-            {filteredArchivedSessions.length > 0 && (
-              <div className="pro-tree-section threads-archived">
-                <button
-                  className="pro-section-title pro-section-disclosure"
-                  type="button"
-                  aria-expanded={archivedExpanded}
-                  onClick={() => setShowArchived((current) => !current)}
-                >
-                  <span className={`threads-project-chevron ${archivedExpanded ? 'expanded' : ''}`} aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="m9 6 6 6-6 6" /></svg></span>
-                  Archived ({filteredArchivedSessions.length})
-                </button>
-                {archivedExpanded && <div className="pro-archived-list">{filteredArchivedSessions.map(renderCard)}</div>}
+                {settledSessions.length > 0 && (
+                  <section className="pro-tree-section threads-shelf threads-settled" aria-label="Settled threads">
+                    <button
+                      className="pro-section-title pro-section-disclosure threads-shelf-toggle"
+                      type="button"
+                      aria-label={`Settled (${settledSessions.length})`}
+                      aria-expanded={settledExpanded}
+                      onClick={() => toggleShelf('settled')}
+                    >
+                      <span className={`threads-project-chevron ${settledExpanded ? 'expanded' : ''}`} aria-hidden="true"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m9 6 6 6-6 6" /></svg></span>
+                      <svg className="threads-shelf-icon threads-shelf-icon-settled" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true"><circle cx="12" cy="12" r="9" /><polyline points="9 12 11 14 15 10" /></svg>
+                      <span className="threads-shelf-label">Settled</span>
+                      <span className="threads-shelf-count">{settledSessions.length}</span>
+                    </button>
+                    {settledExpanded && <div className="threads-shelf-list">{settledSessions.map(renderCard)}</div>}
+                  </section>
+                )}
+
+                {filteredArchivedSessions.length > 0 && (
+                  <div className="pro-tree-section threads-shelf threads-archived">
+                    <button
+                      className="pro-section-title pro-section-disclosure threads-shelf-toggle"
+                      type="button"
+                      aria-label={`Archived (${filteredArchivedSessions.length})`}
+                      aria-expanded={archivedExpanded}
+                      onClick={() => setShowArchived((current) => !current)}
+                    >
+                      <span className={`threads-project-chevron ${archivedExpanded ? 'expanded' : ''}`} aria-hidden="true"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m9 6 6 6-6 6" /></svg></span>
+                      <svg className="threads-shelf-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1" /><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8" /><line x1="10" y1="12" x2="14" y2="12" /></svg>
+                      <span className="threads-shelf-label">Archived</span>
+                      <span className="threads-shelf-count">{filteredArchivedSessions.length}</span>
+                    </button>
+                    {archivedExpanded && <div className="pro-archived-list threads-shelf-list">{filteredArchivedSessions.map(renderCard)}</div>}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -496,20 +667,23 @@ export default function ThreadsSidebar({
       )}
 
       {!isCollapsed && <footer className="pro-sidebar-footer">
-        <button className="pro-sidebar-icon-btn" type="button" onClick={onOpenSettings} aria-label="Settings" title="Settings">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+        <button className="pro-toolbar-icon pro-sidebar-settings-btn" type="button" onClick={onOpenSettings} aria-label="Settings" title="Settings">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
           </svg>
         </button>
-        {workspacePath && <WorkspaceToolsButton iconOnly label="Project tools" workspacePath={workspacePath} currentSessionId={currentSessionId} latestAssistantText={latestAssistantText} readLatestAssistantText={readLatestAssistantText} onInsertPrompt={onInsertPrompt} onStartTask={onCreateSession} onSelectSession={onSelectHistorySession || onSelectSession} />}
-        {workspacePath && <WorkspaceProfileButton iconOnly workspacePath={workspacePath} aiOptions={aiOptions} onInsertContext={onInsertContext} />}
+        {workspacePath && <WorkspaceToolsButton iconOnly label="Project tools" aiOptions={aiOptions} onInsertContext={onInsertContext} workspacePath={workspacePath} currentSessionId={currentSessionId} latestAssistantText={latestAssistantText} readLatestAssistantText={readLatestAssistantText} onInsertPrompt={onInsertPrompt} onStartTask={onCreateSession} onSelectSession={onSelectHistorySession || onSelectSession} />}
         <ThreadsAppsMenu apps={apps} />
         <span className="pro-sidebar-footer-spacer" />
         <details className="pro-sidebar-more" ref={accountMenuRef} onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}
           onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); } }}>
           <summary aria-label="More options" title="More options"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.5" /><circle cx="12" cy="12" r="1.5" /><circle cx="19" cy="12" r="1.5" /></svg></summary>
           <div className="pro-sidebar-account-menu">
+            {onCreateTerminal && <button className="pro-sidebar-account-action" type="button" onClick={event => { event.currentTarget.closest('details').open = false; onCreateTerminal(); }} aria-label="New terminal" title="New terminal">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m4 6 6 6-6 6m9 1h7" /></svg>
+              <span>New terminal</span>
+            </button>}
             <button className="pro-sidebar-account-action" type="button" onClick={event => { event.currentTarget.closest('details').open = false; toggleTheme(); }} aria-label="Toggle Theme" title="Toggle Theme">
               {theme === 'dark' ? (
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
@@ -620,6 +794,7 @@ export default function ThreadsSidebar({
           {onToggleBrowser && <button className={`pro-rail-item ${showBrowser ? 'active' : ''}`} type="button" onClick={onToggleBrowser} aria-label="Browser" aria-pressed={showBrowser} title="Browser">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a18 18 0 0 1 0 18 18 18 0 0 1 0-18" /></svg>
           </button>}
+          {workspacePath && <WorkspaceToolsButton iconOnly label="Project tools" aiOptions={aiOptions} onInsertContext={onInsertContext} workspacePath={workspacePath} currentSessionId={currentSessionId} latestAssistantText={latestAssistantText} readLatestAssistantText={readLatestAssistantText} onInsertPrompt={onInsertPrompt} onStartTask={onCreateSession} onSelectSession={onSelectHistorySession || onSelectSession} />}
           <div className="pro-rail-spacer" />
 
           <button className="pro-rail-item" type="button" onClick={toggleTheme} aria-label="Toggle Theme" title="Toggle Theme">

@@ -1,4 +1,3 @@
-import { withAttachedFiles } from '../utils/attachedFiles';
 import { environmentAllows } from '../utils/runtimePermissions';
 import { getActiveEnvironment, getEnvironmentSignal, subscribeEnvironment } from '../utils/remoteEnvironments';
 import { captureAuthScope, isAuthScopeCurrent } from '../utils/auth';
@@ -7,8 +6,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { LazyTerminalChat } from './LazyTerminalChat';
 import { LazyDesktopConversationView } from './LazyDesktopConversationView';
 import { FollowupQueueButton } from './FollowupQueueButton';
-import { enqueueServerFollowup } from '../utils/serverFollowupQueue';
+import { getNativeFollowupQueue } from '../utils/nativeFollowupQueue';
 import { useServerFollowupQueue } from '../hooks/useServerFollowupQueue';
+import { useStructuredComposerSubmit } from '../hooks/useStructuredComposerSubmit';
 import { ConversationContextButton } from './ConversationContextButton';
 import { DesktopStatusBar } from './DesktopStatusBar';
 import { MobileModelSettings } from './MobileModelSettings';
@@ -17,6 +17,7 @@ import { MobileKeybar } from './MobileKeybar';
 import { WorkspaceStartView } from './WorkspaceStartView';
 import { useMobileChatTurns } from '../hooks/useMobileChatTurns';
 import { useStructuredSession } from '../hooks/useStructuredSession';
+import { contextMeter } from '../utils/contextUsage';
 import { useSessionBrowserApprovals } from '../hooks/useSessionBrowserApprovals';
 import { useComposerDraft } from '../hooks/useComposerDraft';
 import { useComposerFileAttachments } from '../hooks/useComposerFileAttachments';
@@ -28,11 +29,20 @@ import { useUserImageComposer } from '../hooks/useUserImageComposer';
 import { useThreadDrawerTerminal } from '../hooks/useThreadDrawerTerminal';
 import { ThreadTerminalTabs } from './ThreadTerminalTabs';
 import { useInstalledSkills } from '../hooks/useInstalledSkills';
-import { PLAN_MARKER } from '../utils/planMode';
+import { withOrchestraInstructions } from '../utils/orchestraMode';
+import { useOrchestraView } from '../hooks/useOrchestraView';
+import { buildOrchestraGraph } from '../utils/orchestraGraph';
+import { useOrchestraTeam } from '../hooks/useOrchestraTeam';
+import { OrchestraWorkerWatch } from './OrchestraWorkerWatch';
+import { OrchestraMark, OrchestraView } from './OrchestraView';
+import { OrchestraIdeasButton, OrchestraIdeasPanel } from './OrchestraIdeasPanel';
+import { useOrchestraIdeas } from '../hooks/useOrchestraIdeas';
+import { buildOrchestraViewProps } from '../utils/orchestraViewProps';
+import { ErrorBoundary } from './ErrorBoundary';
 import { getAiInitialCommand, getAiTypeOptions, inferSessionAiType } from '../utils/aiProviders';
 import { useReadyAiOptions } from '../hooks/useReadyAiOptions';
 import { getPreferredSessionTopic } from '../utils/sessionTopic';
-import { isStructuredSessionId, getStructuredAgentLabel, getComposerPlaceholder } from '../utils/structuredSessions';
+import { isStructuredSessionId, getStructuredAgentLabel, getComposerPlaceholder, getStructuredModelAgentId } from '../utils/structuredSessions';
 import { buildMentionThreads } from './composer-context/mentionThreads';
 import { useTerminalAddToChat } from './composer-context/TerminalAddToChat';
 import { resolveTerminalOwner } from './composer-context/addToChatState';
@@ -70,15 +80,17 @@ function getPathLabel(path) {
   return path;
 }
 
-export function MobileShell({
+function MobileShellContent({
   visible = true,
   sessions = [],
   terminalSessions = sessions,
   threadTerminalOpen = false,
+  onThreadTerminalOpenChange,
   activeSessionId = null,
   onSelectSession,
   onSelectHistorySession,
   onWorkspaceResponseChange,
+  onRevealProjectFile,
   onCreateSession,
   onOpenImageConversation,
   onReviewImageConversation,
@@ -123,14 +135,21 @@ export function MobileShell({
   const [isLoadingGitBranches, setIsLoadingGitBranches] = useState(false);
   const [isSwitchingGitBranch, setIsSwitchingGitBranch] = useState(false);
   const [transportNotice, setTransportNotice] = useState('');
+  const [confirmThreadTerminalClose, setConfirmThreadTerminalClose] = useState(null);
+  const [closingThreadTerminal, setClosingThreadTerminal] = useState(false);
+  const keepThreadTerminalButton = useRef(null);
+  const closeThreadTerminalButton = useRef(null);
+  const threadTerminalCloseRequest = useRef(null);
   const imageInputRef = useRef(null);
   const hasConnectedOnceRef = useRef(false);
   const mountedRef = useRef(true);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
-  const { listSessionGitBranches, checkoutSessionGitBranch, updateStructuredSessionSelection, createSession, updateThreadMetadata, restoreSession, sendRawToSession } = useTerminalSession();
+  const { listSessionGitBranches, checkoutSessionGitBranch, updateStructuredSessionSelection, createSession, closeSession, updateThreadMetadata, restoreSession, sendRawToSession, sendToSession, createStructuredSession, updateStructuredSessionAccess, selectSession } = useTerminalSession();
 
   const currentSession = useMemo(
     () => showWorkspaceStart ? null : activeSessionId ? sessions.find((session) => session.id === activeSessionId) || null : sessions[0] || null,
@@ -138,7 +157,7 @@ export function MobileShell({
   );
   const mentionThreads = useMemo(() => buildMentionThreads(sessions, currentSession?.id), [sessions, currentSession?.id]);
   const worktreeOrigin = useMemo(() => resolveWorktreeOrigin(sessions, activeSessionId), [sessions, activeSessionId]);
-  const [composerAttachments, setComposerAttachments, attachmentDraftError, retryAttachmentDraft, restoredAttachments, attachmentConflict, useSavedAttachments, validateAttachmentDraft, getAttachmentSelectionToken, isAttachmentSelectionTokenCurrent] = useComposerFileAttachments(currentSession?.id);
+  const [composerAttachments, setComposerAttachments, attachmentDraftError, retryAttachmentDraft, restoredAttachments, attachmentConflict, useSavedAttachments, validateAttachmentDraft, getAttachmentSelectionToken, isAttachmentSelectionTokenCurrent, attachmentDraftSaving, dispatchWithAttachmentDraft, waitForAttachmentPersistence] = useComposerFileAttachments(currentSession?.id);
   const { value: composerValue, setValue: setComposerValue, revision: composerDraftRevision, clearIfUnchanged: clearComposerDraft, error: composerDraftError, store: composerStore } = useComposerDraft(currentSession?.id);
   const isStructuredSession = isStructuredSessionId(currentSession?.id);
   const rawInputMode = useSupervisedInputCapability(isStructuredSession, currentSession?.id);
@@ -161,7 +180,12 @@ export function MobileShell({
   const isCodexSession = currentSession?.runtime === 'codex';
   const isManagedConversation = isV4Session || isCodexSession;
   const isClaudeChat = isStructuredSession && !isManagedConversation && currentSession?.aiType === 'claude';
+  const modelAgentId = getStructuredModelAgentId(currentSession);
   const serverQueue = useServerFollowupQueue(isClaudeChat || isCodexSession ? currentSession?.id : null);
+  const nativeQueue = useMemo(() => getNativeFollowupQueue(currentSession?.id), [currentSession?.id, composerStore]);
+  const { items: queuedMessages, error: queueError } = useSyncExternalStore(nativeQueue.subscribe, nativeQueue.getSnapshot);
+  const [orchestraStep, setOrchestraStep] = useState(null);
+  useEffect(() => { setOrchestraStep(null); }, [currentSession?.id]);
   const installedSkills = useInstalledSkills(isStructuredSession ? sessionCwd : '');
   const environment = useSyncExternalStore(subscribeEnvironment, getActiveEnvironment);
   useEffect(() => { setPlanMode(false); }, [environment?.id]);
@@ -175,9 +199,47 @@ export function MobileShell({
     enabled: terminalPermissionAllowed,
     sessions: terminalSessions,
     createSession,
+    closeSession,
     updateThreadMetadata,
     restoreSession,
   });
+  const currentThreadRef = useRef(currentSession?.id);
+  currentThreadRef.current = currentSession?.id;
+  useEffect(() => { if (confirmThreadTerminalClose) keepThreadTerminalButton.current?.focus(); }, [confirmThreadTerminalClose]);
+  useEffect(() => {
+    setConfirmThreadTerminalClose(null);
+    setClosingThreadTerminal(false);
+    threadTerminalCloseRequest.current = null;
+  }, [currentSession?.id, environment?.id, visible]);
+  useEffect(() => { setConfirmThreadTerminalClose(null); }, [threadTerminal.terminalId, threadTerminalOpen]);
+  useEffect(() => {
+    if (confirmThreadTerminalClose && !threadTerminal.terminals.some(item => item.id === confirmThreadTerminalClose)) setConfirmThreadTerminalClose(null);
+  }, [confirmThreadTerminalClose, threadTerminal.terminals]);
+
+  function keepThreadTerminalOpen() {
+    setConfirmThreadTerminalClose(null);
+    closeThreadTerminalButton.current?.focus();
+  }
+
+  async function closeThreadTerminal(id) {
+    if (threadTerminalCloseRequest.current || !terminalInputAllowed) return;
+    const threadId = currentSession?.id;
+    const auth = captureAuthScope();
+    const environmentSignal = getEnvironmentSignal();
+    const last = threadTerminal.terminals.length === 1;
+    const request = {};
+    threadTerminalCloseRequest.current = request;
+    setConfirmThreadTerminalClose(null);
+    setClosingThreadTerminal(true);
+    if (last) onThreadTerminalOpenChange?.(threadId, false);
+    const closed = await threadTerminal.closeTerminal(id);
+    if (threadTerminalCloseRequest.current !== request) return;
+    threadTerminalCloseRequest.current = null;
+    setClosingThreadTerminal(false);
+    if (!closed && last && currentThreadRef.current === threadId && !environmentSignal.aborted && isAuthScopeCurrent(auth)) {
+      onThreadTerminalOpenChange?.(threadId, true);
+    }
+  }
   const mentionPullRequests = useCurrentPullRequest(sessionCwd, null, { enabled: isStructuredSession && visible });
   const mainTerminalOwner = useMemo(() => resolveTerminalOwner({ terminalId: currentSession?.id, sessions: terminalSessions }), [currentSession?.id, terminalSessions]);
   const mainAddToChat = useTerminalAddToChat({ terminalId: currentSession?.id, owner: mainTerminalOwner, label: 'Terminal' });
@@ -186,12 +248,24 @@ export function MobileShell({
   const drawerAddToChat = useTerminalAddToChat({ terminalId: threadTerminal.terminalId, owner: drawerOwner, label: 'Thread terminal' });
   const [selectionMenu, setSelectionMenu] = useState(null);
   const closeSelectionMenu = useCallback(() => setSelectionMenu(null), []);
-  const openSelectionMenu = useCallback((addToChat, coords) => {
-    if (addToChat.menuItems.length) setSelectionMenu({ x: coords?.x || 12, y: coords?.y || 12, items: addToChat.menuItems });
-  }, []);
-  const mainSelectionPress = useLongPress(useCallback(coords => openSelectionMenu(mainAddToChat, coords), [mainAddToChat, openSelectionMenu]));
-  const drawerSelectionPress = useLongPress(useCallback(coords => openSelectionMenu(drawerAddToChat, coords), [drawerAddToChat, openSelectionMenu]));
-  useEffect(() => { setSelectionMenu(null); }, [currentSession?.id, threadTerminal.terminalId]);
+  const selectionScope = JSON.stringify([currentSession?.id, threadTerminal.terminalId, environment?.id, visible]);
+  const selectionScopeRef = useRef(selectionScope);
+  selectionScopeRef.current = selectionScope;
+  const selectionAuthScope = captureAuthScope();
+  const selectionEnvironmentSignal = getEnvironmentSignal();
+  const openSelectionMenu = useCallback((addToChat, coords, expectedScope, expectedAuthScope, expectedEnvironmentSignal) => {
+    if (selectionScopeRef.current !== expectedScope || !isAuthScopeCurrent(expectedAuthScope) || expectedEnvironmentSignal.aborted || !visible) return;
+    const items = addToChat.menuItemsAtPoint(coords);
+    if (items.length) setSelectionMenu({ x: coords?.x || 12, y: coords?.y || 12, items: items.map(item => ({
+      ...item,
+      onClick: () => {
+        if (selectionScopeRef.current === expectedScope && isAuthScopeCurrent(expectedAuthScope) && !expectedEnvironmentSignal.aborted) item.onClick();
+      },
+    })) });
+  }, [visible]);
+  const mainSelectionPress = useLongPress(useCallback(coords => openSelectionMenu(mainAddToChat, coords, selectionScope, selectionAuthScope, selectionEnvironmentSignal), [mainAddToChat, openSelectionMenu, selectionScope, selectionAuthScope, selectionEnvironmentSignal]));
+  const drawerSelectionPress = useLongPress(useCallback(coords => openSelectionMenu(drawerAddToChat, coords, selectionScope, selectionAuthScope, selectionEnvironmentSignal), [drawerAddToChat, openSelectionMenu, selectionScope, selectionAuthScope, selectionEnvironmentSignal]));
+  useEffect(() => { setSelectionMenu(null); }, [selectionScope]);
   const agentExecutionAllowed = visible && environmentAllows(environment, 'agentExecute');
   const sessionInputAllowed = isStructuredSession ? agentExecutionAllowed : terminalInputAllowed;
   const inferredAiType = currentSession ? (isManagedConversation ? inferSessionAiType(currentSession) : sessionAiTypes[currentSession.id] ?? inferSessionAiType(currentSession)) : null;
@@ -260,6 +334,7 @@ export function MobileShell({
     actionError: structuredActionError,
     controlState: structuredControlState,
     controlError: structuredControlError,
+    contextUsage: structuredContextUsage,
   } = useStructuredSession({
     sessionId: isStructuredSession ? currentSession?.id ?? null : null,
     active: isStructuredSession,
@@ -267,12 +342,54 @@ export function MobileShell({
     ...(currentSession?.runtime ? { runtime: currentSession.runtime } : {}),
     ...(currentSession?.status ? { status: currentSession.status, statusSeq: currentSession.statusSeq } : {}),
   });
+  const [orchestraOn, setOrchestraEnabled] = useOrchestraView(currentSession?.id, structuredMessages);
+  const orchestraAvailable = isV4Session || isClaudeChat || isCodexSession;
+  const orchestraActive = orchestraAvailable && orchestraOn;
+  const [ideasOpen, setIdeasOpen] = useState(false);
+  useEffect(() => {
+    if (!orchestraActive) setIdeasOpen(false);
+  }, [orchestraActive, currentSession?.id]);
+  const orchestraIdeas = useOrchestraIdeas({
+    workspacePath: sessionCwd,
+    sessionId: currentSession?.id,
+    currentSession,
+    enabled: orchestraActive && Boolean(sessionCwd),
+    canExecute: sessionInputAllowed && agentExecutionAllowed,
+  });
+  const setOrchestraView = useCallback((enabled) => {
+    setOrchestraEnabled(enabled);
+    if (!enabled) setOrchestraStep(null);
+  }, [setOrchestraEnabled]);
+  const orchestraGraph = useMemo(
+    () => (orchestraActive ? buildOrchestraGraph({ messages: structuredMessages, toolCalls: structuredToolCalls, pendingApproval }) : { steps: [], flow: null }),
+    [orchestraActive, structuredMessages, structuredToolCalls, pendingApproval]
+  );
+  const sendLeadMessage = useCallback(async (text) => {
+    const result = await structuredSendMessage(text);
+    if (result?.accepted !== true) throw new Error('The lead did not get the team results.');
+  }, [structuredSendMessage]);
+  const orchestraTeam = useOrchestraTeam({
+    lead: currentSession ? { id: currentSession.id, cwd: sessionCwd, accessMode: currentSession.accessMode, provider: currentSession.aiType } : null,
+    messages: structuredMessages, steps: orchestraGraph.steps, sessions, createStructuredSession, sendToSession,
+    updateAccess: updateStructuredSessionAccess, sendLeadMessage, leadBusy: structuredIsStreaming,
+  });
+  const orchestraTeamView = useMemo(() => (orchestraTeam.team ? {
+    members: orchestraTeam.team.members, workers: orchestraTeam.workers, snapshots: orchestraTeam.snapshots, states: orchestraTeam.states,
+    failures: orchestraTeam.failures, onApproveWorker: orchestraTeam.approveWorker, onRetryWorker: orchestraTeam.retryWorker, onOpenWorker: selectSession,
+  } : null), [orchestraTeam.team, orchestraTeam.workers, orchestraTeam.snapshots, orchestraTeam.states, orchestraTeam.failures,
+    orchestraTeam.approveWorker, orchestraTeam.retryWorker, selectSession]);
+  const sendOrchestraReply = useCallback(async (text) => {
+    const result = await structuredSendMessage(withOrchestraInstructions(text, { team: orchestraTeam.team || undefined }));
+    if (result?.completion) await result.completion;
+    if (result?.accepted !== true) throw new Error('Orchestra did not get that. Try again.');
+  }, [structuredSendMessage, orchestraTeam.team]);
   const latestResponse = latestWorkspaceResponse(isStructuredSession ? structuredMessages : turns, isStructuredSession ? structuredIsStreaming : isTerminalBusy);
   useEffect(() => { onWorkspaceResponseChange?.(currentSession?.id, latestResponse); }, [currentSession?.id, latestResponse, onWorkspaceResponseChange]);
   const canReviewBrowser = sessionInputAllowed && agentExecutionAllowed && !structuredIsInterrupting
     && !structuredRequiresCleanup && !structuredHistoryOnly && structuredConnectionState === 'online';
   const browserReview = useSessionBrowserApprovals({
     sessionId: currentSession?.id, enabled: isStructuredSession && !isV4Session, canDecide: canReviewBrowser,
+    busy: Boolean(structuredIsStreaming || ['accepted', 'running'].includes(currentSession?.status)),
   });
   const { userImages, sendDraft: sendImageDraft } = useUserImageComposer({
     session: isV4Session ? currentSession : null, active: isStructuredSession,
@@ -297,7 +414,7 @@ export function MobileShell({
 
   const handleSelectModel = useCallback(async next => {
     const sessionId = currentSession?.id;
-    if (!(isCodexSession || isClaudeChat) || !sessionId || modelChangeDisabled || modelRequestRef.current || !next?.model) return;
+    if (!modelAgentId || !sessionId || modelChangeDisabled || modelRequestRef.current || !next?.model) return;
     const serviceTierChanged = isCodexSession && next.serviceTier !== undefined && (next.serviceTier ?? null) !== (currentSession.serviceTier ?? null);
     if (next.model === currentSession.model && (next.reasoning || '') === (currentSession.reasoning || '') && !serviceTierChanged) return;
     const request = {};
@@ -311,7 +428,7 @@ export function MobileShell({
     } finally {
       if (modelRequestRef.current === request) modelRequestRef.current = null;
     }
-  }, [currentSession, isClaudeChat, isCodexSession, modelChangeDisabled, updateStructuredSessionSelection]);
+  }, [currentSession, isCodexSession, modelAgentId, modelChangeDisabled, updateStructuredSessionSelection]);
 
   useEffect(() => {
     if (isStructuredSession && currentSession?.id && structuredConnectionState === 'online') onSessionBusyChange?.(currentSession?.id, Boolean(structuredIsStreaming || structuredRequiresCleanup));
@@ -424,55 +541,25 @@ export function MobileShell({
     setIsTerminalPanelOpen(true);
   }, []);
 
-  const handleComposerSubmit = useCallback(async (text) => {
-    if (attachmentDraftError || !validateAttachmentDraft()) return;
-    if (!currentSession?.id || composerRequestRef.current || !environmentAllows(getActiveEnvironment(), isStructuredSession ? 'agentExecute' : 'terminalInput')) return;
-    const trimmed = typeof text === 'string' ? text.trim() : '';
-    const submittedAttachments = composerAttachments;
-    const submittedDraftRevision = composerDraftRevision;
-    const attachmentPaths = submittedAttachments.map(attachment => attachment?.path).filter(path => typeof path === 'string' && path.trim());
-    const payload = isV4Session && userImages ? withAttachedFiles(typeof text === 'string' ? text : '', attachmentPaths)
-      : isStructuredSession ? `${planMode && (isClaudeChat || isCodexSession) && (trimmed || attachmentPaths.length) ? PLAN_MARKER : ''}${withAttachedFiles(trimmed, attachmentPaths)}`
-        : [attachmentPaths.join(' '), trimmed].filter(Boolean).join(' ').trim();
-    if (!payload.trim() && !(isV4Session && userImages?.items.length)) return;
-    const request = {};
-    composerRequestRef.current = request;
-    setComposerSubmitting(true);
-    if ((isClaudeChat || isCodexSession) && serverQueue.status === 'available' && (structuredIsStreaming || serverQueue.snapshot?.order.length)) {
-      try {
-        const queued = await enqueueServerFollowup(currentSession.id, payload);
-        if (composerRequestRef.current !== request) return;
-        clearComposerDraft(submittedDraftRevision, trimmed);
-        setComposerAttachments(current => current.filter(attachment => !submittedAttachments.includes(attachment)));
-        serverQueue.refresh();
-        setTransportNotice(queued.mode === 'held' ? 'Queued on the server. The queue is paused: open Queue to resume it.' : 'Queued on the server.');
-      } catch (error) {
-        if (composerRequestRef.current === request) setTransportNotice(error.message || 'Could not queue this message. Your draft was kept.');
-      } finally {
-        if (composerRequestRef.current === request) { composerRequestRef.current = null; setComposerSubmitting(false); }
-      }
-      return;
-    }
-    try {
-      const result = isV4Session && userImages ? await sendImageDraft(payload)
-        : isStructuredSession ? await structuredSendMessage(payload) : handleChatSend(payload);
-      if (result?.completion) await result.completion;
-      if (composerRequestRef.current !== request) return;
-      if (isStructuredSession && result?.accepted !== true) {
-        setTransportNotice('Message was not accepted. Your draft was kept.');
-        return;
-      }
-      if (!result?.draftManaged) {
-        clearComposerDraft(submittedDraftRevision, trimmed);
-        setComposerAttachments(current => current.filter(attachment => !submittedAttachments.includes(attachment)));
-      }
-      setTransportNotice(result?.queued ? 'Terminal is still connecting. Command queued.' : '');
-    } catch (error) {
-      if (composerRequestRef.current === request) { setTransportNotice(error.message || 'Send failed. Your draft was kept.'); }
-    } finally {
-      if (composerRequestRef.current === request) { composerRequestRef.current = null; setComposerSubmitting(false); }
-    }
-  }, [attachmentDraftError, validateAttachmentDraft, composerAttachments, composerDraftRevision, clearComposerDraft, handleChatSend, isStructuredSession, isV4Session, isClaudeChat, isCodexSession, planMode, currentSession?.id, serverQueue, structuredIsStreaming, structuredSendMessage, userImages, sendImageDraft, setComposerAttachments]);
+  const { handleComposerSubmit } = useStructuredComposerSubmit({
+    sessionId: currentSession?.id, session: currentSession, planMode, userImages, sendImageDraft, handleChatSend,
+    isStructuredSession, isV4Session, isClaudeChat, isCodexSession, sessionInputAllowed,
+    structured: {
+      isStreaming: structuredIsStreaming, isSending: structuredIsSending, isInterrupting: structuredIsInterrupting,
+      sendMessage: structuredSendMessage, connectionState: structuredConnectionState,
+      historyOnly: structuredHistoryOnly, requiresCleanup: structuredRequiresCleanup,
+    },
+    orchestra: { active: orchestraActive, step: orchestraStep, team: orchestraTeam.team },
+    clearOrchestraStep: () => setOrchestraStep(null),
+    serverQueue, nativeQueue, queuedMessages, queueError,
+    attachments: { items: composerAttachments, setItems: setComposerAttachments, draftError: attachmentDraftError, validate: validateAttachmentDraft, dispatch: dispatchWithAttachmentDraft },
+    draft: { error: composerDraftError, revision: composerDraftRevision, clear: clearComposerDraft },
+    requestRef: composerRequestRef, setSubmitting: setComposerSubmitting,
+    isSessionCurrent: id => mountedRef.current && visibleRef.current && cwdSession.current.id === id,
+    clearNoticeOnLocalQueue: true,
+    notify: message => setTransportNotice(message),
+  });
+
 
   const conversationActionsAllowed = sessionInputAllowed && !structuredHistoryOnly && structuredConnectionState === 'online'
     && !structuredIsStreaming && !structuredIsSending && !structuredIsInterrupting && !structuredRequiresCleanup && !pendingApproval;
@@ -606,13 +693,62 @@ export function MobileShell({
       {isStructuredSession && !structuredHistoryOnly && resolvedConnectionState !== 'online' && <p role="status" className="remote-readonly-notice">{resolvedConnectionState === 'unavailable' ? 'Conversation unavailable.' : resolvedConnectionState === 'offline' ? 'Conversation offline. Reconnecting…' : 'Connecting to conversation…'}</p>}
       {composerDraftError && composerDraftError !== structuredActionError && <p role="alert" className="remote-readonly-notice">{composerDraftError}</p>}
       {attachmentDraftError && <AttachmentDraftStatus error={attachmentDraftError} conflict={attachmentConflict} currentItems={composerAttachments} onRetry={retryAttachmentDraft} onUseSaved={useSavedAttachments} />}
+      {attachmentDraftSaving && <p role="status" className="remote-readonly-notice">Saving file selections…</p>}
       {restoredAttachments && !attachmentDraftError && <p role="status" className="remote-readonly-notice">Restored file selections. Check the files before sending; they may have changed.</p>}
       {modelUpdateError && <p role="alert" className="remote-readonly-notice">{modelUpdateError}</p>}
       <section className={`mobile-shell-stage mobile-shell-stage-parity${useTerminalFirstLayout ? ' terminal-first' : ''}`}>
         {currentSession ? (
           <div className={`terminal-with-status mobile-terminal-shell${useTerminalFirstLayout ? ' terminal-first' : ''}`}>
             <div className={`desktop-terminal-stack mobile-terminal-stack${isTerminalDockVisible ? ' terminal-panel-open' : ''}${useTerminalFirstLayout ? ' terminal-first' : ''}`}>
-              {useConversationFirstLayout ? (
+              {useConversationFirstLayout && orchestraActive ? (
+                <div className="desktop-conversation-surface mobile-conversation-surface orchestra-surface">
+                  {sessionCwd && (
+                    <div className="orc-ideas-mobile-bar">
+                      <span className="orc-ideas-mobile-pill">
+                        <OrchestraMark size={13} className={undefined} />
+                        <span>Orchestra</span>
+                      </span>
+                      <OrchestraIdeasButton
+                        count={orchestraIdeas.activeCount}
+                        open={ideasOpen}
+                        compact
+                        onClick={() => setIdeasOpen(open => !open)}
+                      />
+                    </div>
+                  )}
+                  <ErrorBoundary name="Orchestra view" resetKey={currentSession?.id}>
+                  <OrchestraView {...buildOrchestraViewProps({
+                    sessionId: currentSession?.id, session: currentSession, graph: orchestraGraph, workspacePath: sessionCwd,
+                    structured: { reviewApproval: structuredReviewApproval, requiresCleanup: structuredRequiresCleanup, isInterrupting: structuredIsInterrupting,
+                      isStreaming: structuredIsStreaming, approve: structuredApprove, isApproving: structuredIsApproving, actionError: structuredActionError },
+                    sessionInputAllowed, agentExecutionAllowed, isCodexSession, isClaudeChat,
+                    onSend: sendOrchestraReply, selectedStep: orchestraStep, onSelectStep: setOrchestraStep,
+                    onFileClick: visible && onRevealProjectFile ? target => onRevealProjectFile({ ...target, mobile: true }) : undefined,
+                    team: orchestraTeamView,
+                  })} />
+                  </ErrorBoundary>
+                  <OrchestraIdeasPanel
+                    open={ideasOpen}
+                    mobile
+                    workspacePath={sessionCwd}
+                    ideas={orchestraIdeas}
+                    canPlan={sessionInputAllowed && agentExecutionAllowed}
+                    onPlanTasks={sendOrchestraReply}
+                    onClose={() => setIdeasOpen(false)}
+                  />
+                  {orchestraTeam.active && Object.values(orchestraTeam.workers).map(worker => (
+                    <OrchestraWorkerWatch key={worker.sessionId} worker={worker} onReport={orchestraTeam.reportWorker} onApprover={orchestraTeam.registerApprover} />
+                  ))}
+                  {orchestraStep && <div className="orchestra-mobile-step">
+                    <span className="orchestra-step-chip" title={`Replying to ${orchestraStep.label}`}>
+                      <span>Re: {orchestraStep.label}</span>
+                      <button type="button" aria-label="Stop replying to this step" onClick={() => setOrchestraStep(null)}>
+                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+                      </button>
+                    </span>
+                  </div>}
+                </div>
+              ) : useConversationFirstLayout ? (
                 <div className="desktop-conversation-surface mobile-conversation-surface">
                   <LazyDesktopConversationView
                     showHeader={false}
@@ -639,9 +775,12 @@ export function MobileShell({
                     isTerminalDockVisible={isTerminalDockVisible}
                     mode={isStructuredSession ? 'structured' : 'terminal'}
                     workspacePath={isStructuredSession ? sessionCwd : ''}
+                    filePreviewVisible={visible}
+                    onRevealProjectFile={visible && onRevealProjectFile ? target => onRevealProjectFile({ ...target, mobile: true }) : undefined}
                     structuredMessages={structuredMessages}
                     structuredToolCalls={structuredToolCalls}
                     pendingApproval={pendingApproval}
+                    privateReviewVisible={visible}
                     browserApprovals={browserReview.requests}
                     onBrowserApprove={canReviewBrowser ? browserReview.decide : undefined}
                     isBrowserApproving={browserReview.isDeciding}
@@ -699,7 +838,16 @@ export function MobileShell({
               {isStructuredSession && threadTerminalOpen && <section className="mobile-thread-terminal" aria-label="Thread terminal" {...drawerSelectionPress}>
                 {threadTerminal.terminals.length > 0 && <ThreadTerminalTabs className="mobile-thread-terminal-tabs" terminals={threadTerminal.terminals}
                   selectedId={threadTerminal.terminalId} onSelect={threadTerminal.select} onAdd={() => threadTerminal.addTerminal()}
-                  disabled={!terminalInputAllowed} withPanels={false} />}
+                  onClose={closeSession && (threadTerminal.terminals.length > 1 || onThreadTerminalOpenChange) ? id => setConfirmThreadTerminalClose(id) : undefined}
+                  closeButtonRef={closeThreadTerminalButton} disabled={!terminalInputAllowed || closingThreadTerminal} withPanels={false} />}
+                {confirmThreadTerminalClose && <div className="mobile-thread-terminal-confirm" role="group" aria-label={`Confirm closing Terminal ${threadTerminal.terminals.findIndex(item => item.id === confirmThreadTerminalClose) + 1}`}
+                  onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); keepThreadTerminalOpen(); } }}>
+                  <p>{`Close Terminal ${threadTerminal.terminals.findIndex(item => item.id === confirmThreadTerminalClose) + 1}? Anything running in it will stop.`}</p>
+                  <button type="button" ref={keepThreadTerminalButton} onClick={keepThreadTerminalOpen}>Keep open</button>
+                  <button type="button" disabled={!terminalInputAllowed || closingThreadTerminal} onClick={() => closeThreadTerminal(confirmThreadTerminalClose)}>{`Close Terminal ${threadTerminal.terminals.findIndex(item => item.id === confirmThreadTerminalClose) + 1}`}</button>
+                </div>}
+                {threadTerminal.closeError && <div className="mobile-thread-terminal-error"><p role="alert">{threadTerminal.closeError}</p>
+                  <button type="button" aria-label="Dismiss close error" onClick={threadTerminal.dismissCloseError}>Dismiss</button></div>}
                 {threadTerminal.createError && <div className="mobile-thread-terminal-error"><p role="alert">{threadTerminal.createError}</p>
                   {threadTerminal.canRetryCreate && <button type="button" aria-label="Retry adding terminal" disabled={!terminalInputAllowed} onClick={() => threadTerminal.retryCreate()}>Retry</button>}
                   <button type="button" aria-label="Dismiss terminal error" onClick={() => threadTerminal.dismissCreateError()}>Dismiss</button>
@@ -728,6 +876,25 @@ export function MobileShell({
                       /> : <p role="status">Opening a terminal in this thread's folder…</p>}
               </section>}
 
+              {queueError && <div role="alert" className="terminal-input-error">{queueError}</div>}
+              {queuedMessages.map(item => <div key={item.id} className="session-queued-message" role="status" aria-label="Queued message">
+                <span className="session-queued-label">{serverQueue.status === 'available' ? 'Tab-only, not sent automatically · ' : 'Tab-only queue · '}{item.status === 'held' ? 'Send unconfirmed' : item.status === 'sending' ? 'Sending' : item.status === 'editing' ? 'Original retained' : item.status === 'recovered' ? 'Restored for review' : item.status === 'waiting' ? 'Waiting for previous response' : 'Queued'}</span>
+                <span className="session-queued-text">{item.text}</span>
+                {item.status === 'held' && <span>Check the conversation before removing this message; it may have been sent.</span>}
+                {item.status === 'recovered' && <span>Check the conversation before resuming; another tab may have sent this message.</span>}
+                {item.status === 'editing' && <span>Remove this copy before sending your edited draft.</span>}
+                {serverQueue.status !== 'available' && (item.status === 'recovered' || item.status === 'waiting' && !structuredIsStreaming) && <button type="button" onClick={() => {
+                  nativeQueue.update(current => current.map(queued => queued.id === item.id ? { ...queued, status: 'queued' } : queued));
+                }}>Resume queue</button>}
+                {serverQueue.status !== 'available' && item.status === 'queued' && <button type="button" onClick={() => structuredInterrupt?.()} disabled={structuredIsInterrupting || !structuredIsStreaming}>Send now</button>}
+                {(item.status === 'queued' || item.status === 'recovered') && <button type="button" onClick={() => {
+                  if (nativeQueue.update(current => current.map(queued => queued.id === item.id ? { ...queued, status: 'editing' } : queued)))
+                    setComposerValue(current => current ? `${current}\n\n${item.text}` : item.text);
+                }}>Edit</button>}
+                {(item.status === 'editing' || item.status === 'held' || serverQueue.status === 'available') && <button type="button" onClick={() => {
+                  nativeQueue.update(current => current.filter(queued => queued.id !== item.id));
+                }}>Remove queued copy</button>}
+              </div>)}
               <DesktopStatusBar
                 sessionId={currentSession.id}
                 compactInputOptions
@@ -751,6 +918,7 @@ export function MobileShell({
                 showAiSelector={!isManagedConversation}
                 onAddCustomAiCommand={handleAddCustomAiCommand}
                 composerValue={composerValue}
+                composerDraftStore={composerStore}
                 composerAttachments={composerAttachments}
                 attachmentsEnabled={isV4Session || (environmentAllows(environment, 'fileWrite') && environmentAllows(environment, 'transfer'))}
                 skills={installedSkills}
@@ -764,10 +932,12 @@ export function MobileShell({
                 onComposerSubmit={handleComposerSubmit}
                 onComposerAttachmentAdd={handleComposerAttachmentAdd}
                 onComposerAttachmentRemove={handleComposerAttachmentRemove}
+                waitForAttachmentPersistence={waitForAttachmentPersistence}
                 getAttachmentSelectionToken={getAttachmentSelectionToken}
                 isAttachmentSelectionTokenCurrent={isAttachmentSelectionTokenCurrent}
                 composerPlaceholder={sessionInputAllowed ? getComposerPlaceholder({ isStructuredSession, session: currentSession, foregroundAiType: currentAiType, customProviders: customAiProviders }) : 'Read-only remote session'}
-                composerSubmitDisabled={Boolean(attachmentDraftError) || (isStructuredSession && structuredHistoryOnly)}
+                composerSubmitDisabled={Boolean(attachmentDraftError) || attachmentDraftSaving || (isStructuredSession && structuredHistoryOnly) || queuedMessages.some(item => item.status === 'editing')}
+                composerContext={(isCodexSession || isClaudeChat) ? contextMeter(structuredContextUsage) : null}
                 isStreaming={isStructuredSession && structuredIsStreaming}
                 isInterrupting={isStructuredSession && structuredIsInterrupting}
                 requiresCleanup={isStructuredSession && structuredRequiresCleanup}
@@ -779,13 +949,44 @@ export function MobileShell({
                 isLoadingGitBranches={isLoadingGitBranches}
                 isSwitchingGitBranch={isSwitchingGitBranch}
                 onSelectGitBranch={environmentAllows(environment, 'fileWrite') ? handleSelectGitBranch : undefined}
-                composerPrimaryAction={(isCodexSession || isClaudeChat) && <MobileModelSettings key={`${environment?.id || ''}:${currentSession.id}`} agentId={isClaudeChat ? 'claude' : 'codex'}
+                composerPrimaryAction={modelAgentId && <MobileModelSettings key={`${environment?.id || ''}:${currentSession.id}`} agentId={modelAgentId}
                   disabled={modelChangeDisabled} pending={modelUpdatePending} error={modelUpdateError}
                   value={currentSession.model ? { model: currentSession.model, reasoning: currentSession.reasoning || '', ...(isCodexSession ? serviceTierEntry(currentSession.serviceTier) : {}) } : null}
                   onChange={handleSelectModel} />}
                 composerSecondaryAction={<>
-                  {(isCodexSession || isClaudeChat) && sessionInputAllowed && <button type="button" className={`mobile-plan-toggle${planMode ? ' active' : ''}`} aria-label="Plan mode" aria-pressed={planMode}
-                    disabled={modelChangeDisabled} onClick={() => setPlanMode(value => !value)}>Plan mode: {planMode ? 'On' : 'Off'}</button>}
+                  {(((isCodexSession || isClaudeChat) && sessionInputAllowed) || orchestraAvailable) && (
+                    <div className="mobile-composer-mode-pills">
+                      {(isCodexSession || isClaudeChat) && sessionInputAllowed && (
+                        <button
+                          type="button"
+                          className={`mobile-plan-toggle mobile-composer-pill${planMode ? ' active' : ''}`}
+                          aria-label="Plan mode"
+                          aria-pressed={planMode}
+                          title="Plan mode"
+                          disabled={modelChangeDisabled}
+                          onClick={() => setPlanMode(value => !value)}
+                        >
+                          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M3 4h10M3 8h7M3 12h5" />
+                          </svg>
+                          <span>Plan</span>
+                        </button>
+                      )}
+                      {orchestraAvailable && (
+                        <button
+                          type="button"
+                          className={`mobile-plan-toggle mobile-composer-pill${orchestraOn ? ' active' : ''}`}
+                          aria-label="Orchestra"
+                          aria-pressed={orchestraOn}
+                          title="Orchestra: the agent asks first, proposes a plan, and delegates tasks you can follow on a canvas"
+                          onClick={() => setOrchestraView(!orchestraOn)}
+                        >
+                          <OrchestraMark size={13} />
+                          <span>Orchestra</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {(isV4Session || serverQueue.status === 'available') && <FollowupQueueButton sessionId={currentSession?.id} queue={serverQueue} />}
                   {isV4Session && <ConversationContextButton
                     sessionId={currentSession?.id} active={true}
@@ -808,6 +1009,8 @@ export function MobileShell({
             originThread={worktreeOrigin}
             currentPath={startWorkspacePath || projectInfo?.cwd || ''}
             projects={startProjects}
+            sessions={sessions}
+            customAiProviders={customAiProviders}
             recentFolders={recentFolders}
             onSelectWorkspace={onSelectWorkspace}
             onCreateSession={onCreateSession}
@@ -835,5 +1038,13 @@ export function MobileShell({
         </div>
       ) : null}
     </div>
+  );
+}
+
+export function MobileShell(props) {
+  return (
+    <ErrorBoundary name="conversation" resetKey={props.activeSessionId}>
+      <MobileShellContent {...props} />
+    </ErrorBoundary>
   );
 }

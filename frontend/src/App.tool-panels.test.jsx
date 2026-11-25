@@ -40,6 +40,7 @@ it('switches from Browser to Preview through the same keyboard action as the sid
     fireEvent.change(await screen.findByLabelText('Username'), { target: { value: R1.username } });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: R1.password } });
     fireEvent.click(screen.getByRole('button', { name: 'Initialize Session' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'More pane actions', exact: true }));
     fireEvent.click(await screen.findByRole('button', { name: 'Toggle browser pane' }));
     await waitFor(() => expect(host.querySelector('.main-content')).toHaveClass('with-browser'));
     fireEvent.keyDown(document.body, { key: 'p', metaKey: true, ctrlKey: true });
@@ -64,11 +65,13 @@ it.each([{ wasOpen: false, mode: 'fullscreen' }, { wasOpen: true, mode: 'fullscr
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: R1.password } });
     fireEvent.click(screen.getByRole('button', { name: 'Initialize Session' }));
     if (wasOpen) {
+      fireEvent.click(await screen.findByRole('button', { name: 'More pane actions', exact: true }));
       fireEvent.click(await screen.findByRole('button', { name: 'Toggle browser pane', exact: true }));
       await screen.findByRole('region', { name: 'Workspace browser' });
     }
     requests = [{ id: 'synthetic-request' }];
     if (mode === 'fullscreen') {
+      fireEvent.click(await screen.findByRole('button', { name: 'More pane actions', exact: true }));
       fireEvent.click(await screen.findByRole('button', { name: 'Fullscreen', exact: true }));
       expect(await screen.findByRole('button', { name: 'Exit fullscreen', exact: true })).toBeVisible();
     } else {
@@ -98,6 +101,7 @@ it('returns focus to the mobile menu trigger after its Browser item has unmounte
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: R1.password } });
     fireEvent.click(screen.getByRole('button', { name: 'Initialize Session' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Menu', exact: true }));
+    fireEvent.click(await screen.findByRole('button', { name: 'More', exact: true }));
     const item = await screen.findByRole('button', { name: 'Browser', exact: true });
     item.focus(); fireEvent.click(item);
     fireEvent.click(await screen.findByRole('button', { name: 'Close browser pane', exact: true }));

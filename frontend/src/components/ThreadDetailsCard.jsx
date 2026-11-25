@@ -7,11 +7,11 @@ const icons = {
   changes: <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M12 12v5M9.5 14.5h5" /></svg>,
 };
 
-// T3 Code's floating thread details: where the thread runs, its branch and its uncommitted changes.
-export function ThreadDetailsCard({ machine, cwd, git, onOpenFiles, onReviewChanges, renderChanges, editorAction, scriptsAction, floating = false, children }) {
+// T3 Code's anchored thread details popover: where the thread runs, its branch and its uncommitted changes.
+export function ThreadDetailsCard({ id, machine, cwd, git, onOpenFiles, onReviewChanges, renderChanges, editorAction, scriptsAction, floating = false, popover = false, children }) {
   const changesLabel = git?.available && <><span>Changes</span><span className="thread-details-delta"><span className="thread-details-added">+{git.added.toLocaleString()}</span> <span className="thread-details-removed">−{git.removed.toLocaleString()}</span></span></>;
   return (
-    <aside className={`thread-details-card${floating ? ' thread-details-floating' : ''}`} aria-label="Thread details">
+    <aside id={id} className={`thread-details-card${popover ? ' thread-details-popover' : ''}${floating ? ' thread-details-floating' : ''}`} aria-label="Thread details">
       <div className="thread-details-row thread-details-static" title={cwd || undefined}>{icons.machine}<span>{machine}</span></div>
       {onOpenFiles && cwd && <button type="button" className="thread-details-row" onClick={() => onOpenFiles(cwd)}>{icons.folder}<span>Open in Files</span></button>}
       {editorAction}

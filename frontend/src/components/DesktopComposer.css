@@ -33,16 +33,36 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px;
+  padding: 12px 14px 10px;
   border: 1px solid var(--border-default);
   border-radius: 12px;
   background: var(--bg-surface);
-  box-shadow: none;
-  transition: border-color .15s ease;
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--text-primary) 5%, transparent);
+  transition: border-color .15s ease, box-shadow .15s ease;
 }
-.workspace-composer .status-composer-shell:focus-within { border-color: var(--accent-primary); }
+.workspace-composer .status-composer-shell:focus-within {
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-primary) 28%, transparent);
+}
 .workspace-composer .status-composer-shell.image-drag-over { border-color: var(--accent-primary); background: var(--bg-hover); }
 .workspace-composer .status-composer-shell.disabled { opacity: .7; }
+.workspace-composer .status-composer-shell.scroll-compact {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+}
+.workspace-composer .status-composer-shell.scroll-compact .status-composer-input {
+  flex: 1 1 120px;
+  min-width: 120px;
+  min-height: 32px;
+  max-height: 32px;
+  overflow: hidden;
+}
+.workspace-composer .status-composer-shell.scroll-compact .status-bar-right {
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+}
 .desktop-status-bar.workspace-composer.pane-active .status-composer-shell {
   border-color: var(--border-default); background: var(--bg-surface); box-shadow: none;
 }
@@ -163,6 +183,10 @@
 .workspace-composer .status-composer-attachment-remove { display: grid; place-items: center; flex-shrink: 0; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-secondary); cursor: pointer; }
 .workspace-composer .status-composer-attachment-remove:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
 .workspace-composer .status-composer-upload-error { padding: 8px; border-radius: 6px; color: var(--error); background: var(--bg-elevated); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.workspace-composer .status-large-paste-review { display: flex; flex-direction: column; gap: 8px; }
+.workspace-composer .status-large-paste-review p { margin: 0; }
+.workspace-composer .status-large-paste-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.workspace-composer .status-transfer-review { align-self: flex-start; min-height: 36px; padding: 6px 10px; border: 1px solid var(--border-default); border-radius: 6px; background: var(--bg-elevated); color: var(--text-primary); cursor: pointer; }
 .workspace-composer .status-composer-upload-status { margin: 0; color: var(--text-secondary); font: 12px/1.5 var(--font-ui); }
 .workspace-composer .status-composer-voice-status { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font: 12px/1.5 var(--font-ui); }
 .workspace-composer .status-composer-voice-status button { border: 0; background: transparent; color: var(--text-primary); cursor: pointer; font: inherit; text-decoration: underline; padding: 6px; }
@@ -181,6 +205,9 @@
 .workspace-composer .composer-input-options { position: relative; }
 .workspace-composer .composer-input-options > summary { display: grid; place-items: center; width: 32px; min-height: 32px; border-radius: 6px; color: var(--text-secondary); cursor: pointer; list-style: none; }
 .workspace-composer .composer-input-options > summary::-webkit-details-marker { display: none; }
+.workspace-composer .composer-options-label { display: flex; flex-direction: column; align-items: center; line-height: 1; }
+.workspace-composer .composer-context-reading { font-size: 10px; font-variant-numeric: tabular-nums; }
+.workspace-composer .composer-context-description { margin: 4px 8px 8px; color: var(--text-secondary); font-size: 12px; line-height: 1.4; }
 .workspace-composer .composer-input-options > summary:hover, .workspace-composer .composer-input-options[open] > summary { background: var(--bg-hover); }
 .workspace-composer .composer-input-options-menu { left: 0; right: auto; }
 .workspace-composer .composer-input-options-menu :is(.status-bar-btn, .terminal-mic-button-inline) { width: 100%; height: auto; justify-content: flex-start; gap: 8px; padding: 6px 8px; font-size: 13px; text-align: left; }
@@ -212,6 +239,8 @@
   .workspace-composer :is(.status-bar-btn, .terminal-mic-button-inline, .status-send-btn) { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
   .workspace-composer :is(.status-ai-selector, .status-sandbox-toggle, .status-terminal-toggle, .status-branch-trigger, .status-view-mode-option, .status-ai-menu-item, .status-permission-option, .status-slash-option, .user-image-draft-actions button) { min-height: 44px; }
   .workspace-composer .status-composer-attachment-remove { width: 44px; height: 44px; }
+  .workspace-composer .status-transfer-review { min-height: 44px; }
+  .workspace-composer .status-composer-voice-status button { min-height: 44px; }
   .workspace-composer .terminal-mic-stop-inline { flex-basis: 44px; width: 44px; height: 44px; }
   .workspace-composer .composer-input-options > summary { width: 44px; min-height: 44px; }
   .workspace-composer .composer-input-options-menu { left: auto; right: -48px; width: min(280px, calc(100vw - 32px)); }
@@ -272,7 +301,7 @@
   .workspace-composer .mobile-model-controls > .mobile-model-trigger { max-width: 100%; min-width: 44px; }
   .workspace-composer .status-ai-controls { flex: 0 1 auto; }
   .workspace-composer .status-ai-selector { min-width: 44px; padding-inline: 6px; }
-  .workspace-composer .status-ai-selector-label { max-width: 72px; }
+  .workspace-composer .status-ai-selector-label { max-width: 140px; }
   .workspace-composer .composer-input-options { flex: 0 0 44px; }
   .workspace-composer .session-context-detail select { min-height: 44px; font-size: 16px; }
   .workspace-composer .workspace-start-controls { flex: 1; min-width: 0; gap: 4px; }
@@ -345,3 +374,62 @@
 @media (max-width: 768px), (pointer: coarse) {
   .terminal-add-to-chat .composer-add-to-chat { min-height: 44px; padding: 0 14px; }
 }
+
+/* Agent-thread composer row: attach, then chips that only appear for non-default settings,
+   then model, voice and send on the right. The model slot never shrinks so its name stays readable. */
+.workspace-composer .status-bar-right:has(> .composer-controls) > .status-attach-btn { order: 0; margin-left: 0; }
+.workspace-composer .status-bar-right > .status-permission-picker.composer-controls { order: 1; flex: 1 1 auto; display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; min-width: 0; }
+/* Measure the whole composer box (its width never depends on its content) so narrow panes show chips as icons. */
+.workspace-composer .status-composer-shell:has(.composer-controls) { container: composer-shell / inline-size; }
+.workspace-composer .composer-controls .session-composer-actions { flex: 0 1 auto; gap: 4px; min-width: 0; }
+@container composer-shell (max-width: 600px) {
+  .composer-controls :is(.composer-access-chip .composer-picker-trigger > span, .session-orchestra-toggle > span, .orchestra-step-chip > span) { display: none; }
+  .composer-controls :is(.composer-access-chip .composer-picker-trigger, .session-orchestra-toggle) { padding-inline: 7px; }
+}
+.workspace-composer .status-composer-shell.scroll-compact .composer-controls :is(.composer-access-chip .composer-picker-trigger > span, .session-orchestra-toggle > span, .orchestra-step-chip > span) { display: none; }
+.workspace-composer .composer-controls .composer-model-slot { flex: none; min-width: 0; max-width: 60%; margin-left: auto; }
+
+.workspace-composer .composer-access-chip .composer-picker-trigger { min-height: 28px; padding: 3px 8px; border: 0; border-radius: 8px; font-size: 12.5px; }
+.workspace-composer .composer-access-chip .composer-picker-chevron { display: none; }
+.workspace-composer .composer-access-chip-supervised .composer-picker-trigger { color: var(--accent-primary); background: color-mix(in srgb, var(--accent-primary) 13%, transparent); }
+.workspace-composer .composer-access-chip-full .composer-picker-trigger { color: var(--warning, #d97706); background: color-mix(in srgb, var(--warning, #d97706) 14%, transparent); }
+
+.workspace-composer .composer-controls .session-orchestra-toggle { min-height: 28px; padding: 3px 7px; border: 0; border-radius: 8px; font-size: 12.5px; }
+.workspace-composer .composer-controls .session-orchestra-toggle.active { color: var(--accent-primary); background: color-mix(in srgb, var(--accent-primary) 13%, transparent); }
+
+.composer-queue-trigger {
+  position: relative; display: inline-grid; place-items: center; flex: none; width: 30px; height: 30px; padding: 0;
+  border: 0; border-radius: 8px; background: transparent; color: var(--text-secondary); cursor: pointer;
+}
+.composer-queue-trigger:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
+.composer-queue-trigger:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+.composer-queue-count {
+  position: absolute; top: -2px; right: -3px; min-width: 15px; height: 15px; padding: 0 4px; box-sizing: border-box; border-radius: 8px;
+  background: var(--accent-primary); color: var(--accent-fill-foreground, #fff); font: 600 10px/15px var(--font-ui); text-align: center;
+}
+
+/* Context: a thin ring around send, an amber reading from 70% and a red one from 90%. */
+.workspace-composer .composer-send-ring { position: relative; display: inline-grid; place-items: center; flex: none; width: 40px; height: 40px; }
+.workspace-composer .composer-send-ring > button { position: relative; margin: 0; }
+.composer-send-ring-track { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); pointer-events: none; }
+.composer-send-ring-track circle { fill: none; stroke: var(--border-default); stroke-width: 2; }
+.composer-send-ring-track .composer-send-ring-value { stroke: var(--accent-primary); stroke-linecap: round; transition: stroke-dasharray .4s ease, stroke .3s ease; }
+.composer-send-ring[data-tone="warning"] .composer-send-ring-value { stroke: var(--warning, #d97706); }
+.composer-send-ring[data-tone="critical"] .composer-send-ring-value { stroke: var(--error); }
+:is(.composer-context-level, .composer-context-trigger) {
+  display: inline-flex; align-items: center; gap: 4px; flex: none; min-height: 28px; padding: 0 8px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--text-secondary); font: 12px var(--font-ui); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.composer-context-trigger { cursor: pointer; }
+.composer-context-trigger:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
+.composer-context-trigger:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+:is(.composer-context-level, .composer-context-trigger)[data-tone="warning"] { color: var(--warning, #d97706); }
+:is(.composer-context-level, .composer-context-trigger)[data-tone="critical"] { color: var(--error); background: color-mix(in srgb, var(--error) 12%, transparent); }
+@media (max-width: 768px), (pointer: coarse) {
+  .workspace-composer .composer-send-ring { width: 50px; height: 50px; }
+  .composer-queue-trigger, :is(.composer-context-level, .composer-context-trigger) { min-width: 44px; min-height: 44px; }
+}
+.workspace-composer .composer-controls .session-orchestra-toggle:not(.active) { color: var(--text-secondary); background: transparent; }
+.workspace-composer .composer-controls .session-orchestra-toggle:not(.active):hover { color: var(--text-primary); background: var(--bg-hover); }
+.workspace-composer .composer-controls > .session-composer-context { flex: none; margin-left: auto; color: var(--text-secondary); }
+.workspace-composer .composer-controls .session-orchestra-toggle .orc-mark { color: inherit; }

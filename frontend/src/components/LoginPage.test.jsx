@@ -5,13 +5,15 @@ import LoginPage from './LoginPage';
 const login = vi.fn();
 const loginWithPasskeyResult = vi.fn();
 const authenticateWithPasskey = vi.fn();
+const authState = {
+  login,
+  loginWithPasskeyResult,
+  error: null,
+  cleanupNotice: null,
+};
 
 vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({
-    login,
-    loginWithPasskeyResult,
-    error: null
-  })
+  useAuth: () => authState
 }));
 
 vi.mock('../utils/passkey', () => ({
@@ -21,6 +23,19 @@ vi.mock('../utils/passkey', () => ({
 describe('LoginPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    authState.error = null;
+    authState.cleanupNotice = null;
+  });
+
+  it('renders a calm centered sign-in card without marketing splash copy', () => {
+    authState.cleanupNotice = 'Previous local session was cleared.';
+    render(<LoginPage />);
+
+    expect(screen.getByText('Terminal V4')).toBeInTheDocument();
+    expect(screen.getByText('Workspace sign-in')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Previous local session was cleared.');
+    expect(screen.queryByText('Terminal orchestration evolved.')).not.toBeInTheDocument();
   });
 
   it('submits username and password for sign-in', async () => {

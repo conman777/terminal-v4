@@ -19,4 +19,11 @@ describe('ThreadDetailsCard', () => {
     render(<ThreadDetailsCard machine="This server" cwd="/plain" git={{ available: false }} onOpenFiles={vi.fn()} />);
     expect(screen.queryByRole('button', { name: 'Review changes' })).toBeNull();
   });
+
+  it('supports anchored popover styling and forwarded id', () => {
+    render(<ThreadDetailsCard id="details-popover-1" popover machine="This server" cwd="/repo" git={{ available: false }} />);
+    const card = screen.getByRole('complementary', { name: 'Thread details' });
+    expect(card).toHaveAttribute('id', 'details-popover-1');
+    expect(card).toHaveClass('thread-details-card', 'thread-details-popover');
+  });
 });

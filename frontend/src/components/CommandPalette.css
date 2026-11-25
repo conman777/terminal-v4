@@ -1,9 +1,230 @@
-.command-palette-backdrop { position: fixed; inset: 0; z-index: 1200; display: flex; justify-content: center; align-items: flex-start; padding: 12vh 16px 16px; background: rgb(0 0 0 / 45%); }
-.command-palette { box-sizing: border-box; width: min(560px, 100%); overflow: hidden; border: 1px solid var(--border-default); border-radius: 14px; background: var(--bg-elevated); color: var(--text-primary); box-shadow: var(--shadow-lg, var(--shadow-md)); font: 14px/1.4 var(--font-ui); }
-.command-palette input { box-sizing: border-box; width: 100%; padding: 14px 16px; border: 0; border-bottom: 1px solid var(--border-subtle); background: transparent; color: var(--text-primary); font: inherit; outline: none; }
-.command-palette ul { max-height: min(420px, 60vh); margin: 0; padding: 6px; overflow-y: auto; list-style: none; }
-.command-palette li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; border-radius: 8px; cursor: pointer; }
-.command-palette li.selected { background: var(--bg-active); }
-.command-palette li small { overflow: hidden; color: var(--text-secondary); text-overflow: ellipsis; white-space: nowrap; }
-.command-palette-empty { color: var(--text-secondary); cursor: default; }
-@media (pointer: coarse) { .command-palette li { min-height: 44px; } }
+.command-palette-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: min(14vh, 120px) 16px 16px;
+  background: color-mix(in srgb, var(--bg-base) 48%, rgba(0, 0, 0, 0.54));
+  backdrop-filter: blur(6px);
+  animation: commandPaletteFade 120ms ease-out;
+}
+
+.command-palette {
+  box-sizing: border-box;
+  width: min(580px, 100%);
+  overflow: hidden;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg, 14px);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-modal, var(--shadow-lg));
+  font: 13.5px/1.4 var(--font-ui);
+  animation: commandPaletteRise 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.command-palette-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-surface) 55%, var(--bg-elevated));
+}
+
+.command-palette-search-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.command-palette-header input {
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 0;
+  padding: 14px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: 14px/1.4 var(--font-ui);
+  outline: none;
+}
+
+.command-palette-header input::placeholder {
+  color: var(--text-muted);
+}
+
+.command-palette kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border: 1px solid var(--border-default);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font: 500 11px/1 var(--font-mono);
+  white-space: nowrap;
+}
+
+.command-palette-esc {
+  flex-shrink: 0;
+  opacity: 0.8;
+}
+
+.command-palette-list {
+  max-height: min(420px, 56vh);
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.command-palette-group + .command-palette-group {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.command-palette-section {
+  padding: 4px 10px 5px;
+  color: var(--text-muted);
+  font: 600 10.5px/1.2 var(--font-ui);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  user-select: none;
+}
+
+.command-palette-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+.command-palette-item.selected {
+  background: var(--bg-active, var(--bg-hover));
+  color: var(--text-primary);
+}
+
+.command-palette-item-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.command-palette-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  color: var(--text-muted);
+}
+
+.command-palette-item.selected .command-palette-icon {
+  color: var(--accent-primary);
+}
+
+.command-palette-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 450;
+}
+
+.command-palette-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  max-width: 48%;
+  min-width: 0;
+}
+
+.command-palette-hint {
+  overflow: hidden;
+  color: var(--text-muted);
+  font: 12px/1.3 var(--font-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-palette-item.selected .command-palette-hint {
+  color: var(--text-secondary);
+}
+
+.command-palette-shortcut {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.command-palette-empty {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 13px;
+  cursor: default;
+}
+
+.command-palette-footer {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 7px 14px;
+  border-top: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-surface) 60%, var(--bg-elevated));
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.command-palette-footer > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.command-palette-footer kbd {
+  min-width: 18px;
+  height: 18px;
+  font-size: 10px;
+}
+
+@keyframes commandPaletteFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes commandPaletteRise {
+  from { opacity: 0; transform: translateY(-6px) scale(0.99); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .command-palette-backdrop,
+  .command-palette { animation: none; }
+}
+
+@media (pointer: coarse) {
+  .command-palette-item { min-height: 44px; }
+  .command-palette-footer { display: none; }
+}

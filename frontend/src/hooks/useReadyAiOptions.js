@@ -1,18 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
-import { apiFetch } from '../utils/api';
+import { useMemo } from 'react';
 import { filterReadyAiOptions } from '../utils/aiProviders';
+import { useCatalogAgents } from './useCatalogAgents';
 
 export function useReadyAiOptions(aiOptions, selectedId) {
-  const [catalogAgents, setCatalogAgents] = useState(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    apiFetch('/api/agent/catalog')
-      .then(response => (response.ok ? response.json() : null))
-      .then(catalog => { if (!cancelled && Array.isArray(catalog?.agents)) setCatalogAgents(catalog.agents); })
-      .catch(() => { /* Without a catalog the full menu stays available. */ });
-    return () => { cancelled = true; };
-  }, []);
-
+  const catalogAgents = useCatalogAgents();
   return useMemo(() => filterReadyAiOptions(aiOptions, catalogAgents, selectedId), [aiOptions, catalogAgents, selectedId]);
 }

@@ -426,7 +426,7 @@ describe('MobileDrawer', () => {
     expect(screen.getByRole('button', { name: 'Fix login' })).toBeInTheDocument();
   });
 
-  it('renders project actions and global settings outside the thread list', () => {
+  it('keeps theme in the sticky footer and tucks project and secondary actions into More', () => {
     const props = buildProps({
       workspaceActions: <button type="button">Project tools</button>,
       onOpenWorkspaceBrowser: vi.fn(),
@@ -434,6 +434,15 @@ describe('MobileDrawer', () => {
       onToggleTheme: vi.fn(),
     });
     render(<MobileDrawer {...props} />);
+    expect(screen.getByRole('button', { name: 'Light mode' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Settings' })).toBeInTheDocument();
+    const more = screen.getByRole('button', { name: 'More' });
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('button', { name: 'Project tools' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Browser' })).not.toBeInTheDocument();
+
+    fireEvent.click(more);
+    expect(more).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByRole('button', { name: 'Project tools' })).toBeInTheDocument();
     for (const [name, callback] of [
       ['Browser', props.onOpenWorkspaceBrowser],
@@ -643,12 +652,27 @@ describe('MobileDrawer', () => {
     expect(screen.getAllByText('uplifting').length).toBeGreaterThan(0);
   });
 
-  it('surfaces primary utility actions from the simplified drawer', () => {
+  it('surfaces secondary utility actions from the collapsible More tray', () => {
     const onOpenProcessManager = vi.fn();
     const onOpenBookmarks = vi.fn();
     const onOpenNotes = vi.fn();
+    const onToggleChatMode = vi.fn();
+    const onLogout = vi.fn();
 
-    render(<MobileDrawer {...buildProps({ onOpenProcessManager, onOpenBookmarks, onOpenNotes })} />);
+    render(<MobileDrawer {...buildProps({
+      onOpenProcessManager,
+      onOpenBookmarks,
+      onOpenNotes,
+      onToggleChatMode,
+      onLogout,
+      chatMode: false,
+    })} />);
+
+    expect(screen.queryByRole('button', { name: 'Process Manager' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Conversation view' }));
+    expect(onToggleChatMode).toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Process Manager' }));
     expect(onOpenProcessManager).toHaveBeenCalled();
@@ -658,6 +682,38 @@ describe('MobileDrawer', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Notes' }));
     expect(onOpenNotes).toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    expect(onLogout).toHaveBeenCalled();
+  });
+
+  it('closes the More tray on Escape before closing the drawer and resets when reopened', () => {
+    const onClose = vi.fn();
+    const props = buildProps({ onClose, onToggleTheme: vi.fn(), theme: 'light', onCreateTerminal: vi.fn() });
+    const { rerender } = render(<MobileDrawer {...props} />);
+
+    expect(screen.getByRole('button', { name: 'Dark mode' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'New terminal' })).toBeInTheDocument();
+
+    const more = screen.getByRole('button', { name: 'More' });
+    fireEvent.click(more);
+    expect(more).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('region', { name: 'More options' })).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    expect(more).toHaveFocus();
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(more);
+    expect(more).toHaveAttribute('aria-expanded', 'true');
+    rerender(<MobileDrawer {...props} isOpen={false} />);
+    rerender(<MobileDrawer {...props} isOpen />);
+    expect(screen.getByRole('button', { name: 'More' })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('region', { name: 'More options' })).not.toBeInTheDocument();
   });
 
   it('shows compact session subtitles instead of raw paths in the live list', () => {
@@ -722,12 +778,14 @@ describe('MobileDrawer', () => {
   });
 
   it('renders the simplified drawer shell', () => {
-    render(<MobileDrawer {...buildProps({ previewUrl: 'https://example.com' })} />);
+    render(<MobileDrawer {...buildProps({ previewUrl: 'https://example.com', onToggleTheme: vi.fn() })} />);
 
     expect(screen.getByRole('button', { name: 'Workspace' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Preview' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'New thread' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Light mode' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Settings' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'More' })).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('downloads a zipped project from the projects section', () => {

@@ -158,6 +158,14 @@ const ADDITIONAL_AI_PROVIDERS = [
 
 KNOWN_AI_PROVIDERS.push(...ADDITIONAL_AI_PROVIDERS);
 
+const CLI_STRUCTURED_CAPABILITIES = { prefersStructuredUi: false, supportsStructuredEvents: true, supportsPromptEvents: true };
+// Appended last so text inference keeps matching the older, more specific providers first.
+KNOWN_AI_PROVIDERS.push(
+  { id: 'agy', label: 'Antigravity', title: 'Antigravity', launchCommand: 'agy', initialCommand: 'agy', color: '#8b5cf6', slashCommands: [], capabilities: { ...CLI_STRUCTURED_CAPABILITIES } },
+  { id: 'opencode', label: 'OpenCode', title: 'OpenCode', launchCommand: 'opencode', initialCommand: 'opencode', color: '#14b8a6', slashCommands: [], capabilities: { ...CLI_STRUCTURED_CAPABILITIES } },
+  { id: 'grok', label: 'Grok CLI', title: 'Grok CLI', launchCommand: 'grok', initialCommand: 'grok', color: '#64748b', slashCommands: [], capabilities: { ...CLI_STRUCTURED_CAPABILITIES } },
+);
+
 const KNOWN_PROVIDER_MAP = new Map(KNOWN_AI_PROVIDERS.map((provider) => [provider.id, provider]));
 const AGENT_SLASH_ALIASES = new Map([
   ['gemni', 'gemini'],
@@ -360,9 +368,27 @@ const API_AGENT_IDS = new Set([
   'upstage', 'kilocode', 'ai-gateway', 'opencode-zen', 'opencode-go',
   'ollama-cloud', 'lmstudio', 'tencent-tokenhub', 'bedrock', 'vertex', 'azure-foundry',
 ]);
-const NATIVE_AGENT_COMMANDS = { codex: 'codex', claude: 'claude', gemini: 'gemini', 'copilot-acp': 'copilot' };
+const NATIVE_AGENT_COMMANDS = { codex: 'codex', claude: 'claude', gemini: 'gemini', agy: 'agy', opencode: 'opencode', grok: 'grok', 'copilot-acp': 'copilot' };
 
-export function buildAgentLaunchCommand({ agent, model = '', reasoning = '', launchCommand = '', hostShell = 'posix', available }) {
+export function normalizeLaunchArgs(launchArgs) {
+  if (Array.isArray(launchArgs)) return launchArgs.map(arg => String(arg).trim()).filter(Boolean);
+  if (typeof launchArgs !== 'string') return [];
+  return [...launchArgs.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map(match => match[1] ?? match[2] ?? match[3]).filter(Boolean);
+}
+
+const SHELL_SAFE_ARG = /^[A-Za-z0-9_@%+=:,./-]+$/;
+
+export function buildProviderTerminalCommand(provider, mode = 'run') {
+  const command = (value) => (typeof value === 'string' ? value.trim() : '');
+  if (mode === 'login') return command(provider?.loginCommand) || command(provider?.command);
+  const base = command(provider?.launchCommand) || command(provider?.command);
+  if (!base) return '';
+  const args = normalizeLaunchArgs(provider?.launchArgs)
+    .map(arg => (SHELL_SAFE_ARG.test(arg) ? arg : quoteAgentArgument(arg, 'launch argument')));
+  return [base, ...args].join(' ');
+}
+
+export function buildAgentLaunchCommand({ agent, model = '', reasoning = '', launchCommand = '', launchArgs = [], custom = false, hostShell = 'posix', available }) {
   if (available === false) throw new Error('Agent runtime is unavailable on this host');
   const quote = (value, label) => quoteAgentArgument(value, label, hostShell);
   const normalizedAgent = normalizeAiType(agent);
@@ -376,11 +402,11 @@ export function buildAgentLaunchCommand({ agent, model = '', reasoning = '', lau
     if (reasoning && normalizedAgent !== 'copilot') parts.push('--reasoning', quote(reasoning, 'reasoning level'));
     return parts.join(' ');
   }
-  const nativeCommand = NATIVE_AGENT_COMMANDS[normalizedAgent];
+  const nativeCommand = NATIVE_AGENT_COMMANDS[normalizedAgent] || (custom && typeof launchCommand === 'string' ? launchCommand.trim() : '');
   if (!nativeCommand) throw new Error('Invalid native agent');
   const prefix = launchCommand.trim() || nativeCommand;
   if (/[\x00-\x1f\x7f]/.test(prefix) || (hostShell === 'cmd' && /[%!^&|<>]/.test(prefix))) throw new Error('Invalid agent launcher');
-  const parts = [prefix];
+  const parts = [prefix, ...normalizeLaunchArgs(launchArgs).map(arg => quote(arg, 'launch argument'))];
   if (model) parts.push('--model', quote(model, 'model'));
   const normalizedReasoning = typeof reasoning === 'string' ? reasoning.trim().toLowerCase() : '';
   if (normalizedReasoning) {
@@ -519,11 +545,18 @@ export const AI_TYPE_OPTIONS = getAiTypeOptions();
 
 export function filterReadyAiOptions(options, catalogAgents, selectedId) {
   if (!Array.isArray(catalogAgents)) return options;
-  const availability = new Map(catalogAgents.map(agent => [agent.id, agent.available === true]));
-  return options.filter(option => option.id == null
-    || option.id === selectedId
-    || !availability.has(option.id)
-    || availability.get(option.id));
+  const byId = new Map(catalogAgents.map(agent => [agent.id, agent]));
+  const visible = options.filter(option => {
+    if (option.id == null || option.id === selectedId) return true;
+    const agent = byId.get(option.id);
+    if (!agent) return true;
+    return agent.enabled !== false && agent.available === true;
+  });
+  const present = new Set(visible.map(option => option.id));
+  const customCli = catalogAgents
+    .filter(agent => agent.custom === true && agent.enabled !== false && agent.available === true && !present.has(agent.id))
+    .map(agent => ({ id: agent.id, label: agent.label || agent.id, title: agent.label || agent.id, color: '#e6875b', command: agent.launchCommand || agent.id }));
+  return customCli.length ? [...visible, ...customCli] : visible;
 }
 
 export function getNewTabAiOptions(customProviders = []) {

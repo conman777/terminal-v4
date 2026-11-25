@@ -32,11 +32,21 @@ function ContextDialog({ onClose, triggerRef, ...props }) {
   </div>, document.body);
 }
 
-export function ConversationContextButton({ sessionId, active = true, ...props }) {
+const CONTEXT_ICON = <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" aria-hidden="true"><path d="m8 1.75 6 3.25-6 3.25L2 5z" /><path d="m2 8 6 3.25L14 8M2 11l6 3.25L14 11" /></svg>;
+
+function usageTrigger(usage) {
+  const title = `${usage.label} · ${usage.detail}${usage.tone === 'critical' ? ' · Compact to free up space' : ''}`;
+  const content = usage.tone === 'critical' ? `${usage.percent}% · Compact` : usage.tone === 'warning' ? `${usage.percent}%` : CONTEXT_ICON;
+  return { title, content };
+}
+
+export function ConversationContextButton({ sessionId, active = true, usage = null, ...props }) {
   const [openSession, setOpenSession] = useState(null), trigger = useRef(null);
+  const composer = usage && usageTrigger(usage);
   useEffect(() => { setOpenSession(null); }, [sessionId, active]);
   useEffect(() => subscribeEnvironment(() => setOpenSession(null)), []);
   function close() { setOpenSession(null); }
-  return <><button type="button" className="workspace-tools-button conversation-context-trigger" ref={trigger} aria-label="Open conversation context" aria-haspopup="dialog" aria-expanded={Boolean(sessionId && active && openSession === sessionId)} disabled={!sessionId || !active} onClick={() => setOpenSession(sessionId)}>Context</button>
+  return <><button type="button" className={composer ? 'composer-context-trigger' : 'workspace-tools-button conversation-context-trigger'} ref={trigger} aria-label="Open conversation context"
+    data-tone={usage?.tone} title={composer?.title} aria-haspopup="dialog" aria-expanded={Boolean(sessionId && active && openSession === sessionId)} disabled={!sessionId || !active} onClick={() => setOpenSession(sessionId)}>{composer ? composer.content : 'Context'}</button>
     {active && sessionId && openSession === sessionId && <ContextDialog {...props} key={sessionId} sessionId={sessionId} triggerRef={trigger} onClose={close} />}</>;
 }

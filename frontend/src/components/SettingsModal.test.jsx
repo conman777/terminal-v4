@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { SettingsModal } from './SettingsModal';
 
 vi.mock('./FolderBrowserModal', () => ({
@@ -14,6 +14,16 @@ vi.mock('./McpSettingsPanel', () => ({
 }));
 vi.mock('./ProviderConnectionsPanel', () => ({
   ProviderConnectionsPanel: () => <div>Provider connection test settings panel</div>,
+}));
+
+vi.mock('./ProvidersPanel', () => ({
+  ProvidersPanel: ({ onDirtyChange, onLaunchProviderTerminal }) => (
+    <div>
+      <span>Providers test panel</span>
+      <button type="button" onClick={() => onDirtyChange(true)}>dirty providers</button>
+      <button type="button" onClick={() => onLaunchProviderTerminal({ id: 'agy' }, { mode: 'login' })}>launch agy login</button>
+    </div>
+  ),
 }));
 
 vi.mock('./AccountKnowledgePanel', () => ({
@@ -64,9 +74,45 @@ function withNavigator(navigatorLike, testFn) {
 }
 
 describe('SettingsModal', () => {
+  it('persists the desktop composer scrolling preference', () => {
+    localStorage.removeItem('tv4.composerCollapseOnScroll');
+    const view = render(<SettingsModal {...buildProps()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Interface' }));
+    const group = screen.getByRole('group', { name: 'Compact composer on scroll' });
+    const off = group.querySelector('button[aria-label="Keep composer expanded"]');
+    fireEvent.click(off);
+    expect(off).toHaveAttribute('aria-pressed', 'true');
+    expect(localStorage.getItem('tv4.composerCollapseOnScroll')).toBe('false');
+    view.unmount();
+    render(<SettingsModal {...buildProps()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Interface' }));
+    expect(screen.getByRole('button', { name: 'Keep composer expanded' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Compact composer while scrolling' }));
+    expect(localStorage.getItem('tv4.composerCollapseOnScroll')).toBe('true');
+    localStorage.removeItem('tv4.composerCollapseOnScroll');
+  });
+
+  it('keeps the preference usable in this tab and reports when browser storage fails', () => {
+    localStorage.removeItem('tv4.composerCollapseOnScroll');
+    const originalSetItem = Storage.prototype.setItem;
+    const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+      if (key === 'tv4.composerCollapseOnScroll') throw new Error('storage unavailable');
+      return originalSetItem.call(this, key, value);
+    });
+    const view = render(<SettingsModal {...buildProps()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Interface' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Keep composer expanded' }));
+    expect(screen.getByRole('button', { name: 'Keep composer expanded' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('alert')).toHaveTextContent('only in this tab');
+    storage.mockRestore();
+    fireEvent.click(screen.getByRole('button', { name: 'Compact composer while scrolling' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    view.unmount();
+    localStorage.removeItem('tv4.composerCollapseOnScroll');
+  });
   it('exposes the current settings section and selected toggle state', () => {
     render(<SettingsModal {...buildProps({ showTabStatusLabels: false })} />);
-    expect(screen.getByRole('dialog', { name: 'Session Settings' })).toBeVisible();
+    expect(screen.getByRole('dialog', { name: 'Settings', exact: true })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Workspace' })).toHaveAttribute('aria-current', 'page');
     fireEvent.click(screen.getByRole('button', { name: 'Interface' }));
     expect(screen.getByRole('button', { name: 'Workspace' })).not.toHaveAttribute('aria-current');
@@ -105,6 +151,27 @@ describe('SettingsModal', () => {
     expect(screen.getByText('Provider connection test settings panel')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Close settings' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Done', exact: true })).not.toBeInTheDocument();
+  });
+
+  it('offers a Providers section next to Provider connections and mounts it on first open', () => {
+    render(<SettingsModal {...buildProps()} />);
+    expect(screen.queryByText('Providers test panel')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Providers' }));
+    expect(screen.getByText('Providers test panel')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Close settings' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Provider connections' }));
+    expect(screen.getByText('Providers test panel')).not.toBeVisible();
+    expect(screen.getByText('Provider connection test settings panel')).toBeVisible();
+  });
+
+  it('forwards provider terminal launches and unsaved state from Providers', () => {
+    const onLaunchProviderTerminal = vi.fn();
+    render(<SettingsModal {...buildProps({ onLaunchProviderTerminal })} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Providers' }));
+    fireEvent.click(screen.getByRole('button', { name: 'launch agy login' }));
+    expect(onLaunchProviderTerminal).toHaveBeenCalledWith({ id: 'agy' }, { mode: 'login' });
+    fireEvent.click(screen.getByRole('button', { name: 'dirty providers' }));
+    expect(screen.getByText(/Unsaved changes in Providers/)).toBeVisible();
   });
 
   it('disables the WebGL renderer toggle on Linux desktops', () => {
@@ -192,5 +259,92 @@ describe('SettingsModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save & Navigate' }));
 
     expect(onSave).toHaveBeenCalledWith('session-1', '/workspace-next');
+  });
+
+  it('groups navigation into General, Agents, Integrations, and Diagnostics', () => {
+    render(<SettingsModal {...buildProps()} />);
+    const nav = screen.getByRole('navigation', { name: 'Settings sections' });
+
+    expect(
+      within(within(nav).getByRole('group', { name: 'General' }))
+        .getAllByRole('button')
+        .map(btn => btn.textContent)
+    ).toEqual(['Workspace', 'Terminal', 'Interface', 'Keyboard shortcuts']);
+
+    expect(
+      within(within(nav).getByRole('group', { name: 'Agents' }))
+        .getAllByRole('button')
+        .map(btn => btn.textContent)
+    ).toEqual(['Providers', 'Provider connections', 'MCP servers', 'Agent browser', 'Account knowledge']);
+
+    expect(
+      within(within(nav).getByRole('group', { name: 'Integrations' }))
+        .getAllByRole('button')
+        .map(btn => btn.textContent)
+    ).toEqual(['Voice', 'Messaging', 'Processes']);
+
+    expect(
+      within(within(nav).getByRole('group', { name: 'Diagnostics' }))
+        .getAllByRole('button')
+        .map(btn => btn.textContent)
+    ).toEqual(['Usage', 'Setup check']);
+  });
+
+  it('filters settings navigation live by section label or group name', () => {
+    render(<SettingsModal {...buildProps()} />);
+    const filter = screen.getByRole('searchbox', { name: 'Filter settings' });
+
+    fireEvent.change(filter, { target: { value: 'voice' } });
+    expect(screen.getByRole('button', { name: 'Voice' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Terminal' })).not.toBeInTheDocument();
+
+    fireEvent.change(filter, { target: { value: 'diagnostics' } });
+    expect(screen.getByRole('button', { name: 'Usage' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Setup check' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Workspace' })).not.toBeInTheDocument();
+
+    fireEvent.change(filter, { target: { value: 'no-such-setting' } });
+    expect(screen.getByRole('status')).toHaveTextContent('No matching settings');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear settings filter' }));
+    expect(screen.getByRole('button', { name: 'Workspace' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Setup check' })).toBeVisible();
+  });
+
+  it('shows the instant-save pill on instant-save sections and hides the Workspace Save button', () => {
+    const onSave = vi.fn();
+    const onClose = vi.fn();
+    render(<SettingsModal {...buildProps({ onSave, onClose, currentCwd: '/workspace' })} />);
+
+    expect(screen.queryByText('Changes save instantly')).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Working Directory'), {
+      target: { value: '/workspace-next' }
+    });
+    expect(screen.getByRole('button', { name: 'Save & Navigate' })).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal' }));
+    expect(screen.getByText('Changes save instantly')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Save & Navigate' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Interface' }));
+    expect(screen.getByText('Changes save instantly')).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Done', exact: true }));
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('sidebar thread layout setting', () => {
+  it('switches the sidebar between newest-first and project folders', async () => {
+    const { readSidebarProjectFolders } = await import('../utils/sidebarPreferences');
+    localStorage.removeItem('terminalV4SidebarProjectFolders');
+    render(<SettingsModal {...buildProps()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Interface' }));
+    const group = screen.getByRole('group', { name: 'Sidebar thread layout' });
+    const before = [readSidebarProjectFolders(), within(group).getByRole('button', { name: 'Newest first' }).getAttribute('aria-pressed')];
+    fireEvent.click(within(group).getByRole('button', { name: 'Project folders' }));
+    expect([before, readSidebarProjectFolders(), within(group).getByRole('button', { name: 'Project folders' }).getAttribute('aria-pressed')]).toEqual([[false, 'true'], true, 'true']);
   });
 });

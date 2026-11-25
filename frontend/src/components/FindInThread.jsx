@@ -84,7 +84,18 @@ export function FindInThread({ open, onClose, focusRequest }) {
       }
       return;
     }
-    if (selected.node !== scrolledRef.current) selected.node.scrollIntoView?.({ block: 'center' });
+    let destination = selected.node;
+    if (revealRef.current) {
+      const needle = query.trim().toLowerCase();
+      for (const details of selected.node.querySelectorAll('details.md-details')) {
+        const body = details.querySelector(':scope > .md-details-content');
+        if (body?.textContent.toLowerCase().includes(needle)) {
+          details.open = true;
+          destination = body;
+        }
+      }
+    }
+    if (selected.node !== scrolledRef.current) destination.scrollIntoView?.({ block: 'center' });
     scrolledRef.current = selected.node;
     revealRef.current = false;
   };
@@ -176,11 +187,12 @@ export function FindInThread({ open, onClose, focusRequest }) {
     if (next === current) reveal(matches[next]); else setCurrent(next);
   };
   return (
-    <div ref={root} className="find-in-thread" role="search">
+    <div ref={root} className="find-in-thread" role="search" onKeyDown={event => {
+      if (event.key === 'Escape') { event.preventDefault(); onClose?.(); }
+    }}>
       <input ref={input} type="search" aria-label="Find in thread" placeholder="Find in thread" value={query}
         onChange={event => setQuery(event.target.value)}
         onKeyDown={event => {
-          if (event.key === 'Escape') { event.preventDefault(); onClose?.(); }
           if (event.key === 'Enter') { event.preventDefault(); step(event.shiftKey ? -1 : 1); }
         }} />
       <span className="find-in-thread-count" aria-live="polite">{query.trim() ? (matches.length ? `${current + 1} of ${matches.length}` : 'No matches') : ''}</span>

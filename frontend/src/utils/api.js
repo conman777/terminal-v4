@@ -109,7 +109,7 @@ export async function apiPut(url, body) {
   const response = await apiFetch(url, { method: 'PUT', body });
   if (!response.ok) {
     const error = await response.json().catch(() => ({ error: 'Request failed' }));
-    throw new Error(error.error || 'Request failed');
+    throw Object.assign(new Error(error.error || 'Request failed'), { status: response.status });
   }
   return response.json();
 }

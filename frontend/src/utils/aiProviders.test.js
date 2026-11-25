@@ -4,6 +4,9 @@ import {
   COMMON_LAUNCH_PREFIXES,
   NEW_TAB_AI_OPTIONS,
   buildAgentLaunchCommand,
+  buildProviderTerminalCommand,
+  normalizeLaunchArgs,
+  getAiProvider,
   createCustomAiProvider,
   getAiCapabilities,
   getAiComposerSlashCommands,
@@ -178,5 +181,78 @@ describe('filterReadyAiOptions', () => {
 
   it('shows every option when the catalog is unavailable', () => {
     expect(filterReadyAiOptions(options, null, null)).toBe(options);
+  });
+});
+
+describe('filterReadyAiOptions with provider hub state', () => {
+  const options = [{ id: null, label: 'CLI (default)' }, { id: 'agy', label: 'Antigravity' }, { id: 'opencode', label: 'OpenCode' }, { id: 'grok', label: 'Grok CLI' }];
+
+  it('hides disabled CLI providers but keeps the current choice', () => {
+    const catalog = [{ id: 'agy', available: true, enabled: false }, { id: 'opencode', available: true, enabled: true }, { id: 'grok', available: true, enabled: false }];
+    expect(filterReadyAiOptions(options, catalog, 'grok').map(option => option.id)).toEqual([null, 'opencode', 'grok']);
+  });
+
+  it('adds enabled, installed custom CLIs from the catalog', () => {
+    const catalog = [
+      { id: 'cursor-agent', label: 'Cursor Agent', custom: true, enabled: true, available: true, launchCommand: 'cursor-agent' },
+      { id: 'broken', label: 'Broken', custom: true, enabled: true, available: false },
+      { id: 'off', label: 'Off', custom: true, enabled: false, available: true },
+    ];
+    expect(filterReadyAiOptions(options, catalog, null).map(option => option.id)).toEqual([null, 'agy', 'opencode', 'grok', 'cursor-agent']);
+  });
+});
+
+describe('Antigravity, OpenCode and Grok CLI providers', () => {
+  it('are known providers with launch commands', () => {
+    expect(['agy', 'opencode', 'grok'].map(id => [getAiProvider(id).label, getAiProvider(id).launchCommand])).toEqual([
+      ['Antigravity', 'agy'], ['OpenCode', 'opencode'], ['Grok CLI', 'grok'],
+    ]);
+    expect(COMMON_LAUNCH_PREFIXES).toEqual(expect.arrayContaining(['agy', 'opencode', 'grok']));
+  });
+
+  it('build native terminal launch commands', () => {
+    expect(['agy', 'opencode', 'grok'].map(agent => buildAgentLaunchCommand({ agent }))).toEqual(['agy', 'opencode', 'grok']);
+    expect(buildAgentLaunchCommand({ agent: 'opencode', model: 'x-model', launchCommand: '/opt/bin/opencode' })).toBe("/opt/bin/opencode --model 'x-model'");
+  });
+
+  it('keep xAI API provider and OpenCode Zen distinct from the CLIs', () => {
+    expect(getAiProvider('xai').label).toBe('xAI / Grok');
+    expect(getAiProvider('opencode-zen').label).toBe('OpenCode Zen');
+  });
+});
+
+describe('launchArgs and custom CLIs', () => {
+  it('splits launch args from strings or arrays', () => {
+    expect(normalizeLaunchArgs('--yolo --name "two words" \'x y\'')).toEqual(['--yolo', '--name', 'two words', 'x y']);
+    expect(normalizeLaunchArgs([' --a ', '', '--b'])).toEqual(['--a', '--b']);
+    expect(normalizeLaunchArgs(undefined)).toEqual([]);
+  });
+
+  it('appends quoted launch args for native and custom agents', () => {
+    expect(buildAgentLaunchCommand({ agent: 'gemini', launchCommand: '/opt/bin/gemini', launchArgs: ['--yolo'] })).toBe("/opt/bin/gemini '--yolo'");
+    expect(buildAgentLaunchCommand({ agent: 'cursor-agent', custom: true, launchCommand: 'cursor-agent', launchArgs: ['--force', 'two words'] }))
+      .toBe("cursor-agent '--force' 'two words'");
+  });
+
+  it('rejects unknown agents that are not custom CLIs', () => {
+    expect(() => buildAgentLaunchCommand({ agent: 'cursor-agent', launchCommand: 'cursor-agent' })).toThrow(/Invalid native agent/);
+  });
+});
+
+describe('buildProviderTerminalCommand', () => {
+  const provider = { command: 'agy', launchCommand: '/opt/bin/agy', launchArgs: ['--flag', 'two words'], loginCommand: 'agy auth login' };
+
+  it('uses the login command for sign in, falling back to the command', () => {
+    expect(buildProviderTerminalCommand(provider, 'login')).toBe('agy auth login');
+    expect(buildProviderTerminalCommand({ command: 'grok' }, 'login')).toBe('grok');
+  });
+
+  it('runs the launch command with launch args, quoting only unsafe ones', () => {
+    expect(buildProviderTerminalCommand(provider, 'run')).toBe("/opt/bin/agy --flag 'two words'");
+    expect(buildProviderTerminalCommand({ command: '/usr/local/bin/my-cli' }, 'run')).toBe('/usr/local/bin/my-cli');
+  });
+
+  it('returns an empty command when nothing is configured', () => {
+    expect(buildProviderTerminalCommand({}, 'run')).toBe('');
   });
 });

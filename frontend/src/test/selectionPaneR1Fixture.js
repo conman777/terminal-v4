@@ -110,6 +110,7 @@ export function installSelectionPaneR1Fixture() {
     if (method === 'POST' && route === '/api/workspace/git/branches') return json({ branches: {} });
     if (method === 'GET' && route === '/api/system/editors') return json({ editors: [] });
     if (method === 'GET' && route === '/api/workspace/skills') return json({ skills: [], warnings: [] });
+    if (method === 'GET' && route === '/api/workspace/ideas') return json({ thoughts: [], tasks: [] });
     if (method === 'GET' && route === '/api/system/doctor') return json({ ready: true, agentReady: true, checks: [] });
     if (method === 'GET' && route === '/api/workspace/git/status') return json({ branch: 'main', files: [] });
     if (method === 'GET' && route === '/api/workspace/git/pull-request') return json({ pullRequest: null });

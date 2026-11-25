@@ -20,6 +20,33 @@ import { createWorkspaceStartAttachments } from '../utils/workspaceStartAttachme
 import { startImageRequestId } from '../utils/startImageTransfer';
 import { discardUnfinishedWorktree, fetchWorktreeProgress } from '../utils/worktreeProgress';
 import { WorktreeSetupCard } from './WorktreeSetupCard';
+import { OrchestraTeamPicker } from './OrchestraTeamPicker';
+import { subscribeCatalogUpdated } from '../utils/catalogEvents';
+import { normalizeTeam } from '../utils/orchestraTeam';
+import { useInstalledSkills } from '../hooks/useInstalledSkills';
+import { useCurrentPullRequest } from '../hooks/useCurrentPullRequest';
+import { buildMentionThreads } from './composer-context/mentionThreads';
+import { splitContext } from './composer-context/composerContext';
+import { buildPlanIdeasPrompt, countActiveIdeas, formatIdeaTime } from '../utils/orchestraIdeas';
+import { normalizeProjectPath } from '../utils/projectPaths';
+import { isCompanionSession } from '../utils/sidebarSessionScope';
+import { getSessionDisplayInfo } from '../utils/sessionDisplay';
+import { getStructuredAgentLabel, isStructuredSessionId } from '../utils/structuredSessions';
+import { getAiDisplayLabel } from '../utils/aiProviders';
+import './OrchestraView.css';
+import './WorkspaceStartView.css';
+
+const START_ORCHESTRA_KEY = 'terminalV4StartOrchestra';
+const ORCHESTRA_TEAM_KEY = 'terminalV4OrchestraTeam';
+function readOrchestraTeam() {
+  try {
+    const members = JSON.parse(localStorage.getItem(ORCHESTRA_TEAM_KEY) || '[]');
+    return Array.isArray(members) ? members : [];
+  } catch { return []; }
+}
+function readStartOrchestra() {
+  try { return localStorage.getItem(START_ORCHESTRA_KEY) === 'on'; } catch { return false; }
+}
 
 function availabilityReason(value) {
   return [value?.reason, value?.unavailableReason].find(reason => typeof reason === 'string' && reason.trim())?.trim();
@@ -33,8 +60,95 @@ const PLACEMENT_OPTIONS = [
 ];
 
 export function worktreeNameFromPrompt(text) {
-  const words = text.replace(/[^\p{L}\p{N} _-]+/gu, ' ').trim().split(/\s+/).filter(Boolean).slice(0, 8);
+  const words = splitContext(text).text.replace(/[^\p{L}\p{N} _-]+/gu, ' ').trim().split(/\s+/).filter(Boolean).slice(0, 8);
   return words.join(' ').slice(0, 60).trim() || 'Thread';
+}
+
+function cleanIdeaSnippet(value, max = 140) {
+  if (typeof value !== 'string') return '';
+  const normalized = value.replace(/\s+/g, ' ').trim();
+  return normalized.length > max ? `${normalized.slice(0, max - 1)}…` : normalized;
+}
+
+function buildReviewIdeasPrompt(unusedThoughts, tasks) {
+  const validTasks = (Array.isArray(tasks) ? tasks : []).filter(task => task?.title);
+  const validThoughts = (Array.isArray(unusedThoughts) ? unusedThoughts : []).filter(thought => cleanIdeaSnippet(thought?.text));
+  if (!validTasks.length && !validThoughts.length) return '';
+  if (validTasks.length && !validThoughts.length) {
+    return buildPlanIdeasPrompt(validTasks.slice(0, 8));
+  }
+  const lines = [];
+  if (validTasks.length) {
+    lines.push('Review and plan these pending project ideas:', '', 'Potential tasks:');
+    for (const task of validTasks.slice(0, 6)) {
+      const parts = [`• ${cleanIdeaSnippet(task.title, 120)}`];
+      if (task.brief) parts.push(`— ${cleanIdeaSnippet(task.brief, 140)}`);
+      lines.push(parts.join(' '));
+    }
+    if (validTasks.length > 6) lines.push(`…and ${validTasks.length - 6} more potential tasks.`);
+    lines.push('', 'Rough thoughts:');
+  } else {
+    lines.push('Review and plan these pending project ideas:');
+  }
+  for (const thought of validThoughts.slice(0, 6)) {
+    lines.push(`• ${cleanIdeaSnippet(thought.text, 160)}`);
+  }
+  if (validThoughts.length > 6) lines.push(`…and ${validThoughts.length - 6} more thoughts.`);
+  return lines.join('\n');
+}
+
+function sessionMatchesPath(session, normalizedPath) {
+  if (!session || !normalizedPath) return false;
+  const primary = normalizeProjectPath(
+    session.thread?.projectPath || session.groupPath || session.cwd || session.workspaceRoot
+  );
+  if (primary === normalizedPath) return true;
+  const cwd = normalizeProjectPath(session.cwd);
+  return Boolean(cwd) && cwd === normalizedPath;
+}
+
+function sessionRecencyMs(session) {
+  const value = session?.thread?.lastActivityAt || session?.lastActivityAt || session?.updatedAt || session?.createdAt;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  const parsed = Date.parse(value || '');
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function selectRecentProjectThreads(sessions, selectedPath, limit = 2) {
+  const normalizedPath = normalizeProjectPath(selectedPath);
+  if (!normalizedPath || !Array.isArray(sessions) || !sessions.length) return [];
+  const seen = new Set();
+  return sessions
+    .filter(session => {
+      if (!session?.id || seen.has(session.id)) return false;
+      if (session.thread?.archived || session.archived) return false;
+      if (isCompanionSession(session) || session.companionOf) return false;
+      if (!sessionMatchesPath(session, normalizedPath)) return false;
+      seen.add(session.id);
+      return true;
+    })
+    .sort((left, right) => sessionRecencyMs(right) - sessionRecencyMs(left))
+    .slice(0, limit);
+}
+
+function formatRelativeTimestamp(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return formatIdeaTime(new Date(value).toISOString());
+  }
+  if (typeof value === 'string' && value.trim()) {
+    return formatIdeaTime(value);
+  }
+  return '';
+}
+
+function threadMetaLabel(session) {
+  const running = Boolean(session?.isBusy || session?.status === 'running' || session?.status === 'accepted');
+  const agent = isStructuredSessionId(session?.id)
+    ? getStructuredAgentLabel(session)
+    : session?.aiType
+      ? getAiDisplayLabel(session.aiType)
+      : 'Terminal';
+  return running ? `${agent} · Running` : agent;
 }
 
 async function createTaskWorktree(path, prompt, baseRef, operation) {
@@ -61,6 +175,8 @@ async function createTaskWorktree(path, prompt, baseRef, operation) {
 export function WorkspaceStartView({
   currentPath,
   projects = [],
+  sessions = [],
+  customAiProviders = [],
   recentFolders = [],
   onSelectWorkspace,
   originThread = null,
@@ -68,6 +184,8 @@ export function WorkspaceStartView({
   onOpenImageConversation,
   onReviewImageConversation,
   onAddWorkspace,
+  onSelectSession,
+  onSelectHistorySession,
 }) {
   const environment = useSyncExternalStore(subscribeEnvironment, getActiveEnvironment);
   const environmentSignal = useSyncExternalStore(subscribeEnvironment, getEnvironmentSignal, getEnvironmentSignal);
@@ -81,6 +199,10 @@ export function WorkspaceStartView({
   const [agentId, setAgentId] = useState('codex');
   const [selection, setSelection] = useState(() => loadSavedAgentSelection('codex'));
   const [selectedPath, setSelectedPath] = useState(currentPath || '');
+  const canReadWorkspace = environmentAllows(environment, 'fileRead');
+  const installedSkills = useInstalledSkills(canReadWorkspace ? selectedPath : '');
+  const mentionPullRequests = useCurrentPullRequest(selectedPath, null, { enabled: canReadWorkspace && Boolean(selectedPath) });
+  const mentionThreads = useMemo(() => buildMentionThreads(sessions, null), [sessions]);
   const [placement, setPlacement] = useState('here');
   const [baseRef, setBaseRef] = useState('HEAD');
   const [branchResult, setBranchResult] = useState(null);
@@ -115,7 +237,10 @@ export function WorkspaceStartView({
     return () => controller.abort();
   }, [placement, selectedPath, environmentSignal, authKey]);
   const branchState = branchResult?.path === selectedPath && branchResult.environmentSignal === environmentSignal && branchResult.authKey === authKey ? branchResult : null;
-  useEffect(() => { if (selectedPath) composerShell.current?.querySelector('textarea')?.focus(); }, [selectedPath]);
+  useEffect(() => {
+    const width = Math.max(window.innerWidth || 0, window.visualViewport?.width || 0, document.documentElement?.clientWidth || 0);
+    if (selectedPath && width > 768 && !window.matchMedia?.('(pointer: coarse)').matches) composerShell.current?.querySelector('textarea')?.focus();
+  }, [selectedPath]);
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
@@ -127,22 +252,24 @@ export function WorkspaceStartView({
         const response = await apiFetch('/api/agent/catalog', { signal: controller.signal });
         const catalog = await response.json();
         if (!response.ok || !Array.isArray(catalog.agents)) throw new Error('Unable to load agents. Try again.');
-        const choices = catalog.agents.filter(agent => isConversationAgent(agent) && (agent.available === true || agent.id === 'codex'));
+        const choices = catalog.agents.filter(agent => isConversationAgent(agent) && agent.enabled !== false
+          && (agent.available === true || agent.id === 'codex'));
         if (!choices.length) throw new Error('No compatible agents are available. Configure an agent, then try again.');
         if (controller.signal.aborted) return;
         setAgents(choices);
         let preferred = 'codex';
         try { preferred = localStorage.getItem('terminalV4StartAgent') || preferred; } catch { /* optional preference */ }
-        let projectSelection = null;
+        let profile = null;
         if (selectedPath) {
           try {
-            const profile = await loadWorkspaceProfile(selectedPath, { signal: controller.signal });
-            if (choices.some(agent => agent.id === profile.defaultAgent)) preferred = profile.defaultAgent;
-            if (profile.defaultAgent === preferred && profile.selection?.model) projectSelection = profile.selection;
+            profile = await loadWorkspaceProfile(selectedPath, { signal: controller.signal });
+            if (choices.some(agent => agent.id === profile.defaultAgent && agent.available === true)) preferred = profile.defaultAgent;
           } catch { /* Agent defaults still work when project knowledge is unavailable. */ }
         }
         if (!controller.signal.aborted && !editedSelection.current) {
-          const nextId = choices.find(agent => agent.id === preferred)?.id || choices.find(agent => agent.available)?.id || choices[0]?.id || 'codex';
+          const nextId = choices.find(agent => agent.id === preferred && agent.available === true)?.id
+            || choices.find(agent => agent.available === true)?.id || choices[0].id;
+          const projectSelection = profile?.defaultAgent === nextId && profile.selection?.model ? profile.selection : null;
           setAgentId(nextId);
           setSelection(projectSelection || loadSavedAgentSelection(nextId));
         }
@@ -156,7 +283,67 @@ export function WorkspaceStartView({
     void load();
     return () => controller.abort();
   }, [selectedPath, catalogAttempt]);
+  useEffect(() => subscribeCatalogUpdated(() => {
+    setCatalogAttempt(attempt => attempt + 1);
+  }), []);
+  const [ideasResult, setIdeasResult] = useState(null);
+  useEffect(() => {
+    if (!selectedPath || !canExecuteAgent) return undefined;
+    const controller = new AbortController();
+    const authScope = captureAuthScope();
+    const envSignal = getEnvironmentSignal();
+    const isCurrent = () => !controller.signal.aborted && !envSignal.aborted && isAuthScopeCurrent(authScope);
+    async function loadIdeas() {
+      try {
+        const response = await apiFetch('/api/workspace/ideas?path=' + encodeURIComponent(selectedPath), {
+          signal: controller.signal,
+          cache: 'no-store',
+        });
+        if (!response?.ok) return;
+        const data = await response.json().catch(() => null);
+        if (!isCurrent()) return;
+        const thoughts = Array.isArray(data?.thoughts) ? data.thoughts : [];
+        const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
+        setIdeasResult({ path: selectedPath, environmentSignal, authKey, thoughts, tasks });
+      } catch {
+        // Optional read-only ideas summary; ignore network, permission, or abort errors quietly.
+      }
+    }
+    void loadIdeas();
+    return () => controller.abort();
+  }, [selectedPath, canExecuteAgent, environmentSignal, authKey]);
+  const ideasState = ideasResult?.path === selectedPath
+    && ideasResult.environmentSignal === environmentSignal
+    && ideasResult.authKey === authKey
+    ? ideasResult
+    : null;
+  const unusedThoughts = useMemo(
+    () => (ideasState?.thoughts || []).filter(item => !item?.used),
+    [ideasState]
+  );
+  const pendingIdeaTasks = ideasState?.tasks || [];
+  const activeIdeasCount = useMemo(
+    () => countActiveIdeas(ideasState?.thoughts, ideasState?.tasks),
+    [ideasState]
+  );
   const selectedAgent = agents.find(agent => agent.id === agentId);
+  const orchestraAvailable = selectedAgent?.runtime === 'v4' || selectedAgent?.runtime === 'codex' || (selectedAgent?.id === 'claude' && selectedAgent?.capabilities?.structured === true);
+  const hasPendingIdeas = Boolean(selectedPath) && canExecuteAgent && orchestraAvailable && activeIdeasCount > 0;
+  const recentThreads = useMemo(
+    () => selectRecentProjectThreads(sessions, selectedPath, 2),
+    [sessions, selectedPath]
+  );
+  const quickCardCount = (hasPendingIdeas ? 1 : 0) + recentThreads.length;
+  const [startOrchestra, setStartOrchestra] = useState(readStartOrchestra);
+  const chooseStartOrchestra = enabled => {
+    setStartOrchestra(enabled);
+    try { localStorage.setItem(START_ORCHESTRA_KEY, enabled ? 'on' : 'off'); } catch { /* optional preference */ }
+  };
+  const [teamMembers, setTeamMembers] = useState(readOrchestraTeam);
+  const chooseTeamMembers = members => {
+    setTeamMembers(members);
+    try { localStorage.setItem(ORCHESTRA_TEAM_KEY, JSON.stringify(members)); } catch { /* optional preference */ }
+  };
   const nativeAttachments = selectedAgent?.runtime === 'codex' || selectedAgent?.runtime === 'claude';
   const projectPaths = [...new Set([selectedPath, ...projects.map(project => project.path), ...recentFolders].filter(Boolean))];
   const canStart = canExecuteAgent && Boolean(selectedPath) && (placement !== 'worktree' || Boolean(baseRef.trim())) && !loading && !starting && selectedAgent?.available === true && selection?.available !== false && Boolean(selection?.model || (!selectedAgent?.connectionProfile && selectedAgent?.models?.length === 0));
@@ -215,7 +402,8 @@ export function WorkspaceStartView({
         if (receipt?.opened !== true || !receipt.sessionId) throw new Error('Conversation creation could not be confirmed. Your images were kept.');
       } else {
         if (!attachmentStore.begin()) throw new Error('Could not save the start request. Your draft was kept.');
-        receipt = await onSubmitPrompt?.(withAttachedFiles(trimmed, attachments.map(item => item.path)), { path, agentId, selection });
+        receipt = await onSubmitPrompt?.(withAttachedFiles(trimmed, attachments.map(item => item.path)), { path, agentId, selection, orchestra: orchestraAvailable && startOrchestra,
+          ...(orchestraAvailable && startOrchestra ? { team: normalizeTeam({ members: teamMembers }) } : {}) });
       }
       operation?.assertCurrent();
       if (environmentSignal.aborted || !isAuthScopeCurrent(submitScope)) return;
@@ -317,6 +505,43 @@ export function WorkspaceStartView({
     finally { sending.current = false; setStarting(false); }
   }
 
+  function handleSelectProvider(id) {
+    if (!id || id === agentId) return;
+    editedSelection.current = true;
+    setAgentId(id);
+    setSelection(loadSavedAgentSelection(id));
+    try { localStorage.setItem('terminalV4StartAgent', id); } catch { /* optional preference */ }
+  }
+
+  function handleUsePendingIdeas() {
+    if (starting || !hasPendingIdeas) return;
+    chooseStartOrchestra(true);
+    const prompt = buildReviewIdeasPrompt(unusedThoughts, pendingIdeaTasks);
+    if (prompt) {
+      setComposerValue(current => {
+        const trimmed = typeof current === 'string' ? current.trim() : '';
+        if (!trimmed) return prompt;
+        if (trimmed.includes(prompt)) return current;
+        return `${trimmed}\n\n${prompt}`;
+      });
+    }
+    composerShell.current?.querySelector('textarea')?.focus();
+  }
+
+  function handleOpenRecentThread(sessionId) {
+    if (!sessionId || starting) return;
+    if (onSelectSession) onSelectSession(sessionId);
+    else onSelectHistorySession?.(sessionId);
+  }
+
+  const leadIdeaTitle = pendingIdeaTasks[0]?.title
+    || cleanIdeaSnippet(unusedThoughts[0]?.text, 80)
+    || 'Review pending project ideas';
+  const ideasBreakdown = [
+    unusedThoughts.length > 0 ? `${unusedThoughts.length} ${unusedThoughts.length === 1 ? 'thought' : 'thoughts'}` : '',
+    pendingIdeaTasks.length > 0 ? `${pendingIdeaTasks.length} ${pendingIdeaTasks.length === 1 ? 'task' : 'tasks'}` : '',
+  ].filter(Boolean).join(' · ');
+
   return (
     <section className="workspace-start-view" aria-label="Workspace start">
       <div className="workspace-start-shell">
@@ -326,10 +551,33 @@ export function WorkspaceStartView({
 
         {!canCreateSession && <p className="remote-readonly-notice" role="status">This environment is read-only. Select an existing thread to view its output.</p>}
         {canCreateSession && <SetupChecklist welcome />}
+        <div className="workspace-start-context-bar" role="group" aria-label="Workspace and placement">
+          <div className="workspace-start-context-pill" data-placement={placement}>
+            <ComposerPicker label="Project" value={selectedPath} placeholder="Choose project" disabled={starting}
+              className="workspace-start-project-picker" displayPrefix="Project: "
+              icon={<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /></svg>}
+              options={projectPaths.map(path => ({ value: path, label: projects.find(project => project.path === path)?.name || path.split(/[\\/]/).filter(Boolean).pop() || path, description: path }))}
+              onChange={path => { if (path === selectedPath) return; setSelectedPath(path); setSelection(null); onSelectWorkspace?.(path); }}
+              action={onAddWorkspace ? { label: hasWorkspace ? 'Change workspace' : 'Add workspace', text: 'Add project folder…', onClick: onAddWorkspace } : undefined} />
+            <span className="workspace-start-context-divider" aria-hidden="true" />
+            <ComposerPicker label="Where" className={`workspace-start-placement-picker${placement === 'worktree' ? ' is-worktree' : ''}`} value={placement} disabled={starting || !selectedPath}
+              icon={placement === 'worktree'
+                ? <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.75" /><circle cx="4.5" cy="12.5" r="1.75" /><circle cx="11.5" cy="6" r="1.75" /><path d="M4.5 5.25v5.5M11.5 7.75c0 2.25-1.75 3-7 3" /></svg>
+                : <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2" /><path d="M5.25 6.25 7.25 8 5.25 9.75M8.5 9.75h2.25" /></svg>}
+              options={PLACEMENT_OPTIONS} onChange={setPlacement} />
+          </div>
+        </div>
         <div className="workspace-start-composer-shell" ref={composerShell}>
           <DesktopStatusBar
             sessionId="workspace-start"
+            aiType={agentId}
+            customAiProviders={customAiProviders}
+            mentionRoot={canReadWorkspace ? selectedPath : ''}
+            mentionThreads={mentionThreads}
+            mentionPullRequests={mentionPullRequests}
+            skills={installedSkills}
             composerValue={composerValue}
+            composerDraftStore={composerStore}
             composerAttachments={attachmentDraft.attachments}
             attachmentsEnabled={nativeAttachments || Boolean(imageComposer)}
             attachmentsDisabledMessage="Images cannot be attached on this screen. Open a conversation to add images."
@@ -350,19 +598,15 @@ export function WorkspaceStartView({
             showAutocorrectToggle={false}
             showMicButtons={false}
             composerSecondaryAction={<div className="workspace-start-controls">
-              <ComposerPicker label="Project" value={selectedPath} placeholder="Choose project" disabled={starting}
-                className="workspace-start-project-picker" displayPrefix="Project: "
-                icon={<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /></svg>}
-                options={projectPaths.map(path => ({ value: path, label: projects.find(project => project.path === path)?.name || path.split(/[\\/]/).filter(Boolean).pop() || path, description: path }))}
-                onChange={path => { if (path === selectedPath) return; setSelectedPath(path); setSelection(null); onSelectWorkspace?.(path); }}
-                action={onAddWorkspace ? { label: hasWorkspace ? 'Change workspace' : 'Add workspace', text: 'Add project folder…', onClick: onAddWorkspace } : undefined} />
-              <ComposerPicker label="Where" className="workspace-start-placement-picker" value={placement} disabled={starting || !selectedPath} options={PLACEMENT_OPTIONS} onChange={setPlacement} />
-              {agents.length > 1 ? <ComposerPicker label="Agent" value={agentId} disabled={starting || loading}
-                options={agents.map(agent => ({ value: agent.id, label: agent.label }))}
-                onChange={id => { editedSelection.current = true; setAgentId(id); setSelection(loadSavedAgentSelection(id)); try { localStorage.setItem('terminalV4StartAgent', id); } catch { /* optional preference */ } }} />
-                : <span className="workspace-start-agent-badge">{selectedAgent?.label || 'Codex'}</span>}
+              {loading && <span className="workspace-start-agent-badge" aria-live="polite">Loading…</span>}
               {!loading && selectedAgent && <div className="workspace-start-model" onPointerDown={() => { editedSelection.current = true; }} onKeyDown={() => { editedSelection.current = true; }}>
-                <AgentModelPicker key={`${selectedPath}:${agentId}`} compact disabled={starting} agentId={agentId} value={selection} onChange={next => { setSelection(next); saveAgentSelection(agentId, next); }} />
+                <AgentModelPicker key={selectedPath || 'start'} compact disabled={starting} agentId={agentId} providers={agents}
+                  onSelectProvider={handleSelectProvider}
+                  value={selection} onChange={next => { setSelection(next); saveAgentSelection(agentId, next); }} />
+              </div>}
+              {orchestraAvailable && <div className="orchestra-toggle" role="group" aria-label="Start in">
+                <button type="button" disabled={starting} aria-pressed={!startOrchestra} onClick={() => chooseStartOrchestra(false)}>Chat</button>
+                <button type="button" disabled={starting} aria-pressed={startOrchestra} onClick={() => chooseStartOrchestra(true)} title="Orchestra: the agent asks first, proposes a plan, and delegates tasks you can follow on a canvas">Orchestra</button>
               </div>}
             </div>}
           />
@@ -370,15 +614,26 @@ export function WorkspaceStartView({
             <button type="button" disabled={!canStart || attachmentDraft.pending || Boolean(attachmentDraft.error) || attachmentDraft.attachments.length > 0 || startImages.hasImages} onClick={handleOpenImageConversation}>Open conversation to add images</button>
             <p>Your draft moves to the conversation without sending. Image support depends on the selected model.</p>
           </div>}
-          {placement === 'worktree' && <div className="workspace-start-base">
-            <label htmlFor="worktree-base-ref">Base branch or commit</label>
-            <input id="worktree-base-ref" aria-label="Worktree base branch or commit" value={baseRef} onChange={event => setBaseRef(event.target.value)} disabled={starting} maxLength={200} spellCheck={false} />
-            {branchState?.branches.length > 0 && <select aria-label="Choose a base branch" value={branchState.branches.includes(baseRef) ? baseRef : ''} disabled={starting} onChange={event => { if (event.target.value) setBaseRef(event.target.value); }}>
-              <option value="">Choose a branch…</option>
-              {branchState.branches.map(ref => <option key={ref} value={ref}>{ref.replace(/^refs\/(heads|remotes)\//, '')}</option>)}
-            </select>}
-            {branchState?.unavailable && <small>Branch list unavailable. Enter a branch or commit above.</small>}
-            {branchState?.truncated && <small>Showing the first 200 branches. Enter another branch above.</small>}
+          {orchestraAvailable && startOrchestra && <OrchestraTeamPicker agents={agents} members={teamMembers} onChange={chooseTeamMembers} disabled={starting} />}
+          {placement === 'worktree' && <div className="workspace-start-base" role="group" aria-label="Worktree base settings">
+            <div className="workspace-start-base-header">
+              <svg className="workspace-start-base-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="4.5" cy="3.5" r="1.75" />
+                <circle cx="4.5" cy="12.5" r="1.75" />
+                <circle cx="11.5" cy="6" r="1.75" />
+                <path d="M4.5 5.25v5.5M11.5 7.75c0 2.25-1.75 3-7 3" />
+              </svg>
+              <label htmlFor="worktree-base-ref">Base branch or commit</label>
+            </div>
+            <div className="workspace-start-base-fields">
+              <input id="worktree-base-ref" aria-label="Worktree base branch or commit" value={baseRef} onChange={event => setBaseRef(event.target.value)} disabled={starting} maxLength={200} spellCheck={false} placeholder="HEAD" />
+              {branchState?.branches.length > 0 && <select aria-label="Choose a base branch" value={branchState.branches.includes(baseRef) ? baseRef : ''} disabled={starting} onChange={event => { if (event.target.value) setBaseRef(event.target.value); }}>
+                <option value="">Choose a branch…</option>
+                {branchState.branches.map(ref => <option key={ref} value={ref}>{ref.replace(/^refs\/(heads|remotes)\//, '')}</option>)}
+              </select>}
+            </div>
+            {branchState?.unavailable && <small className="workspace-start-base-note">Branch list unavailable. Enter a branch or commit above.</small>}
+            {branchState?.truncated && <small className="workspace-start-base-note">Showing the first 200 branches. Enter another branch above.</small>}
           </div>}
           {starting && activeWorktreeOp && <WorktreeSetupCard operationId={activeWorktreeOp} />}
           {(error || catalogError || composerDraftError) && <p className="workspace-start-error" role="alert">{error || catalogError || composerDraftError}</p>}
@@ -405,6 +660,64 @@ export function WorkspaceStartView({
           {canRecheck && <button type="button" className="workspace-start-retry" onClick={() => setCatalogAttempt(attempt => attempt + 1)}>Recheck availability</button>}
           {startHint && (!attachmentDraft.pending || starting) && <p role="status" className="workspace-start-hint">{startHint}</p>}
         </div>
+
+        {selectedPath && quickCardCount > 0 && (
+          <section className="workspace-start-quick-row" aria-label="Quick resume">
+            <div className="workspace-start-quick-grid" data-count={quickCardCount}>
+              {hasPendingIdeas && (
+                <button
+                  type="button"
+                  className="workspace-start-quick-card workspace-start-quick-card-ideas"
+                  disabled={starting}
+                  onClick={handleUsePendingIdeas}
+                  title="Turn on Orchestra mode and prefill your pending ideas"
+                >
+                  <span className="workspace-start-quick-eyebrow">
+                    <span className="workspace-start-quick-eyebrow-label">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
+                        <path d="M8 1.8a4.3 4.3 0 0 0-2.6 7.7c.5.4.8 1 .8 1.6v.4h3.6v-.4c0-.6.3-1.2.8-1.6A4.3 4.3 0 0 0 8 1.8ZM6.4 13.6h3.2" />
+                      </svg>
+                      <span>Orchestra ideas</span>
+                    </span>
+                    <span className="workspace-start-quick-badge">{activeIdeasCount}</span>
+                  </span>
+                  <span className="workspace-start-quick-title">{leadIdeaTitle}</span>
+                  <span className="workspace-start-quick-meta">{ideasBreakdown}</span>
+                </button>
+              )}
+              {recentThreads.map(session => {
+                const display = getSessionDisplayInfo(session, 'Untitled thread');
+                const timestamp = formatRelativeTimestamp(
+                  session.thread?.lastActivityAt || session.lastActivityAt || session.updatedAt || session.createdAt
+                );
+                const running = Boolean(session.isBusy || session.status === 'running' || session.status === 'accepted');
+                const meta = threadMetaLabel(session);
+                return (
+                  <button
+                    key={session.id}
+                    type="button"
+                    className="workspace-start-quick-card workspace-start-quick-card-thread"
+                    disabled={starting}
+                    onClick={() => handleOpenRecentThread(session.id)}
+                    title={display.primaryLabel}
+                  >
+                    <span className="workspace-start-quick-eyebrow">
+                      <span className="workspace-start-quick-eyebrow-label">
+                        {running
+                          ? <span className="workspace-start-quick-dot is-running" aria-hidden="true" />
+                          : <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2.5 3.5h11v7.5H6.5L3.5 13.5V11h-1V3.5Z" /></svg>}
+                        <span>Resume thread</span>
+                      </span>
+                      {timestamp && <span className="workspace-start-quick-time">{timestamp}</span>}
+                    </span>
+                    <span className="workspace-start-quick-title">{display.primaryLabel}</span>
+                    <span className="workspace-start-quick-meta">{meta}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
       </div>
     </section>
   );

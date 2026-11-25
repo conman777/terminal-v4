@@ -6,22 +6,104 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useMobileDetect } from '../hooks/useMobileDetect';
 import { useViewportMetrics } from '../hooks/useViewportHeight';
 import { createPortal } from 'react-dom';
-import { WorkspaceGitPanel } from './WorkspaceGitPanel';
 import { SessionHistorySearch } from './SessionHistorySearch';
-import { WorkspaceTasksPanel } from './WorkspaceTasksPanel';
+import { LazyPanel } from './LazyPanel';
+import { lazyWithChunkRecovery } from '../utils/lazyWithChunkRecovery';
 import { WorkspaceProposalsPanel } from './WorkspaceProposalsPanel';
 import { WorkspaceSkillsPanel } from './WorkspaceSkillsPanel';
+import { WorkspaceProfileEditor } from './WorkspaceProfileButton';
+import { NEW_TAB_AI_OPTIONS } from '../utils/aiProviders';
+import { closeWorkspaceToolsPanel, hasWorkspaceToolsHost, openWorkspaceToolsPanel } from '../utils/workspaceToolsPanel';
 import './WorkspaceToolsButton.css';
 
-const tabs = [['git', 'Git & worktrees'], ['history', 'History'], ['rewind', 'Rewind'], ['tasks', 'Tasks & schedules'], ['learning', 'Learning'], ['skills', 'Installed skills'], ['transfers', 'File transfers'], ['collaboration', 'Share workspace'], ['replays', 'Session replay']];
+const WorkspaceGitPanel = lazyWithChunkRecovery(() => import('./WorkspaceGitPanel'), 'WorkspaceGitPanel', (module) => module.WorkspaceGitPanel);
+const WorkspaceTasksPanel = lazyWithChunkRecovery(() => import('./WorkspaceTasksPanel'), 'WorkspaceTasksPanel', (module) => module.WorkspaceTasksPanel);
+const EmbeddedFileManager = lazyWithChunkRecovery(() => import('./FileManager'), 'FileManager', (module) => module.FileManager);
+
+const tabs = [['git', 'Git & worktrees'], ['history', 'History'], ['rewind', 'Rewind'], ['tasks', 'Tasks & schedules'], ['learning', 'Learning'], ['knowledge', 'Knowledge'], ['skills', 'Installed skills'], ['transfers', 'File transfers'], ['collaboration', 'Share workspace'], ['replays', 'Session replay']];
 const groups = [
   { label: 'Code & history', ids: ['git', 'history', 'rewind'] },
-  { label: 'Plan & improve', ids: ['tasks', 'learning', 'skills'] },
+  { label: 'Plan & improve', ids: ['tasks', 'learning', 'knowledge', 'skills'] },
   { label: 'Share & move', ids: ['transfers', 'collaboration', 'replays'] },
 ];
-const descriptions = { git: 'Changes, branches and worktrees', history: 'Find a saved conversation', rewind: 'Restore an earlier checkpoint', tasks: 'Manage tasks and schedules', learning: 'Review project suggestions', skills: 'Browse installed skills', transfers: 'Send and receive files', collaboration: 'Invite someone to your workspace', replays: 'Review a recorded session' };
+const descriptions = {
+  knowledge: 'Project knowledge and default agent',
+  git: 'Changes, branches and worktrees',
+  files: 'Browse and search workspace files',
+  history: 'Find a saved conversation',
+  rewind: 'Restore an earlier checkpoint',
+  tasks: 'Manage tasks and schedules',
+  learning: 'Review project suggestions',
+  skills: 'Browse installed skills',
+  transfers: 'Send and receive files',
+  collaboration: 'Invite someone to your workspace',
+  replays: 'Review a recorded session',
+};
 
-function WorkspaceToolsDialog({ workspacePath, currentSessionId, latestAssistantText, initialTool, onStartTask, onSelectSession, onInsertPrompt, onClose }) {
+const INSPECTOR_SECTIONS = [
+  ['changes', 'Changes'],
+  ['files', 'Files'],
+  ['project', 'Project'],
+];
+
+const PROJECT_TOOLS = [
+  ['knowledge', 'Knowledge'],
+  ['tasks', 'Tasks'],
+  ['rewind', 'Rewind'],
+  ['history', 'History'],
+  ['skills', 'Skills'],
+  ['learning', 'Learning'],
+  ['transfers', 'Transfers'],
+  ['collaboration', 'Share'],
+  ['replays', 'Replays'],
+];
+
+const PROJECT_TOOL_IDS = new Set(PROJECT_TOOLS.map(([id]) => id));
+
+function resolveInspectorState(initialTool) {
+  if (initialTool === 'files') return { section: 'files', projectTool: 'knowledge', activeTool: 'files' };
+  if (initialTool === 'project') return { section: 'project', projectTool: 'knowledge', activeTool: 'knowledge' };
+  if (PROJECT_TOOL_IDS.has(initialTool)) return { section: 'project', projectTool: initialTool, activeTool: initialTool };
+  return { section: 'changes', projectTool: 'knowledge', activeTool: 'git' };
+}
+
+function InspectorIcon({ name }) {
+  const paths = {
+    changes: <><circle cx="6" cy="5" r="2" /><circle cx="18" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><path d="M6 7v10M18 7a8 8 0 0 1-8 8H6" /></>,
+    files: <path d="M3 7V5h6l2 2h10v13H3Z" />,
+    project: <path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z" />,
+    browser: <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" /></>,
+    close: <path d="m6 6 12 12M6 18 18 6" />,
+  };
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {paths[name]}
+    </svg>
+  );
+}
+
+function renderToolBody(id, { workspacePath, currentSessionId, latestAssistantText, onStartTask, onSelectSession, onInsertPrompt, onInsertContext, onNavigateTerminal, projectTarget, aiOptions, turnRange, requestKey }, navigate, onClose) {
+  const insertContext = onInsertContext || onInsertPrompt;
+  return <>
+    {id === 'knowledge' && <WorkspaceProfileEditor embedded key={workspacePath} workspacePath={workspacePath} aiOptions={aiOptions || NEW_TAB_AI_OPTIONS}
+      onInsertContext={insertContext ? context => navigate(insertContext, context) : undefined} onClose={onClose} />}
+    {id === 'git' && <LazyPanel name="Git tools">
+      <WorkspaceGitPanel key={turnRange ? requestKey : undefined} workspacePath={workspacePath} turnRange={turnRange}
+        onStartTask={onStartTask ? path => navigate(onStartTask, path) : undefined} />
+    </LazyPanel>}
+    {id === 'files' && <LazyPanel name="Files"><EmbeddedFileManager key={workspacePath} embedded isOpen initialPath={workspacePath} sessionId={currentSessionId || null} projectTarget={projectTarget || null} onNavigateTerminal={onNavigateTerminal} /></LazyPanel>}
+    {id === 'history' && <SessionHistorySearch workspacePath={workspacePath} onInsertPrompt={onInsertPrompt ? prompt => navigate(onInsertPrompt, prompt) : undefined} onSelectSession={onSelectSession ? id => navigate(onSelectSession, id) : undefined} />}
+    {id === 'rewind' && <WorkspaceRewindPanel workspacePath={workspacePath} onSelectSession={onSelectSession ? id => navigate(onSelectSession, id) : undefined} />}
+    {id === 'tasks' && <LazyPanel name="Tasks"><WorkspaceTasksPanel workspacePath={workspacePath} currentSessionId={currentSessionId} latestAssistantText={latestAssistantText} onInsertPrompt={onInsertPrompt ? prompt => navigate(onInsertPrompt, prompt) : undefined} /></LazyPanel>}
+    {id === 'learning' && <WorkspaceProposalsPanel workspacePath={workspacePath} latestAssistantText={latestAssistantText} onRequestSuggestions={onInsertPrompt ? prompt => navigate(onInsertPrompt, prompt) : undefined} />}
+    {id === 'transfers' && <FileTransferPanel workspacePath={workspacePath} />}
+    {id === 'collaboration' && <CollaborationPanel workspacePath={workspacePath} sessionId={currentSessionId} onInsertPrompt={onInsertPrompt ? prompt => navigate(onInsertPrompt, prompt) : undefined} />}
+    {id === 'replays' && <SessionReplayPanel workspacePath={workspacePath} sessionId={currentSessionId} />}
+    {id === 'skills' && <WorkspaceSkillsPanel workspacePath={workspacePath} onInsertContext={onInsertPrompt ? prompt => navigate(onInsertPrompt, prompt) : undefined} />}
+  </>;
+}
+
+function WorkspaceToolsDialog({ workspacePath, currentSessionId, latestAssistantText, initialTool, onStartTask, onSelectSession, onInsertPrompt, onInsertContext, aiOptions, onClose }) {
   const hasInitialTool = tabs.some(([id]) => id === initialTool);
   const startingTool = hasInitialTool ? initialTool : 'git';
   const [tab, setTab] = useState(startingTool);
@@ -96,7 +178,7 @@ function WorkspaceToolsDialog({ workspacePath, currentSessionId, latestAssistant
     if (event.target === event.currentTarget) onClose();
   }}>
     <section className="workspace-tools-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} ref={dialogRef} onKeyDown={handleKeyDown}>
-      <header><div>{isMobile && showTool && <button ref={backRef} type="button" className="workspace-tools-back" onClick={() => setShowTool(false)}><span aria-hidden="true">‹</span> All tools</button>}<h2 id={titleId}>{isMobile && showTool ? tabs.find(([id]) => id === tab)?.[1] : 'Workspace tools'}</h2><p title={workspacePath}>{workspacePath}</p></div>
+      <header><div>{isMobile && showTool && <button ref={backRef} type="button" className="workspace-tools-back" onClick={() => setShowTool(false)}><span aria-hidden="true">‹</span> All tools</button>}<h2 id={titleId}>{isMobile && showTool ? tabs.find(([id]) => id === tab)?.[1] : 'Project tools'}</h2><p title={workspacePath}>{workspacePath}</p></div>
         <button type="button" aria-label="Close workspace tools" onClick={onClose}>&times;</button></header>
       <div className="workspace-tools-body">
       <nav role="tablist" aria-label="Workspace tools" aria-orientation="vertical" className="workspace-tools-tabs" hidden={isMobile && showTool}>
@@ -118,15 +200,7 @@ function WorkspaceToolsDialog({ workspacePath, currentSessionId, latestAssistant
         {navigationError && <p role="alert">{navigationError}</p>}
         {tabs.map(([id]) => <div key={id} role="tabpanel" id={titleId + '-panel-' + id} aria-labelledby={titleId + '-tab-' + id} tabIndex={0} hidden={tab !== id}>
           {visited.includes(id) && <>
-            {id === 'git' && <WorkspaceGitPanel workspacePath={workspacePath} onStartTask={onStartTask ? path => navigate(onStartTask, path) : undefined} />}
-            {id === 'history' && <SessionHistorySearch workspacePath={workspacePath} onInsertPrompt={onInsertPrompt ? prompt => navigate(onInsertPrompt, prompt) : undefined} onSelectSession={onSelectSession ? id => navigate(onSelectSession, id) : undefined} />}
-            {id === 'rewind' && <WorkspaceRewindPanel workspacePath={workspacePath} onSelectSession={onSelectSession ? id => navigate(onSelectSession, id) : undefined} />}
-            {id === 'tasks' && <WorkspaceTasksPanel workspacePath={workspacePath} currentSessionId={currentSessionId} latestAssistantText={latestAssistantText} onInsertPrompt={onInsertPrompt ? prompt => navigate(onInsertPrompt, prompt) : undefined} />}
-            {id === 'learning' && <WorkspaceProposalsPanel workspacePath={workspacePath} latestAssistantText={latestAssistantText} onRequestSuggestions={onInsertPrompt ? prompt => navigate(onInsertPrompt, prompt) : undefined} />}
-            {id === 'transfers' && <FileTransferPanel workspacePath={workspacePath} />}
-            {id === 'collaboration' && <CollaborationPanel workspacePath={workspacePath} sessionId={currentSessionId} onInsertPrompt={onInsertPrompt ? prompt => navigate(onInsertPrompt, prompt) : undefined} />}
-            {id === 'replays' && <SessionReplayPanel workspacePath={workspacePath} sessionId={currentSessionId} />}
-            {id === 'skills' && <WorkspaceSkillsPanel workspacePath={workspacePath} onInsertContext={onInsertPrompt ? prompt => navigate(onInsertPrompt, prompt) : undefined} />}
+            {renderToolBody(id, { workspacePath, currentSessionId, latestAssistantText, onStartTask, onSelectSession, onInsertPrompt, onInsertContext, aiOptions }, navigate, onClose)}
           </>}
         </div>)}
       </div>
@@ -135,7 +209,172 @@ function WorkspaceToolsDialog({ workspacePath, currentSessionId, latestAssistant
   </div>, document.body);
 }
 
+export function WorkspaceToolsPanel({ request, onClose = closeWorkspaceToolsPanel }) {
+  const { workspacePath, currentSessionId, onStartTask, onSelectSession, onInsertPrompt, onNavigateTerminal, onOpenBrowser, projectTarget } = request;
+  const initial = resolveInspectorState(request.initialTool);
+  const [section, setSection] = useState(initial.section);
+  const [projectTool, setProjectTool] = useState(initial.projectTool);
+  const [visited, setVisited] = useState([initial.activeTool]);
+  const [navigationError, setNavigationError] = useState('');
+  const latestAssistantText = request.readLatestAssistantText?.() ?? request.latestAssistantText;
+  const titleId = useId();
+
+  useEffect(() => {
+    const resolved = resolveInspectorState(request.initialTool);
+    setSection(resolved.section);
+    if (PROJECT_TOOL_IDS.has(request.initialTool)) setProjectTool(request.initialTool);
+    setVisited(current => current.includes(resolved.activeTool) ? current : [...current, resolved.activeTool]);
+    setNavigationError('');
+  }, [request.key, request.initialTool]);
+
+  const activeTool = section === 'changes' ? 'git' : section === 'files' ? 'files' : projectTool;
+  const folderName = (workspacePath || '').split(/[\\/]/).filter(Boolean).pop() || 'Workspace';
+
+  function selectSection(nextSection) {
+    setSection(nextSection);
+    const nextTool = nextSection === 'changes' ? 'git' : nextSection === 'files' ? 'files' : projectTool;
+    setVisited(current => current.includes(nextTool) ? current : [...current, nextTool]);
+    setNavigationError('');
+  }
+
+  function selectProjectTool(toolId) {
+    setSection('project');
+    setProjectTool(toolId);
+    setVisited(current => current.includes(toolId) ? current : [...current, toolId]);
+    setNavigationError('');
+  }
+
+  function handleHorizontalTabKey(event, list, currentIndex, onSelect, idPrefix) {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? list.length - 1 : (currentIndex + (event.key === 'ArrowRight' ? 1 : -1) + list.length) % list.length;
+    const nextId = list[next][0];
+    onSelect(nextId);
+    document.getElementById(`${idPrefix}${nextId}`)?.focus();
+  }
+
+  function navigate(callback, value) {
+    setNavigationError('');
+    try {
+      const result = callback?.(value);
+      if (result?.then) result.then(onClose).catch(error => setNavigationError(error?.message || 'Unable to open workspace'));
+      else onClose();
+    } catch (error) { setNavigationError(error?.message || 'Unable to open workspace'); }
+  }
+
+  return (
+    <section
+      className="workspace-tools-panel"
+      aria-labelledby={titleId}
+      onKeyDown={event => {
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); onClose(); }
+      }}
+    >
+      <header className="workspace-tools-panel-header">
+        <div className="workspace-tools-panel-heading">
+          <h2 id={titleId}>Inspector</h2>
+          <span className="workspace-tools-panel-path" title={workspacePath}>{folderName}</span>
+        </div>
+        <button type="button" className="workspace-tools-panel-close" aria-label="Close tools" title="Close inspector" onClick={onClose}>
+          <InspectorIcon name="close" />
+        </button>
+      </header>
+
+      <div className="workspace-tools-inspector-bar">
+        <nav className="workspace-tools-segmented" role="tablist" aria-label="Inspector sections">
+          {INSPECTOR_SECTIONS.map(([id, label], idx) => {
+            const controlsId = id === 'changes' ? `${titleId}-panel-git` : id === 'files' ? `${titleId}-panel-files` : `${titleId}-panel-${projectTool}`;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                id={`${titleId}-section-${id}`}
+                aria-selected={section === id}
+                aria-controls={controlsId}
+                tabIndex={section === id ? 0 : -1}
+                onClick={() => selectSection(id)}
+                onKeyDown={event => handleHorizontalTabKey(event, INSPECTOR_SECTIONS, idx, selectSection, `${titleId}-section-`)}
+              >
+                <InspectorIcon name={id} />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </nav>
+        {onOpenBrowser && (
+          <button
+            type="button"
+            className="workspace-tools-browser-btn"
+            aria-label="Open Browser"
+            title="Switch to Browser panel"
+            onClick={() => onOpenBrowser()}
+          >
+            <InspectorIcon name="browser" />
+            <span>Browser</span>
+          </button>
+        )}
+      </div>
+
+      {section === 'project' && (
+        <nav className="workspace-tools-subpills" role="tablist" aria-label="Project tools">
+          {PROJECT_TOOLS.map(([id, label], idx) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              id={`${titleId}-subtab-${id}`}
+              aria-selected={projectTool === id}
+              aria-controls={`${titleId}-panel-${id}`}
+              tabIndex={projectTool === id ? 0 : -1}
+              title={descriptions[id]}
+              onClick={() => selectProjectTool(id)}
+              onKeyDown={event => handleHorizontalTabKey(event, PROJECT_TOOLS, idx, selectProjectTool, `${titleId}-subtab-`)}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+      )}
+
+      <div className={`workspace-tools-panel-body${activeTool === 'files' ? ' is-flush' : ''}`}>
+        {navigationError && <p className="workspace-tools-panel-error" role="alert">{navigationError}</p>}
+        {visited.map(id => {
+          const labelledBy = id === 'git' ? `${titleId}-section-changes` : id === 'files' ? `${titleId}-section-files` : `${titleId}-subtab-${id}`;
+          return (
+            <div
+              key={id}
+              role="tabpanel"
+              id={`${titleId}-panel-${id}`}
+              aria-labelledby={labelledBy}
+              className={`workspace-tools-panel-tabpanel${id === 'files' ? ' workspace-tools-panel-tabpanel-files' : ''}`}
+              hidden={activeTool !== id}
+            >
+              {renderToolBody(id, {
+                workspacePath,
+                currentSessionId,
+                latestAssistantText,
+                onStartTask,
+                onSelectSession,
+                onInsertPrompt,
+                onInsertContext: request.onInsertContext,
+                onNavigateTerminal,
+                projectTarget,
+                aiOptions: request.aiOptions,
+                turnRange: request.turnRange,
+                requestKey: request.key,
+              }, navigate, onClose)}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 export function WorkspaceToolsButton(props) {
+  const isMobile = useMobileDetect();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef(null);
   const wasOpen = useRef(false);
@@ -145,9 +384,16 @@ export function WorkspaceToolsButton(props) {
   return <>
     <button className={`workspace-tools-button${props.iconOnly ? ' workspace-tools-button-icon-only' : ''}`} type="button" ref={triggerRef} aria-label={accessibleLabel}
       aria-haspopup="dialog" aria-expanded={open} title={accessibleLabel}
-      disabled={!props.workspacePath} onClick={() => setOpen(true)}>
-      {props.icon || (props.iconOnly && <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-        {props.initialTool === 'git' ? <><circle cx="6" cy="5" r="2" /><circle cx="18" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><path d="M6 7v10M18 7a8 8 0 0 1-8 8H6" /></> : <path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z" />}
+      disabled={!props.workspacePath} onClick={() => {
+        if (!isMobile && hasWorkspaceToolsHost()) openWorkspaceToolsPanel({ ...props, latestAssistantText: props.readLatestAssistantText?.() ?? props.latestAssistantText });
+        else setOpen(true);
+      }}>
+      {props.icon || (props.iconOnly && <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        {props.initialTool === 'git'
+          ? <><circle cx="6" cy="5" r="2" /><circle cx="18" cy="5" r="2" /><circle cx="6" cy="19" r="2" /><path d="M6 7v10M18 7a8 8 0 0 1-8 8H6" /></>
+          : props.initialTool === 'files'
+            ? <path d="M3 7V5h6l2 2h10v13H3Z" />
+            : <path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z" />}
       </svg>)}
       {!props.iconOnly && (props.label || 'Tools')}
     </button>

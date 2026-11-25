@@ -2,7 +2,7 @@ import { act, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TerminalChat } from './TerminalChat';
 
-const fx = vi.hoisted(() => ({ terms: [], sockets: [], requests: [], writes: [], inspect: vi.fn(), upload: vi.fn(), failOlder: false }));
+const fx = vi.hoisted(() => ({ terms: [], sockets: [], requests: [], writes: [], inspect: vi.fn(), upload: vi.fn(), failOlder: false, holdOlder: null }));
 vi.mock('@xterm/xterm', () => ({ Terminal: class {
   constructor(options) {
     this.options = options; this.rows = 24; this.cols = 80; this.unicode = {}; this.text = '';
@@ -41,6 +41,7 @@ vi.mock('../utils/clipboardImage', async original => ({ ...(await original()), g
 vi.mock('../utils/api', () => ({ uploadScreenshot: (...args) => fx.upload(...args), apiFetch: async url => {
   fx.requests.push(url); const u = new URL(url, 'http://localhost');
   if (!u.pathname.endsWith('/history')) return { ok: true, json: async () => ({}) };
+  if (u.searchParams.has('beforeSeq') && fx.holdOlder) await fx.holdOlder;
   if (u.searchParams.has('beforeSeq') && fx.failOlder) { fx.failOlder = false; return { ok: false, status: 503 }; }
   const history = u.searchParams.has('beforeSeq')
     ? u.searchParams.get('beforeSeq') === '2' ? [{ seq: 1, ts: 1000, text: 'OLDER_MARKER\r\n' }] : []
@@ -60,7 +61,7 @@ function older(term) { act(() => term.wheel({ deltaY: -48, deltaMode: 0, prevent
 
 describe('TerminalChat paste and retained history', () => {
   beforeEach(() => {
-    vi.useFakeTimers(); localStorage.clear(); fx.terms = []; fx.sockets = []; fx.requests = []; fx.writes = []; fx.failOlder = false;
+    vi.useFakeTimers(); localStorage.clear(); fx.terms = []; fx.sockets = []; fx.requests = []; fx.writes = []; fx.failOlder = false; fx.holdOlder = null;
     fx.inspect.mockReset().mockResolvedValue(null); fx.upload.mockReset().mockResolvedValue('/synthetic/image.png');
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 800, height: 600, top: 0, left: 0, bottom: 600, right: 800 });
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
@@ -155,6 +156,27 @@ describe('TerminalChat paste and retained history', () => {
     const count = fx.requests.length;
     await tick(1600); older(term); await tick();
     expect(fx.requests.length).toBe(count);
+  });
+
+  it('does not write an older history page into the terminal after it unmounts', async () => {
+    const view = await mount(); await tick(1600);
+    let release; fx.holdOlder = new Promise(resolve => { release = resolve; });
+    older(view.term); await tick();
+    view.unmount();
+    await act(async () => { release(); }); await tick();
+    expect(view.term.text).toBe('CURRENT_MARKER\r\n');
+  });
+
+  it('clears every heartbeat interval after a forced reconnect and on unmount', async () => {
+    const setSpy = vi.spyOn(globalThis, 'setInterval'); const clearSpy = vi.spyOn(globalThis, 'clearInterval');
+    const view = await mount();
+    await tick(26000);
+    document.dispatchEvent(new Event('visibilitychange')); await tick();
+    expect(fx.sockets.length).toBeGreaterThan(1);
+    view.unmount();
+    const heartbeats = setSpy.mock.calls.flatMap((call, index) => call[1] === 10000 ? [setSpy.mock.results[index].value] : []);
+    const cleared = clearSpy.mock.calls.map(call => call[0]);
+    expect({ started: heartbeats.length > 1, leaked: heartbeats.filter(id => !cleared.includes(id)) }).toEqual({ started: true, leaked: [] });
   });
 
   it('rejects unsupported API aliases in raw xterm input without an unhandled callback', async () => {

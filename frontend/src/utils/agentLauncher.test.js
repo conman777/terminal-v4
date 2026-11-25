@@ -70,3 +70,24 @@ it('uses exact model reasoning limits in native commands and owned session creat
   expect(await resolveAgentSessionLaunch('openai-api', { model: 'none', reasoning: 'high' })).toEqual({ kind: 'structured', provider: 'openai-api', model: 'none', reasoning: '' });
   expect(await resolveAgentSessionLaunch('openai-api', { model: 'custom/unknown', reasoning: 'high' })).toEqual({ kind: 'structured', provider: 'openai-api', model: 'custom/unknown', reasoning: '' });
 });
+
+describe('provider hub agents', () => {
+  beforeEach(() => apiFetch.mockReset());
+
+  it('refuses to launch a disabled CLI provider', async () => {
+    apiFetch.mockResolvedValue({ ok: true, json: async () => ({ agents: [{ id: 'grok', available: true, enabled: false, models: [] }] }) });
+    await expect(resolveAgentLaunchCommand('grok')).rejects.toThrow(/disabled/i);
+    await expect(resolveAgentSessionLaunch('grok')).rejects.toThrow(/disabled/i);
+  });
+
+  it('launches a custom CLI with its launch args', async () => {
+    apiFetch.mockResolvedValue({ ok: true, json: async () => ({ agents: [{ id: 'cursor-agent', custom: true, enabled: true, available: true, launchCommand: 'cursor-agent', launchArgs: ['--force'], models: [] }] }) });
+    expect(await resolveAgentLaunchCommand('cursor-agent')).toBe("cursor-agent '--force'");
+    expect(await resolveAgentSessionLaunch('cursor-agent')).toEqual({ kind: 'terminal', initialCommand: "cursor-agent '--force'" });
+  });
+
+  it('opens structured CLI providers as conversations', async () => {
+    apiFetch.mockResolvedValue({ ok: true, json: async () => ({ agents: ['agy', 'opencode', 'grok', 'gemini'].map(id => ({ id, runtime: id, available: true, enabled: true, capabilities: { structured: true }, models: [{ id: 'm', default: true }] })) }) });
+    expect(await Promise.all(['agy', 'opencode', 'grok', 'gemini'].map(id => resolveAgentSessionLaunch(id).then(launch => launch.kind)))).toEqual(['structured', 'structured', 'structured', 'structured']);
+  });
+});

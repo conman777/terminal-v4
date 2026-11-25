@@ -10,7 +10,7 @@ vi.mock('./auth', () => ({
   isAuthScopeCurrent: vi.fn(() => true)
 }));
 
-import { apiFetch } from './api';
+import { apiFetch, apiPut } from './api';
 import { clearTokens, refreshTokens } from './auth';
 
 describe('apiFetch', () => {
@@ -94,6 +94,12 @@ describe('apiFetch', () => {
     setActiveEnvironment({ id: 'remote-a' });
     await apiFetch('/api/settings', { home: true });
     expect(global.fetch).toHaveBeenCalledWith('/api/settings', expect.not.objectContaining({ home: true }));
+  });
+
+  it('preserves HTTP status and server details on a failed PUT', async () => {
+    global.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Provider already exists' }), { status: 409 }));
+    await expect(apiPut('/api/agent/providers/test-cli', { createOnly: true }))
+      .rejects.toMatchObject({ status: 409, message: 'Provider already exists' });
   });
 
 });

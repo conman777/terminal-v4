@@ -13,3 +13,35 @@
   .model-settings-popover .model-settings-trigger { min-height: 44px; }
   .model-settings-dialog > header button { width: 44px; height: 44px; }
 }
+
+/* Composer model trigger: model name, effort bars and a speed mark, no provider badge. */
+.model-settings-popover .composer-model-trigger {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 30px; max-width: 100%; padding: 4px 8px;
+  border: 0; border-radius: 8px; background: transparent; color: var(--text-secondary); font: 13px/1.4 var(--font-ui); white-space: nowrap; cursor: pointer;
+}
+.model-settings-popover .composer-model-trigger:hover:not(:disabled),
+.model-settings-popover .composer-model-trigger[aria-expanded="true"] { background: var(--bg-hover); color: var(--text-primary); }
+.model-settings-popover .composer-model-trigger:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+.model-settings-popover .composer-model-trigger:disabled { opacity: .55; cursor: default; }
+.composer-model-trigger .composer-model-name { min-width: 0; max-width: 200px; overflow: hidden; text-overflow: ellipsis; color: var(--text-primary); }
+.composer-model-trigger :is(.effort-bars, .composer-model-fast) { flex: none; }
+.composer-model-trigger .composer-model-fast { color: var(--warning, #d97706); }
+
+/* Extra composer settings (access) under the model list. */
+.model-settings-extra { flex-shrink: 0; padding: 10px 12px 12px; border-top: 1px solid var(--border-subtle); }
+.composer-access-setting { display: grid; gap: 6px; }
+.composer-setting-label { color: var(--text-muted); font: 600 11px/1 var(--font-ui); letter-spacing: .05em; text-transform: uppercase; }
+.composer-access-options { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--bg-hover); }
+.composer-access-options > button {
+  flex: 1; min-height: 30px; padding: 4px 6px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--text-secondary); font: 12.5px var(--font-ui); cursor: pointer; white-space: nowrap;
+}
+.composer-access-options > button:hover:not(:disabled) { color: var(--text-primary); }
+.composer-access-options > button[aria-checked="true"] { background: var(--bg-surface); color: var(--text-primary); box-shadow: 0 0 0 1px var(--border-default); }
+.composer-access-options > button[data-access="full"] { color: var(--warning, #d97706); }
+.composer-access-options > button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
+.composer-access-options > button:disabled { opacity: .5; cursor: default; }
+.composer-access-description { margin: 0; color: var(--text-secondary); font: 12px/1.4 var(--font-ui); }
+@media (max-width: 768px), (pointer: coarse) {
+  .model-settings-popover .composer-model-trigger, .composer-access-options > button { min-height: 44px; }
+}

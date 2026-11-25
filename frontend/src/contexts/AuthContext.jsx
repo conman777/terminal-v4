@@ -209,6 +209,14 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
+  const signOutLocally = useCallback(() => {
+    const scope = beginAuthChange();
+    if (!isAuthScopeCurrent(scope)) return;
+    clearTokens(true);
+    if (liveRef.current) { setUserState(null); setLoading(false); setCleanupNotice(''); }
+    setAuthInitializing(false);
+  }, []);
+
   const value = {
     user,
     loading,
@@ -218,7 +226,8 @@ export function AuthProvider({ children }) {
     login,
     loginWithPasskeyResult,
     register,
-    logout
+    logout,
+    signOutLocally
   };
 
   return (
@@ -234,4 +243,8 @@ export function useAuth() {
     throw new Error('useAuth must be used within an AuthProvider');
   }
   return context;
+}
+
+export function useOptionalAuth() {
+  return useContext(AuthContext);
 }

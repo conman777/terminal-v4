@@ -52,6 +52,20 @@ describe('AgentModelPicker', () => {
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
   });
 
+  it.each(['Back button', 'Escape'])('returns focus to model search from Gemini custom model entry via %s', async dismiss => {
+    const agent = { id: 'gemini', label: 'Gemini', available: true, models: [{ id: 'gemini-model', label: 'Gemini model' }] };
+    apiFetchMock.mockResolvedValue({ ok: true, json: async () => ({ agents: [agent] }) });
+    render(<AgentModelPicker menuControls agentId="gemini" syncSelection={false} value={{ model: 'gemini-model' }} onChange={vi.fn()} />);
+    await screen.findByRole('option', { name: 'Gemini model' });
+    expect(screen.getByRole('button', { name: /^Reasoning:/ })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Enter custom model ID' }));
+    const customInput = screen.getByRole('textbox', { name: 'Custom model ID' });
+    customInput.focus();
+    if (dismiss === 'Escape') fireEvent.keyDown(customInput, { key: 'Escape' });
+    else fireEvent.click(screen.getByRole('button', { name: 'Custom model' }));
+    await waitFor(() => expect(screen.getByRole('searchbox', { name: 'Search Gemini models' })).toHaveFocus());
+  });
+
   it('uses the shared searchable popup for compact pickers without nested controls', async () => {
     render(<AgentModelPicker compact agentId="codex" syncSelection={false} value={{ model: 'gpt-5.5', reasoning: 'high' }} onChange={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: /Codex model GPT-5.5/ }));
@@ -234,6 +248,18 @@ describe('AgentModelPicker compact reasoning and Codex speed', () => {
     expect(trigger).toHaveTextContent('Extra high');
     fireEvent.click(trigger);
     expect(screen.getByRole('button', { name: 'Reasoning: Extra high' })).toBeInTheDocument();
+  });
+
+  it('shows a quiet composer trigger with effort bars and hosts extra composer settings in the popup', async () => {
+    render(<AgentModelPicker agentId="codex" compact composerTrigger syncSelection={false} value={{ model: 'gpt-5.5', reasoning: 'high', serviceTier: 'fast' }}
+      onChange={vi.fn()} settings={<button type="button">Extra setting</button>} />);
+    const trigger = await screen.findByRole('button', { name: /^Codex model GPT-5.5/ });
+    const bars = [...trigger.querySelectorAll('.effort-bars rect')].map(bar => bar.getAttribute('data-lit'));
+    expect([trigger.textContent, trigger.getAttribute('aria-label'), trigger.title, bars, screen.queryByRole('button', { name: 'Extra setting' })]).toEqual([
+      'GPT-5.5', 'Codex model GPT-5.5, High effort, Fast', 'GPT-5.5 · High effort · Fast', ['true', 'true', 'true', 'false'], null,
+    ]);
+    fireEvent.click(trigger);
+    expect(screen.getByRole('dialog', { name: 'Choose Codex model' })).toContainElement(screen.getByRole('button', { name: 'Extra setting' }));
   });
 
   it.each([

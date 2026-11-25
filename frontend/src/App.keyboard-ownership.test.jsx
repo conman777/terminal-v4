@@ -24,9 +24,13 @@ it('Cmd+T opens the explicit terminal launcher just like the New terminal button
   await screen.findByRole('dialog');
   expect(screen.getByRole('dialog')).toHaveAccessibleName('New terminal');
 });
+function clickPaneFullscreen(host) {
+  fireEvent.click(host.querySelector('[aria-label="More pane actions"]'));
+  fireEvent.click(host.querySelector('[aria-label="Fullscreen"]'));
+}
 it('Cmd+2 while fullscreen keeps selected session and visible pane aligned', async () => {
   const view = await openWorkspace(true);
-  fireEvent.click(screen.getAllByRole('button', { name: 'Fullscreen', exact:true })[0]);
+  clickPaneFullscreen(view.container.querySelector('[data-pane-host="pane-1"]'));
   await screen.findByRole('button', { name: 'Exit fullscreen', exact:true });
   fireEvent.keyDown(document.body, { key:'2', metaKey:true });
   await waitFor(() => expect(getEnvironmentStorage().getItem('lastActiveSession')).toBe(R1.b.id));
@@ -36,7 +40,7 @@ it('Cmd+2 while fullscreen keeps selected session and visible pane aligned', asy
 });
 it('sidebar selection changes the visible fullscreen pane along with the selected conversation', async () => {
   const view = await openWorkspace(true);
-  fireEvent.click(screen.getAllByRole('button', { name: 'Fullscreen', exact: true })[0]);
+  clickPaneFullscreen(view.container.querySelector('[data-pane-host="pane-1"]'));
   fireEvent.click(screen.getByRole('button', { name: `Select ${R1.b.topic}`, exact: true }));
   await waitFor(() => expect(getEnvironmentStorage().getItem('lastActiveSession')).toBe(R1.b.id));
   const visibleHost = [...view.container.querySelectorAll('[data-pane-host]')].find(host => host.style.display !== 'none');
@@ -44,7 +48,7 @@ it('sidebar selection changes the visible fullscreen pane along with the selecte
 });
 it('fullscreening an inactive pane also selects its conversation', async () => {
   const view = await openWorkspace(true);
-  fireEvent.click(view.container.querySelector('[data-pane-host="pane-2"] [aria-label="Fullscreen"]'));
+  clickPaneFullscreen(view.container.querySelector('[data-pane-host="pane-2"]'));
   await waitFor(() => expect(getEnvironmentStorage().getItem('lastActiveSession')).toBe(R1.b.id));
   expect(view.container.querySelector('[data-pane-host="pane-2"] textarea.status-composer-input')).toHaveValue(R1.b.text);
 });
@@ -57,7 +61,7 @@ it('does not close a hidden conversation while the new-thread start surface is d
 });
 it('Escape dismisses the pane session menu without exiting fullscreen', async () => {
   const view = await openWorkspace(true);
-  fireEvent.click(screen.getAllByRole('button', { name: 'Fullscreen', exact:true })[0]);
+  clickPaneFullscreen(view.container.querySelector('[data-pane-host="pane-1"]'));
   await screen.findByRole('button', { name: 'Exit fullscreen', exact:true });
   const visibleHost = view.container.querySelector('[data-pane-host="pane-1"]');
   fireEvent.click(visibleHost.querySelector('.ph-session-btn'));
@@ -69,7 +73,7 @@ it('Escape dismisses the pane session menu without exiting fullscreen', async ()
 });
 it('Cmd+W after fullscreen pane selection closes the displayed conversation', async () => {
   const view = await openWorkspace(true);
-  fireEvent.click(screen.getAllByRole('button', { name: 'Fullscreen', exact:true })[0]);
+  clickPaneFullscreen(view.container.querySelector('[data-pane-host="pane-1"]'));
   await screen.findByRole('button', { name: 'Exit fullscreen', exact:true });
   fireEvent.keyDown(document.body, { key:'2', metaKey:true });
   await waitFor(() => expect(getEnvironmentStorage().getItem('lastActiveSession')).toBe(R1.b.id));

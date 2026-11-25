@@ -1,6 +1,7 @@
-import { getAiProvider } from './aiProviders';
+import { getAiProvider, normalizeAiType } from './aiProviders';
 
 export const structuredSessionOrigin = Symbol('structured session');
+const MODEL_SWITCHING_AGENTS = new Set(['codex', 'claude', 'agy', 'gemini', 'opencode', 'grok']);
 
 function resolveSessionTimestamp(value) {
   const timestamp = Date.parse(value || '');
@@ -9,6 +10,12 @@ function resolveSessionTimestamp(value) {
 
 export function isStructuredSessionId(sessionId) {
   return typeof sessionId === 'string' && sessionId.startsWith('ss-');
+}
+
+export function getStructuredModelAgentId(session) {
+  if (!isStructuredSessionId(session?.id) || session.runtime === 'v4') return null;
+  const agentId = session.runtime === 'codex' ? 'codex' : normalizeAiType(session.aiType);
+  return MODEL_SWITCHING_AGENTS.has(agentId) ? agentId : null;
 }
 
 export function getStructuredAgentLabel(session) {

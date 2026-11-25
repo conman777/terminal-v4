@@ -7,6 +7,7 @@ import './LoginPage.css';
 
 export default function LoginPage() {
   const errorId = useId();
+  const headingId = useId();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [localError, setLocalError] = useState('');
@@ -92,80 +93,61 @@ export default function LoginPage() {
 
   return (
     <main className="pro-login-wrapper">
-      <div className="pro-login-container">
-        
-        {/* Left Panel: Brand / Marketing */}
-        <section className="pro-login-brand" aria-label="V4 introduction">
-          <div className="pro-brand-header">
-            <div className="pro-logo-container">
-              <svg aria-hidden="true" className="pro-logo" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="2" y="4" width="20" height="16" rx="2" />
-                <path d="M6 8l4 4-4 4" />
-                <line x1="12" y1="16" x2="18" y2="16" />
+      <section className="pro-login-card" aria-labelledby={headingId}>
+        <header className="pro-card-brand">
+          <div className="pro-logo-container">
+            <span className="pro-logo-mark" aria-hidden="true">
+              <svg className="pro-logo" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <polyline points="5 8 10 12 5 16" />
+                <line x1="12" y1="16" x2="19" y2="16" />
               </svg>
-              <span className="pro-logo-text">V4 Terminal</span>
-            </div>
-            <h1 className="pro-brand-title">Terminal orchestration evolved.</h1>
-            <p className="pro-brand-subtitle">
-              Live preview, threaded memory, and agent-native workflows fused into a single unified workspace.
-            </p>
+            </span>
+            <span className="pro-logo-text">Terminal V4</span>
+          </div>
+          <span className="pro-login-mode">{localTesting ? 'Local testing' : 'Workspace sign-in'}</span>
+        </header>
+
+        <div className="pro-form-header">
+          <h1 id={headingId} className="pro-form-title">{localTesting ? 'Choose your username' : 'Sign in'}</h1>
+          <p className="pro-form-subtitle">
+            {localTesting
+              ? 'Your username opens your testing account. Use the same name to return to your work.'
+              : 'Authenticate with your account credentials or passkey.'}
+          </p>
+        </div>
+
+        {cleanupNotice && <p className="pro-cleanup-notice" role="status">{cleanupNotice}</p>}
+        {error && (
+          <div className="pro-error" id={errorId} role="alert">
+            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="10" />
+              <line x1="12" y1="8" x2="12" y2="12" />
+              <line x1="12" y1="16" x2="12.01" y2="16" />
+            </svg>
+            <span>{error}</span>
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="pro-form">
+          <div className="pro-input-group">
+            <label htmlFor="username">Username</label>
+            <input
+              id="username"
+              name="username"
+              type="text"
+              className="pro-input"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder={localTesting ? 'e.g. developer' : 'Your username'}
+              autoComplete="username"
+              disabled={isSubmitting}
+              aria-describedby={error ? errorId : undefined}
+              spellCheck="false"
+            />
           </div>
 
-          <div className="pro-features" aria-hidden="true">
-            <div className="pro-feature-item">
-              <span className="pro-feature-title">Live Terminals</span>
-              <span className="pro-feature-desc">Command, review, and preview without changing surface.</span>
-            </div>
-            <div className="pro-feature-item">
-              <span className="pro-feature-title">Project Memory</span>
-              <span className="pro-feature-desc">Threads stay attached to repos instead of getting buried in tabs.</span>
-            </div>
-            <div className="pro-feature-item">
-              <span className="pro-feature-title">Mobile Ready</span>
-              <span className="pro-feature-desc">Keyboard-safe composer and preview flow built for touch devices.</span>
-            </div>
-          </div>
-        </section>
-
-        {/* Right Panel: Auth Form */}
-        <section className="pro-login-form-wrapper">
-          <div className="pro-form-header">
-            <p className="pro-login-mode">{localTesting ? 'Local testing' : 'Workspace sign-in'}</p>
-            <h2 className="pro-form-title">{localTesting ? 'Choose your username' : 'Access Workspace'}</h2>
-            <p className="pro-form-subtitle">{localTesting ? 'Your username opens your testing account. Use the same name to return to your work.' : 'Authenticate via credentials or secure passkey.'}</p>
-          </div>
-
-          {cleanupNotice && <p className="pro-cleanup-notice" role="status">{cleanupNotice}</p>}
-          {error && (
-            <div className="pro-error" id={errorId} role="alert">
-              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <circle cx="12" cy="12" r="10"></circle>
-                <line x1="12" y1="8" x2="12" y2="12"></line>
-                <line x1="12" y1="16" x2="12.01" y2="16"></line>
-              </svg>
-              {error}
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="pro-form">
+          {!localTesting && (
             <div className="pro-input-group">
-              <label htmlFor="username">Username</label>
-              <input
-                id="username"
-                name="username"
-                type="text"
-                className="pro-input"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder={localTesting ? 'e.g. developer' : 'Your username'}
-                autoComplete="username"
-                disabled={isSubmitting}
-                aria-describedby={error ? errorId : undefined}
-                spellCheck="false"
-              />
-            </div>
-
-            {!localTesting && <div className="pro-input-group">
               <label htmlFor="password">Password</label>
               <input
                 id="password"
@@ -179,41 +161,44 @@ export default function LoginPage() {
                 disabled={isSubmitting}
                 aria-describedby={error ? errorId : undefined}
               />
-            </div>}
+            </div>
+          )}
 
-            <button type="submit" className="pro-submit-btn" disabled={isSubmitting || isPasskeySubmitting}>
-              {isSubmitting ? 'Opening...' : localTesting ? 'Open workspace' : 'Initialize Session'}
-            </button>
+          <button type="submit" className="pro-submit-btn" disabled={isSubmitting || isPasskeySubmitting}>
+            {isSubmitting ? 'Opening...' : localTesting ? 'Open workspace' : 'Initialize Session'}
+          </button>
 
-            {!localTesting && <><div className="pro-divider"><span>or</span></div>
+          {!localTesting && (
+            <>
+              <div className="pro-divider"><span>or</span></div>
 
-            <button
-              type="button"
-              className="pro-passkey-btn"
-              onClick={handlePasskeyLogin}
-              disabled={isPasskeySubmitting || isSubmitting}
-            >
-              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-                <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-              </svg>
-              {isPasskeySubmitting ? 'Awaiting Device...' : 'Authenticate with Passkey'}
-            </button></>}
-
-            {!localTesting && hasTestLogin && (
               <button
                 type="button"
                 className="pro-passkey-btn"
-                onClick={handleTestLogin}
-                disabled={isSubmitting || isPasskeySubmitting}
+                onClick={handlePasskeyLogin}
+                disabled={isPasskeySubmitting || isSubmitting}
               >
-                Log in as test user
+                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+                {isPasskeySubmitting ? 'Awaiting Device...' : 'Authenticate with Passkey'}
               </button>
-            )}
-          </form>
-        </section>
+            </>
+          )}
 
-      </div>
+          {!localTesting && hasTestLogin && (
+            <button
+              type="button"
+              className="pro-passkey-btn pro-test-login-btn"
+              onClick={handleTestLogin}
+              disabled={isSubmitting || isPasskeySubmitting}
+            >
+              Log in as test user
+            </button>
+          )}
+        </form>
+      </section>
     </main>
   );
 }

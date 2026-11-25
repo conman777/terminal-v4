@@ -59,11 +59,24 @@
   text-align: left;
 }
 .pro-sidebar.threads-sidebar .pro-sidebar-brand::before { content: none; }
+.pro-sidebar.threads-sidebar .pro-sidebar-brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 7px;
+  border-radius: 5px;
+  background: var(--accent-fill);
+  color: var(--accent-fill-foreground);
+  font: 700 10px/1 var(--font-mono);
+  flex-shrink: 0;
+}
 .pro-sidebar.threads-sidebar .pro-sidebar-brand .pro-sidebar-kicker {
   overflow: hidden;
   color: var(--text-primary);
-  font: 500 14px/20px var(--font-ui);
-  letter-spacing: 0;
+  font: 600 14px/20px var(--font-ui);
+  letter-spacing: -.015em;
   text-overflow: ellipsis;
   text-transform: none;
   white-space: nowrap;
@@ -97,20 +110,93 @@
   color: var(--text-primary);
 }
 
-/* T3-style toolbar: search field grows, icon actions sit beside it. */
-.pro-sidebar.threads-sidebar .pro-sidebar-toolbar { display: flex; align-items: center; gap: 2px; padding: 0 10px 8px 12px; }
+/* Quiet until used: borderless search and subtle actions until hovered or focused. */
+.pro-sidebar.threads-sidebar .pro-sidebar-toolbar { display: flex; flex-direction: column; gap: 4px; padding: 0 10px 8px 10px; }
+.pro-sidebar.threads-sidebar .pro-sidebar-toolbar-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .pro-sidebar.threads-sidebar .pro-sidebar-search {
-  display: flex; flex: 1; align-items: center; gap: 8px; box-sizing: border-box; min-width: 0; min-height: 30px;
-  padding: 0 6px; border: 0; border-radius: 8px; background: transparent; color: var(--text-secondary);
+  display: flex; flex: 1; align-items: center; gap: 7px; box-sizing: border-box; min-width: 0; min-height: 30px;
+  padding: 0 8px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--text-muted);
+  transition: background .15s ease, border-color .15s ease, color .15s ease;
 }
-.pro-sidebar.threads-sidebar .pro-sidebar-search:hover { background: var(--bg-hover); }
-.pro-sidebar.threads-sidebar .pro-sidebar-search:focus-within { background: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--border-default); }
+.pro-sidebar.threads-sidebar .pro-sidebar-search:hover { background: var(--bg-hover); color: var(--text-secondary); }
+.pro-sidebar.threads-sidebar .pro-sidebar-search:focus-within { border-color: var(--border-default); background: var(--bg-base); color: var(--text-primary); box-shadow: none; }
 .pro-sidebar.threads-sidebar .pro-sidebar-search input {
-  flex: 1; min-width: 0; width: 100%; min-height: 28px; padding: 0; border: 0; outline: 0;
-  background: transparent; color: var(--text-primary); font-size: 14px;
+  flex: 1; min-width: 0; width: 100%; min-height: 26px; padding: 0; border: 0; outline: 0;
+  background: transparent; color: var(--text-primary); font-size: 13px;
 }
-.pro-sidebar.threads-sidebar .pro-sidebar-search input::placeholder { color: var(--text-secondary); }
+.pro-sidebar.threads-sidebar .pro-sidebar-search input::placeholder { color: var(--text-muted); }
 .pro-sidebar.threads-sidebar .pro-sidebar-search-clear { width: 24px; height: 24px; margin-right: -4px; }
+.pro-sidebar.threads-sidebar .pro-sidebar-toolbar-row .pro-toolbar-icon { width: 30px; height: 30px; }
+.pro-sidebar.threads-sidebar .pro-toolbar-icon .threads-project-badge { width: 16px; height: 16px; font-size: 8px; }
+
+/* Project-first collapsible groups */
+.pro-sidebar.threads-sidebar .threads-project-group { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; }
+.pro-sidebar.threads-sidebar .threads-project-group-header {
+  display: flex; align-items: center; gap: 2px; min-width: 0; padding: 0 2px; border-radius: 7px;
+}
+.pro-sidebar.threads-sidebar .threads-project-group-header:hover { background: var(--bg-hover); }
+.pro-sidebar.threads-sidebar .threads-project-group-toggle {
+  display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; min-height: 28px; padding: 3px 6px;
+  border: 0; border-radius: 6px; background: transparent; color: var(--text-primary); font: 600 12px/1.3 var(--font-ui); text-align: left;
+}
+.pro-sidebar.threads-sidebar .threads-project-group-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pro-sidebar.threads-sidebar .threads-project-group-branch {
+  flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-muted); font: 400 11px/1.2 var(--font-mono);
+}
+.pro-sidebar.threads-sidebar .threads-project-group-add {
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 24px; height: 24px; padding: 0;
+  border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); opacity: 0; transition: opacity .15s ease;
+}
+.pro-sidebar.threads-sidebar .threads-project-group-header:is(:hover, :focus-within) .threads-project-group-add { opacity: 1; color: var(--text-primary); }
+.pro-sidebar.threads-sidebar .threads-project-group-add:hover { background: var(--bg-active); }
+.pro-sidebar.threads-sidebar .threads-project-group-list {
+  display: grid; gap: 2px; margin-left: 10px; padding-left: 6px; border-left: 1px solid var(--border-subtle);
+}
+.pro-sidebar.threads-sidebar .threads-add-project-row {
+  display: inline-flex; align-items: center; gap: 6px; width: 100%; min-height: 28px; margin-top: 2px; padding: 4px 8px;
+  border: 0; border-radius: 7px; background: transparent; color: var(--text-muted); font: 400 12px/1.3 var(--font-ui); text-align: left;
+  opacity: 0.72; transition: opacity .15s ease, background .15s ease, color .15s ease;
+}
+.pro-sidebar.threads-sidebar .threads-add-project-row:hover { opacity: 1; background: var(--bg-hover); color: var(--text-primary); }
+
+/* T3-style collapsible lifecycle shelves (Working, Snoozed, Settled, Archived) */
+.pro-sidebar.threads-sidebar .threads-lifecycle-shelves {
+  display: flex; flex-direction: column; gap: 2px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-subtle);
+}
+.pro-sidebar.threads-sidebar .threads-shelf { margin-bottom: 2px; gap: 2px; }
+.pro-sidebar.threads-sidebar .threads-shelf-toggle {
+  display: flex; align-items: center; gap: 7px; width: 100%; min-height: 30px; padding: 4px 8px;
+  border: 0; border-radius: 8px; background: transparent; color: var(--text-secondary); font: 500 12px/1.2 var(--font-ui);
+}
+.pro-sidebar.threads-sidebar .threads-shelf-toggle:hover { background: var(--bg-hover); color: var(--text-primary); }
+.pro-sidebar.threads-sidebar .threads-shelf-label { flex: 1; min-width: 0; text-align: left; }
+.pro-sidebar.threads-sidebar .threads-shelf-count {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px;
+  border-radius: 999px; background: var(--bg-hover); color: var(--text-muted); font: 500 11px/1 var(--font-ui); font-variant-numeric: tabular-nums;
+}
+.pro-sidebar.threads-sidebar .threads-shelf-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.pro-sidebar.threads-sidebar .threads-shelf-dot-working {
+  background: var(--accent-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-primary) 22%, transparent);
+  animation: threads-shelf-pulse 1.8s ease-in-out infinite;
+}
+@keyframes threads-shelf-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+.pro-sidebar.threads-sidebar .threads-shelf-icon { flex-shrink: 0; color: var(--text-muted); }
+.pro-sidebar.threads-sidebar .threads-shelf-icon-snoozed { color: var(--warning); }
+.pro-sidebar.threads-sidebar .threads-shelf-icon-settled { color: var(--success); }
+.pro-sidebar.threads-sidebar .threads-shelf-preview {
+  padding: 0 10px 4px 28px; color: var(--text-muted); font: 400 11.5px/1.3 var(--font-ui);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pro-sidebar.threads-sidebar .threads-shelf-list {
+  display: grid; gap: 2px; margin-left: 10px; padding-left: 6px; border-left: 1px solid var(--border-subtle);
+}
+.pro-sidebar.threads-sidebar .threads-settled .threads-shelf-list .threads-session-select,
+.pro-sidebar.threads-sidebar .threads-snoozed .threads-shelf-list .threads-session-select { color: var(--text-secondary); }
+@media (prefers-reduced-motion: reduce) {
+  .pro-sidebar.threads-sidebar .threads-shelf-dot-working { animation: none; }
+}
 .pro-sidebar.threads-sidebar :is(.pro-toolbar-icon, .pro-sidebar-icon-btn, .workspace-tools-button-icon-only, .workspace-profile-trigger-icon-only) {
   display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; box-sizing: border-box;
   width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--text-secondary); box-shadow: none;
@@ -136,50 +222,59 @@
 .pro-sidebar.threads-sidebar .pro-archived-list { display: grid; gap: 4px; }
 .pro-sidebar.threads-sidebar .pro-empty-state { padding: 8px; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
 
-/* Thread cards: project line, bold title, branch + status line. */
+/* Thread rows: one shape for every row. Title and status (or time) on top; project · branch below. */
 .pro-sidebar.threads-sidebar .threads-session-item.threads-card {
-  position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0;
-  margin: 0; padding: 8px 10px; border: 0; border-radius: 10px; background: transparent;
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; min-width: 0;
+  margin: 0; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent;
   color: var(--text-secondary); cursor: pointer; box-shadow: none;
 }
 .pro-sidebar.threads-sidebar .threads-session-item.threads-card:hover { background: var(--bg-hover); }
-.pro-sidebar.threads-sidebar .threads-session-item.threads-card.active { background: var(--bg-active); color: var(--text-primary); box-shadow: none; }
+.pro-sidebar.threads-sidebar .threads-session-item.threads-card.active { background: var(--bg-active); color: var(--text-primary); }
 .pro-sidebar.threads-sidebar .threads-session-item.threads-card.archived { color: var(--text-muted); }
-.pro-sidebar.threads-sidebar .threads-card-head { display: flex; align-items: center; gap: 7px; min-width: 0; padding-right: 2px; color: var(--text-secondary); font-size: 13px; line-height: 18px; }
-.pro-sidebar.threads-sidebar .threads-card-project { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pro-sidebar.threads-sidebar .threads-session-time { flex-shrink: 0; color: var(--text-secondary); font: 12px var(--font-ui); font-variant-numeric: tabular-nums; }
+.pro-sidebar.threads-sidebar .threads-row-main { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 20px; }
+.pro-sidebar.threads-sidebar .threads-session-content { display: flex; flex: 1; min-width: 0; }
+.pro-sidebar.threads-sidebar .threads-session-select {
+  display: flex; align-items: center; width: 100%; min-width: 0; min-height: 20px; padding: 0; border: 0; border-radius: 4px;
+  background: transparent; color: var(--text-primary); font: 500 13px var(--font-ui); text-align: left;
+}
+.pro-sidebar.threads-sidebar .threads-session-topic { overflow: hidden; min-width: 0; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.pro-sidebar.threads-sidebar .threads-session-item.archived .threads-session-select { color: var(--text-secondary); }
+.pro-sidebar.threads-sidebar .threads-session-edit { box-sizing: border-box; width: 100%; min-width: 0; height: 24px; padding: 0 6px; border: 1px solid var(--accent-primary); border-radius: 6px; outline: none; background: var(--bg-base); color: var(--text-primary); font-size: 13px; }
+.pro-sidebar.threads-sidebar .threads-session-time { flex-shrink: 0; color: var(--text-muted); font: 11.5px var(--font-ui); font-variant-numeric: tabular-nums; }
+.pro-sidebar.threads-sidebar .threads-session-indicator {
+  display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; height: 18px; padding: 0 6px; border-radius: 5px;
+  font: 500 11px/1 var(--font-ui); white-space: nowrap;
+}
+.pro-sidebar.threads-sidebar .threads-session-indicator.busy { color: var(--accent-primary); background: color-mix(in srgb, var(--accent-primary) 13%, transparent); }
+.pro-sidebar.threads-sidebar .threads-session-indicator.attention { color: var(--warning, #d97706); background: color-mix(in srgb, var(--warning, #d97706) 14%, transparent); }
+.pro-sidebar.threads-sidebar .threads-session-indicator.ready { color: var(--success); padding: 0 2px; }
+.pro-sidebar.threads-sidebar .threads-session-indicator.busy svg { animation: threads-working 1s linear infinite; }
+.pro-sidebar.threads-sidebar .threads-session-ready-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.pro-sidebar.threads-sidebar .threads-card-foot { display: flex; align-items: center; gap: 5px; min-width: 0; color: var(--text-muted); font-size: 11.5px; line-height: 16px; }
+.pro-sidebar.threads-sidebar .threads-card-foot .threads-project-badge { width: 14px; height: 14px; border-radius: 4px; font-size: 7.5px; }
+.pro-sidebar.threads-sidebar .threads-card-project { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pro-sidebar.threads-sidebar .threads-card-branch { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pro-sidebar.threads-sidebar .threads-card-project + .threads-card-branch::before { content: '·'; margin-right: 5px; }
+.pro-sidebar.threads-sidebar .threads-card-pin { flex-shrink: 0; margin-left: auto; }
+/* Inside a project folder the folder already names the project. */
+.pro-sidebar.threads-sidebar .threads-project-group-list .threads-card-foot :is(.threads-project-badge, .threads-card-project) { display: none; }
+.pro-sidebar.threads-sidebar .threads-project-group-list .threads-card-foot .threads-card-branch::before { content: none; }
 .threads-project-badge {
   display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; box-sizing: border-box;
   width: 18px; height: 18px; border-radius: 5px; background: hsl(var(--badge-hue, 240) 38% 24%);
   color: hsl(var(--badge-hue, 240) 80% 82%); font: 600 9px/1 var(--font-ui); letter-spacing: .02em;
 }
 :root[data-theme="light"] .threads-project-badge { background: hsl(var(--badge-hue, 240) 70% 92%); color: hsl(var(--badge-hue, 240) 55% 30%); }
-.pro-sidebar.threads-sidebar .threads-session-content { display: flex; min-width: 0; }
-.pro-sidebar.threads-sidebar .threads-session-select {
-  display: flex; align-items: center; width: 100%; min-width: 0; min-height: 22px; padding: 0; border: 0; border-radius: 4px;
-  background: transparent; color: var(--text-primary); font: 500 14px var(--font-ui); text-align: left;
-}
-.pro-sidebar.threads-sidebar .threads-session-topic { overflow: hidden; min-width: 0; line-height: 21px; text-overflow: ellipsis; white-space: nowrap; }
-.pro-sidebar.threads-sidebar .threads-session-item.archived .threads-session-select { color: var(--text-secondary); }
-.pro-sidebar.threads-sidebar .threads-session-edit { box-sizing: border-box; width: 100%; min-width: 0; height: 26px; padding: 0 6px; border: 1px solid var(--accent-primary); border-radius: 6px; outline: none; background: var(--bg-base); color: var(--text-primary); font-size: 14px; }
-.pro-sidebar.threads-sidebar .threads-card-foot { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-secondary); font-size: 12px; line-height: 18px; }
-.pro-sidebar.threads-sidebar .threads-card-branch { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pro-sidebar.threads-sidebar .threads-card-foot .threads-session-indicator { margin-left: auto; }
-.pro-sidebar.threads-sidebar .threads-session-indicator { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 14px; width: 14px; color: var(--text-secondary); }
-.pro-sidebar.threads-sidebar .threads-session-indicator.busy { color: var(--accent-primary); }
-.pro-sidebar.threads-sidebar .threads-session-indicator.attention .threads-session-ready-dot { background: var(--error); }
-.pro-sidebar.threads-sidebar .threads-session-indicator.busy svg { animation: threads-working 1s linear infinite; }
-.pro-sidebar.threads-sidebar .threads-session-ready-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--success); box-shadow: none; }
-/* Actions follow the title in the DOM (keyboard order) but sit over the time in the corner. */
+/* The actions button sits over the status/time and fades in on hover, so it is always clickable and nothing shifts. */
 .pro-sidebar.threads-sidebar .threads-card .threads-action-btn {
   position: absolute; top: 6px; right: 6px; display: inline-flex; align-items: center; justify-content: center;
-  width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: var(--bg-hover); color: var(--text-secondary); opacity: 0;
+  width: 24px; height: 20px; padding: 0; border: 0; border-radius: 5px; background: var(--bg-hover); color: var(--text-secondary); opacity: 0;
 }
 .pro-sidebar.threads-sidebar .threads-card.active .threads-action-btn { background: var(--bg-active); }
 .pro-sidebar.threads-sidebar .threads-card:is(:hover, :focus-within) .threads-action-btn,
 .pro-sidebar.threads-sidebar .threads-card .threads-action-btn[aria-expanded=true] { opacity: 1; }
+.pro-sidebar.threads-sidebar .threads-card:is(:hover, :focus-within) :is(.threads-session-time, .threads-session-indicator) { visibility: hidden; }
 .pro-sidebar.threads-sidebar .threads-card .threads-action-btn:hover { color: var(--text-primary); }
-.pro-sidebar.threads-sidebar .threads-card:is(:hover, :focus-within) .threads-session-time { visibility: hidden; }
 
 .threads-session-menu {
   position: fixed; z-index: 1800; box-sizing: border-box; width: 184px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow-y: auto; padding: 4px;
@@ -235,6 +330,7 @@
 .pro-sidebar.threads-sidebar .threads-apps-menu [role=menuitem]:is(:hover, :focus-visible, .active) { background: var(--bg-hover); }
 
 /* Footer: T3's icon row */
+.pro-sidebar.threads-sidebar .threads-project-add { margin-top: 4px; border-top: 1px solid var(--border-subtle); border-radius: 0 0 6px 6px; color: var(--text-secondary); }
 .pro-sidebar.threads-sidebar .pro-sidebar-footer { display: flex; align-items: center; gap: 2px; flex-shrink: 0; padding: 6px 10px 10px; border-top: 0; }
 .pro-sidebar.threads-sidebar .pro-sidebar-footer-spacer { flex: 1; }
 .pro-sidebar.threads-sidebar .pro-sidebar-account-action { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 32px; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text-secondary); font: 13px var(--font-ui); text-align: left; }
@@ -252,13 +348,14 @@ aside.pro-sidebar.threads-sidebar.collapsed .pro-sidebar-rail { display: flex; f
 .pro-sidebar.threads-sidebar .pro-sidebar-rail :is(.pro-rail-brand, .pro-rail-item):hover { background: var(--bg-hover); color: var(--text-primary); transform: none; }
 .pro-sidebar.threads-sidebar .pro-sidebar-rail .pro-rail-item.active { border-color: var(--border-default); background: var(--bg-hover); color: var(--text-primary); }
 .pro-sidebar.threads-sidebar .pro-rail-spacer { flex: 1; min-height: 8px; }
+.pro-sidebar.threads-sidebar .pro-sidebar-rail .workspace-tools-button-icon-only { width: 36px; height: 32px; border-radius: 6px; }
 
 @keyframes threads-working { to { transform: rotate(360deg); } }
 @media (pointer: coarse), (max-width: 768px) {
   .pro-sidebar.threads-sidebar :is(.pro-sidebar-search, .pro-sidebar-account-action, .threads-session-edit, .threads-project-row-select, .threads-apps-menu [role=menuitem]) { min-height: 44px; }
   .pro-sidebar.threads-sidebar :is(.pro-sidebar-minimize, .pro-sidebar-search-clear, .pro-toolbar-icon, .pro-sidebar-icon-btn, .workspace-tools-button-icon-only, .workspace-profile-trigger-icon-only, .pro-sidebar-more > summary, .threads-project-row-actions button) { width: 44px; height: 44px; }
-  .pro-sidebar.threads-sidebar .threads-card .threads-action-btn { width: 44px; height: 44px; top: 2px; right: 2px; opacity: 1; background: transparent; }
   .pro-sidebar.threads-sidebar .threads-project-row-actions { opacity: 1; }
+  .pro-sidebar.threads-sidebar .threads-card .threads-action-btn { position: static; width: 44px; height: 44px; opacity: 1; background: transparent; }
   .pro-sidebar.threads-sidebar :is(.pro-sidebar-search input, .threads-session-edit) { min-height: 42px; font-size: 16px; }
   .pro-sidebar.threads-sidebar.collapsed { width: 48px; min-width: 48px; }
   aside.pro-sidebar.threads-sidebar.collapsed .pro-sidebar-rail { padding: 4px 2px; gap: 4px; }
@@ -272,24 +369,12 @@ aside.pro-sidebar.threads-sidebar.collapsed .pro-sidebar-rail { display: flex; f
 .threads-undo button { padding: 3px 10px; border: 0; border-radius: 6px; background: var(--accent-fill); color: var(--accent-fill-foreground); font: 12px var(--font-ui); cursor: pointer; }
 .threads-sidebar { position: relative; }
 
-/* Inactive threads stay scannable in a single row; edit and error states expand. */
-.pro-sidebar.threads-sidebar .threads-session-item.threads-card.compact { grid-template-columns: 18px minmax(0, 1fr) minmax(24px, auto) auto; align-items: center; gap: 6px; min-height: 34px; padding: 4px 10px; }
-.pro-sidebar.threads-sidebar .compact .threads-card-head { display: contents; }
-.pro-sidebar.threads-sidebar .compact .threads-project-badge { grid-column: 1; grid-row: 1; }
-.pro-sidebar.threads-sidebar .compact .threads-card-project, .pro-sidebar.threads-sidebar .compact .threads-card-branch { display: none; }
-.pro-sidebar.threads-sidebar .compact .threads-session-content { grid-column: 2; grid-row: 1; }
-.pro-sidebar.threads-sidebar .compact .threads-session-time { grid-column: 3; grid-row: 1; }
-.pro-sidebar.threads-sidebar .compact .threads-card-foot { grid-column: 4; grid-row: 1; }
-.pro-sidebar.threads-sidebar .compact .threads-session-indicator { width: auto; gap: 4px; }
-.pro-sidebar.threads-sidebar .compact .threads-action-btn { position: static; grid-column: 3; grid-row: 1; justify-self: end; z-index: 1; }
 .pro-sidebar.threads-sidebar .threads-history-results { display: grid; gap: 4px; padding-bottom: 8px; }
 .pro-sidebar.threads-sidebar .threads-history-result { display: grid; gap: 3px; min-width: 0; padding: 7px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text-primary); font: 13px/1.4 var(--font-ui); text-align: left; cursor: pointer; }
 .pro-sidebar.threads-sidebar .threads-history-result:hover { background: var(--bg-hover); }
 .pro-sidebar.threads-sidebar .threads-history-result:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
 .pro-sidebar.threads-sidebar .threads-history-result span { color: var(--text-secondary); overflow-wrap: anywhere; }
 @media (pointer: coarse), (max-width: 768px) {
-  .pro-sidebar.threads-sidebar .threads-session-item.threads-card.compact { grid-template-columns: 18px minmax(0, 1fr) 44px auto; min-height: 48px; }
-  .pro-sidebar.threads-sidebar .compact .threads-session-time { visibility: hidden; }
   .pro-sidebar.threads-sidebar .threads-history-result { min-height: 44px; }
 }
 

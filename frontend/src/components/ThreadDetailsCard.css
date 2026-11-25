@@ -1,25 +1,37 @@
 .thread-details-card {
-  position: absolute; top: 12px; right: 16px; z-index: 6; box-sizing: border-box; width: 252px; padding: 6px;
-  border: 1px solid var(--border-default); border-radius: 14px; background: var(--bg-surface);
-  color: var(--text-primary); box-shadow: var(--shadow-md); font: 13px/1.4 var(--font-ui);
+  position: absolute; top: 12px; right: 16px; z-index: 6; box-sizing: border-box; width: 264px; max-width: calc(100vw - 24px); padding: 6px;
+  border: 1px solid var(--border-default); border-radius: var(--ui-panel-radius, 12px); background: var(--bg-elevated, var(--bg-surface));
+  color: var(--text-primary); box-shadow: var(--shadow-lg, var(--shadow-md)); font: 13px/1.4 var(--font-ui);
+}
+.thread-details-card.thread-details-popover {
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  max-height: min(460px, calc(100dvh - 80px));
+  overflow-y: auto;
 }
 .thread-details-card hr { height: 1px; margin: 6px 4px; border: 0; background: var(--border-subtle); }
 .thread-details-row {
-  display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: 100%; min-height: 31px; padding: 6px 8px;
-  border: 0; border-radius: 8px; background: transparent; color: var(--text-primary); font: inherit; text-align: left;
+  display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: 100%; min-height: 32px; padding: 6px 8px;
+  border: 0; border-radius: var(--ui-control-radius, 8px); background: transparent; color: var(--text-primary); font: inherit; text-align: left;
+  transition: background-color 120ms, color 120ms;
 }
 button.thread-details-row { cursor: pointer; }
 button.thread-details-row:hover:not(:disabled) { background: var(--bg-hover); }
+button.thread-details-row:focus-visible,
+a.thread-details-row:focus-visible,
+.thread-details-card .workspace-tools-button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
 .thread-details-row svg { flex-shrink: 0; color: var(--text-secondary); }
 .thread-details-row > span:not(.thread-details-delta) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-details-branch { flex: 1; }
 .thread-details-delta { margin-left: auto; font-variant-numeric: tabular-nums; }
 .thread-details-added { color: var(--success); }
 .thread-details-removed { color: var(--error); }
-@media (pointer: coarse) { .thread-details-row { min-height: 44px; } }
+@media (pointer: coarse) { .thread-details-row, .thread-details-card .workspace-tools-button { min-height: 44px; } }
 .thread-details-card .workspace-tools-button {
-  display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: 100%; min-height: 31px; padding: 6px 8px;
-  border: 0; border-radius: 8px; background: transparent; color: var(--text-primary); font: inherit; text-align: left; cursor: pointer;
+  display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: 100%; min-height: 32px; padding: 6px 8px;
+  border: 0; border-radius: var(--ui-control-radius, 8px); background: transparent; color: var(--text-primary); font: inherit; text-align: left; cursor: pointer;
+  transition: background-color 120ms, color 120ms;
 }
 .thread-details-card .workspace-tools-button:hover:not(:disabled) { background: var(--bg-hover); }
 .thread-details-card .workspace-tools-button svg { flex-shrink: 0; color: var(--text-secondary); }

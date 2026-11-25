@@ -97,7 +97,12 @@ describe('App workspace retention while System Resources is open', () => {
     expect(conversation).toBeInTheDocument();
     expect(terminalHost).toBeInTheDocument();
     fireEvent.change(composer, { target: { value: draft } });
-    if (profile.width <= 768) fireEvent.click(screen.getByRole('button', { name: 'Menu', exact: true }));
+    if (profile.width <= 768) {
+      fireEvent.click(screen.getByRole('button', { name: 'Menu', exact: true }));
+      fireEvent.click(await screen.findByRole('button', { name: 'More', exact: true }));
+    } else {
+      fireEvent.click(await screen.findByRole('button', { name: 'More pane actions', exact: true }));
+    }
     fireEvent.click(await screen.findByRole('button', { name: profile.width <= 768 ? 'Browser' : 'Toggle browser pane', exact: true }));
     const address = await screen.findByRole('textbox', { name: 'Browser address' });
     if (profile.width === 1440) fireEvent.click(screen.getByRole('button', { name: 'Expand browser pane' }));
@@ -143,6 +148,7 @@ describe('App workspace retention while System Resources is open', () => {
     const { container } = await openWorkspace(profiles[0]);
     const composer = screen.getByRole('textbox', { name: 'Command composer', exact: true });
     const terminalHost = container.querySelector('[data-persistent-terminal]');
+    fireEvent.click(screen.getByRole('button', { name: 'More pane actions', exact: true }));
     fireEvent.click(screen.getByRole('button', { name: 'Fullscreen', exact: true }));
     await openSettings(profiles[0].width);
     expect(terminalHost).toBeInTheDocument();

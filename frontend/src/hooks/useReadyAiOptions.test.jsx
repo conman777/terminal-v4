@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useReadyAiOptions } from './useReadyAiOptions';
 
@@ -21,5 +21,14 @@ describe('useReadyAiOptions', () => {
     const { result } = renderHook(() => useReadyAiOptions(options, null));
     await waitFor(() => expect(apiFetch).toHaveBeenCalled());
     expect(result.current).toBe(options);
+  });
+
+  it('refreshes immediately when the provider catalog changes', async () => {
+    apiFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ agents: [{ id: 'claude', available: true, enabled: true }, { id: 'deepseek', available: false }] }) });
+    const { result } = renderHook(() => useReadyAiOptions(options, null));
+    await waitFor(() => expect(result.current.map(option => option.id)).toEqual([null, 'claude']));
+    apiFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ agents: [{ id: 'claude', available: true, enabled: false }, { id: 'deepseek', available: true, enabled: true }] }) });
+    act(() => { window.dispatchEvent(new CustomEvent('terminal-v4:catalog-updated')); });
+    await waitFor(() => expect(result.current.map(option => option.id)).toEqual([null, 'deepseek']));
   });
 });

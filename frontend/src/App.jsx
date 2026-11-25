@@ -1,7 +1,3 @@
-import { DeviceRelayPanel } from './components/DeviceRelayPanel';
-import RemoteDesktopPanel from './components/RemoteDesktopPanel';
-import RemoteHostPanel from './components/RemoteHostPanel';
-import RemoteTunnelsPanel from './components/RemoteTunnelsPanel';
 import { GuestInvitationGate } from './components/GuestInvitationGate';
 import { EnvironmentIdentityGate } from './components/EnvironmentIdentityGate';
 import { RemoteEnvironmentSwitcher } from './components/RemoteEnvironmentsPanel';
@@ -14,19 +10,14 @@ import { resolveWorktreeOrigin } from './utils/worktreeOrigin';
 import { reopenWorkspaceSession } from './utils/workspaceNavigation';
 import { isStructuredSessionId } from './utils/structuredSessions';
 import { busyTransitions, notifyAgent } from './utils/agentNotifications';
-import { CommandPalette } from './components/CommandPalette';
-import { FindInThread } from './components/FindInThread';
-import { ScreenshotGallery } from './components/ScreenshotGallery';
 import { formatBinding, loadBindings } from './utils/keybindings';
 import { isCompanionSession } from './utils/sidebarSessionScope';
 import { projectNameFromPath } from './utils/projectBadge';
+import { projectFileReference } from './utils/projectFileReference';
 import { useCallback, useEffect, useState, useRef, useMemo, lazy, Suspense, useSyncExternalStore } from 'react';
 import { TerminalMicButton } from './components/TerminalMicButton';
 import { SplitPaneContainer } from './components/SplitPaneContainer';
 // SessionTabBar is now rendered inside Header
-import { FolderBrowserModal } from './components/FolderBrowserModal';
-import { AddScanFolderModal } from './components/AddScanFolderModal';
-import { FileManager } from './components/FileManager';
 import ThreadsSidebar from './components/ThreadsSidebar';
 import { MobileHeader } from './components/MobileHeader';
 import { MobileShell } from './components/MobileShell';
@@ -52,6 +43,7 @@ import { PreviewProvider, usePreview } from './contexts/PreviewContext';
 import { ThemeProvider, useTheme } from './contexts/ThemeContext';
 import { AutocorrectProvider } from './contexts/AutocorrectContext';
 import { useMobileDetect } from './hooks/useMobileDetect';
+import { useCatalogAgents } from './hooks/useCatalogAgents';
 import { useMobileInputZoomLock } from './hooks/useMobileInputZoomLock';
 import { useViewportMetrics } from './hooks/useViewportHeight';
 import { useScrollDirection } from './hooks/useScrollDirection';
@@ -60,15 +52,23 @@ import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useModalState } from './hooks/useModalState';
 import { useBrowserApprovals } from './hooks/useBrowserApprovals';
 import { MountOnFirstOpen } from './components/MountOnFirstOpen';
+import { LazyPanel } from './components/LazyPanel';
+import { lazyWithChunkRecovery } from './utils/lazyWithChunkRecovery';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import './ProTerminalEmpty.css';
 import './ProUI.css';
 import { WorkspacePanel } from './components/WorkspacePanel';
+import { WorkspaceToolsPanel } from './components/WorkspaceToolsButton';
+import { closeWorkspaceToolsPanel, openWorkspaceToolsPanel, registerWorkspaceToolsHost, useWorkspaceToolsRequest } from './utils/workspaceToolsPanel';
 import './AppSurface.css';
 import { apiFetch } from './utils/api';
+import { persistJson } from './utils/persistJson';
+import { startProjectCommand } from './utils/startProjectCommand';
 import {
   createCustomAiProvider,
   getNewTabAiOptions,
+  filterReadyAiOptions,
+  buildProviderTerminalCommand,
   normalizeAiType
 } from './utils/aiProviders';
 import { isMeaningfulSessionTopic } from './utils/sessionTopic';
@@ -79,16 +79,6 @@ import {
 } from './utils/startupWorkspace';
 import { resolveTerminalWebglEnabled } from './utils/terminalRendererPolicy';
 import { resolveDesktopTerminalInputPreference } from './utils/desktopTypingPreference';
-
-function isDynamicImportFetchError(error) {
-  const message = error instanceof Error ? error.message : String(error || '');
-  return (
-    message.includes('Failed to fetch dynamically imported module') ||
-    message.includes('Importing a module script failed') ||
-    message.includes('ChunkLoadError') ||
-    /Loading chunk [\w-]+ failed/i.test(message)
-  );
-}
 
 function isTextEntryElement(target) {
   if (!(target instanceof HTMLElement)) return false;
@@ -111,46 +101,6 @@ function isTextEntryElement(target) {
   ]);
 
   return !nonTextTypes.has((target.type || '').toLowerCase());
-}
-
-function triggerOneTimeChunkRecovery(chunkName) {
-  if (typeof window === 'undefined') return false;
-  try {
-    const key = `chunk-reload:${chunkName}`;
-    const lastAttemptRaw = sessionStorage.getItem(key);
-    const lastAttempt = lastAttemptRaw ? Number.parseInt(lastAttemptRaw, 10) : 0;
-    const now = Date.now();
-    if (Number.isFinite(lastAttempt) && now - lastAttempt < 30000) {
-      return false;
-    }
-    sessionStorage.setItem(key, String(now));
-    const nextUrl = new URL(window.location.href);
-    nextUrl.searchParams.set('__chunk_reload', String(now));
-    window.location.replace(nextUrl.toString());
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function lazyWithChunkRecovery(importer, chunkName, pickDefault = (module) => module.default ?? module) {
-  return lazy(async () => {
-    try {
-      const module = await importer();
-      try {
-        sessionStorage.removeItem(`chunk-reload:${chunkName}`);
-      } catch {
-        // Ignore sessionStorage failures
-      }
-      return { default: pickDefault(module) };
-    } catch (error) {
-      if (isDynamicImportFetchError(error) && triggerOneTimeChunkRecovery(chunkName)) {
-        // Keep suspense fallback while navigation happens.
-        return new Promise(() => {});
-      }
-      throw error;
-    }
-  });
 }
 
 const WorkspaceBrowser = lazyWithChunkRecovery(
@@ -191,6 +141,53 @@ const ProcessManagerModal = lazyWithChunkRecovery(
   () => import('./components/ProcessManagerModal'),
   'ProcessManagerModal',
   (module) => module.ProcessManagerModal
+);
+const DeviceRelayPanel = lazyWithChunkRecovery(
+  () => import('./components/DeviceRelayPanel'),
+  'DeviceRelayPanel',
+  (module) => module.DeviceRelayPanel
+);
+const RemoteDesktopPanel = lazyWithChunkRecovery(
+  () => import('./components/RemoteDesktopPanel'),
+  'RemoteDesktopPanel'
+);
+const RemoteHostPanel = lazyWithChunkRecovery(
+  () => import('./components/RemoteHostPanel'),
+  'RemoteHostPanel'
+);
+const RemoteTunnelsPanel = lazyWithChunkRecovery(
+  () => import('./components/RemoteTunnelsPanel'),
+  'RemoteTunnelsPanel'
+);
+const FolderBrowserModal = lazyWithChunkRecovery(
+  () => import('./components/FolderBrowserModal'),
+  'FolderBrowserModal',
+  (module) => module.FolderBrowserModal
+);
+const AddScanFolderModal = lazyWithChunkRecovery(
+  () => import('./components/AddScanFolderModal'),
+  'AddScanFolderModal',
+  (module) => module.AddScanFolderModal
+);
+const FileManager = lazyWithChunkRecovery(
+  () => import('./components/FileManager'),
+  'FileManager',
+  (module) => module.FileManager
+);
+const ScreenshotGallery = lazyWithChunkRecovery(
+  () => import('./components/ScreenshotGallery'),
+  'ScreenshotGallery',
+  (module) => module.ScreenshotGallery
+);
+const CommandPalette = lazyWithChunkRecovery(
+  () => import('./components/CommandPalette'),
+  'CommandPalette',
+  (module) => module.CommandPalette
+);
+const FindInThread = lazyWithChunkRecovery(
+  () => import('./components/FindInThread'),
+  'FindInThread',
+  (module) => module.FindInThread
 );
 const SystemResourcesView = lazyWithChunkRecovery(
   () => import('./components/SystemResourcesView'),
@@ -395,7 +392,16 @@ function AppContent({ serverControl }) {
   const isMobile = useMobileDetect();
   const browserVisible = showBrowser && !showSystemResources && (isMobile || !fullscreenPaneId);
   const browserRequests = useBrowserApprovals(!browserVisible, 2500, 10000);
+  const toolsRequest = useWorkspaceToolsRequest();
+  useEffect(() => (isMobile ? undefined : registerWorkspaceToolsHost()), [isMobile]);
+  useEffect(() => {
+    if (!toolsRequest) return;
+    setShowBrowser(false);
+    setBrowserExpanded(false);
+    exitFullscreen();
+  }, [toolsRequest, exitFullscreen]);
   const toggleBrowser = () => {
+    closeWorkspaceToolsPanel();
     if (!browserVisible) browserOpenerRef.current = (isMobile && document.querySelector('[aria-label="Menu"]')) || document.activeElement;
     setShowBrowser(!browserVisible);
     setBrowserExpanded(false);
@@ -750,6 +756,11 @@ function AppContent({ serverControl }) {
     try { return JSON.parse(storage.getItem('customAiProviders') || '[]'); }
     catch { return []; }
   });
+  const catalogAgents = useCatalogAgents();
+  const newTabAiOptions = useMemo(
+    () => filterReadyAiOptions(getNewTabAiOptions(customAiProviders), catalogAgents, null),
+    [customAiProviders, catalogAgents]
+  );
 
   useEffect(() => {
     if (!Array.isArray(sessions) || sessions.length === 0) return;
@@ -776,7 +787,7 @@ function AppContent({ serverControl }) {
     if (Object.keys(serverAiTypes).length > 0) {
       setSessionAiTypes((current) => {
         const next = { ...current, ...serverAiTypes };
-        storage.setItem('sessionAiTypes', JSON.stringify(next));
+        persistJson(storage, 'sessionAiTypes', next);
         return next;
       });
     }
@@ -1406,8 +1417,8 @@ function AppContent({ serverControl }) {
     agentSelection = null,
   ) => {
     if (!path) return;
-    const newTabAiOptions = getNewTabAiOptions(customAiProviders);
-    const selectedAi = newTabAiOptions.find((option) => option.id === aiOptionId) || newTabAiOptions[0];
+    const launchableAiOptions = filterReadyAiOptions(getNewTabAiOptions(customAiProviders), catalogAgents, aiOptionId);
+    const selectedAi = launchableAiOptions.find((option) => option.id === aiOptionId) || launchableAiOptions[0];
     const title = tabName || selectedAi.title || undefined;
     try {
       const launch = aiOptionId === 'cli' ? { kind: 'terminal' }
@@ -1422,7 +1433,7 @@ function AppContent({ serverControl }) {
         if (aiOptionId !== 'cli') {
           setSessionAiTypes(prev => {
             const next = { ...prev, [session.id]: aiOptionId };
-            storage.setItem('sessionAiTypes', JSON.stringify(next));
+            persistJson(storage, 'sessionAiTypes', next);
             return next;
           });
           void updateThreadMetadata(session.id, { aiType: aiOptionId }).catch(() => {});
@@ -1430,7 +1441,7 @@ function AppContent({ serverControl }) {
       }
       setShowNewSessionModal(false);
     } catch (error) { throw error; }
-  }, [addSessionToDesktop, addSidebarProject, createSession, createStructuredSession, customAiProviders, updateThreadMetadata]);
+  }, [addSessionToDesktop, addSidebarProject, catalogAgents, createSession, createStructuredSession, customAiProviders, updateThreadMetadata]);
 
   const handleSetSessionAiType = useCallback((sessionId, aiType) => {
     const normalizedAiType = normalizeAiType(aiType);
@@ -1441,7 +1452,7 @@ function AppContent({ serverControl }) {
       } else {
         delete next[sessionId];
       }
-      storage.setItem('sessionAiTypes', JSON.stringify(next));
+      persistJson(storage, 'sessionAiTypes', next);
       return next;
     });
     void updateThreadMetadata(sessionId, { aiType: normalizedAiType }).catch(() => {});
@@ -1453,7 +1464,7 @@ function AppContent({ serverControl }) {
 
     setCustomAiProviders((prev) => {
       const next = [...prev, provider];
-      storage.setItem('customAiProviders', JSON.stringify(next));
+      persistJson(storage, 'customAiProviders', next);
       return next;
     });
 
@@ -1495,36 +1506,50 @@ function AppContent({ serverControl }) {
   });
 
   const paletteCommands = useMemo(() => [
-    { id: 'new-thread', label: 'New thread', run: () => { cancelHistoryNavigation(); setShowWorkspaceStart(true); } },
-    { id: 'new-terminal', label: 'New terminal', hint: formatBinding(loadBindings().newTerminal), run: openNewTerminal },
-    { id: 'find', label: 'Find in thread', hint: formatBinding(loadBindings().findInThread), run: () => setFindInThreadOpen(true) },
-    { id: 'files', label: 'Open Files', run: () => setShowFileManager(true) },
-    { id: 'preview', label: 'Toggle preview', hint: formatBinding(loadBindings().togglePreview), run: toggleWorkspacePreview },
-    { id: 'notes', label: 'Open Notes', run: () => setShowNotes(true) },
-    { id: 'bookmarks', label: 'Open Bookmarks', run: () => setShowBookmarks(true) },
-    { id: 'screenshots', label: 'Open Screenshots', run: () => setShowScreenshots(true) },
-    { id: 'sidebar', label: 'Toggle sidebar', hint: formatBinding(loadBindings().toggleSidebar), run: toggleSidebar },
-    { id: 'theme', label: 'Switch light or dark theme', run: toggleTheme },
-    { id: 'settings', label: 'Open Settings', run: () => setShowSettings(true) },
-  ], [cancelHistoryNavigation, openNewTerminal, setShowBookmarks, setShowFileManager, setShowNotes, setShowSettings, toggleSidebar, toggleTheme, toggleWorkspacePreview]);
+    { id: 'new-thread', label: 'New thread', icon: 'plus', run: () => { cancelHistoryNavigation(); setShowWorkspaceStart(true); } },
+    { id: 'new-terminal', label: 'New terminal', icon: 'terminal', hint: formatBinding(loadBindings().newTerminal), run: openNewTerminal },
+    { id: 'find', label: 'Find in thread', icon: 'search', hint: formatBinding(loadBindings().findInThread), run: () => setFindInThreadOpen(true) },
+    { id: 'changes', label: 'Open Changes & Diff Inspector', icon: 'git', run: () => {
+      const path = projectInfo?.cwd || workspaceDraftPath || startupWorkspacePath;
+      if (path) openWorkspaceToolsPanel({ initialTool: 'git', workspacePath: path, currentSessionId: activeSessionId, onStartTask: handleRequestNewSession, onSelectSession: handleSelectHistorySession });
+    } },
+    { id: 'files', label: 'Open Files', icon: 'files', run: () => {
+      const path = projectInfo?.cwd || workspaceDraftPath || startupWorkspacePath;
+      if (!isMobile && path) {
+        openWorkspaceToolsPanel({ initialTool: 'files', workspacePath: path, currentSessionId: activeSessionId, onStartTask: handleRequestNewSession, onSelectSession: handleSelectHistorySession });
+      } else {
+        setShowFileManager(true);
+      }
+    } },
+    { id: 'browser', label: 'Toggle Agent Browser', icon: 'browser', run: toggleBrowser },
+    { id: 'preview', label: 'Toggle preview', icon: 'browser', hint: formatBinding(loadBindings().togglePreview), run: toggleWorkspacePreview },
+    { id: 'notes', label: 'Open Notes', icon: 'notes', run: () => setShowNotes(true) },
+    { id: 'bookmarks', label: 'Open Bookmarks', icon: 'bookmark', run: () => setShowBookmarks(true) },
+    { id: 'screenshots', label: 'Open Screenshots', icon: 'files', run: () => setShowScreenshots(true) },
+    { id: 'sidebar', label: 'Toggle sidebar', icon: 'sidebar', hint: formatBinding(loadBindings().toggleSidebar), run: toggleSidebar },
+    { id: 'theme', label: 'Switch light or dark theme', icon: 'theme', run: toggleTheme },
+    { id: 'settings', label: 'Open Settings', icon: 'settings', run: () => setShowSettings(true) },
+  ], [activeSessionId, cancelHistoryNavigation, handleRequestNewSession, handleSelectHistorySession, isMobile, openNewTerminal, projectInfo?.cwd, setShowBookmarks, setShowFileManager, setShowNotes, setShowSettings, startupWorkspacePath, toggleBrowser, toggleSidebar, toggleTheme, toggleWorkspacePreview, workspaceDraftPath]);
   const paletteThreads = useMemo(() => sessions
     .filter(session => !session.thread?.archived && !isCompanionSession(session))
     .map(session => ({ id: session.id, title: session.thread?.topic || session.title || 'Untitled', project: projectNameFromPath(session.thread?.projectPath || session.cwd || '') })),
   [sessions]);
+  const paletteProjects = useMemo(() => (sidebarProjects || []).map(project => ({
+    id: project.path,
+    name: project.name || projectNameFromPath(project.path) || project.path,
+    path: project.path,
+  })), [sidebarProjects]);
+  const paletteBookmarks = useMemo(() => (bookmarks || []).map(bookmark => ({
+    id: bookmark.id,
+    name: bookmark.name,
+    command: bookmark.command,
+  })), [bookmarks]);
 
   const handleStartProject = useCallback(async (command) => {
-    if (!activeSessionId || !command) return;
-
-    try {
-      await apiFetch(`/api/terminal/${activeSessionId}/input`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ command: command + '\r' })
-      });
-    } catch (error) {
-      console.error('Failed to run command', error);
-    }
-  }, [activeSessionId]);
+    if (!command) return;
+    const failure = await startProjectCommand(previewTerminalSessionId, command);
+    if (failure) window.alert(failure);
+  }, [previewTerminalSessionId]);
 
   // Send text to terminal from preview inspector
   const handleSendToTerminal = useCallback(async (text) => {
@@ -1769,9 +1794,23 @@ function AppContent({ serverControl }) {
     : isStructuredSessionId(navigationSession.id)
       ? navigationSession.thread?.projectPath || navigationSession.cwd || currentWorkspacePath
       : currentWorkspacePath || navigationSession.cwd;
-  const fileTargetIsCurrent = Boolean(filePaneTarget && !isMobile && !showWorkspaceStart
-    && filePaneTarget.desktopId === activeDesktopId && filePaneTarget.paneId === activeFilePaneId
-    && filePaneTarget.sessionId === activeSessionId && filePaneTarget.sessionId === filePaneScope.current.pane?.sessionId);
+  const handleLaunchProviderTerminal = useCallback(async (provider, { mode = 'run' } = {}) => {
+    const initialCommand = buildProviderTerminalCommand(provider, mode);
+    if (!initialCommand) throw new Error(`${provider?.label || 'This provider'} has no command to run`);
+    const cwd = navigationWorkspacePath || undefined;
+    const title = mode === 'login' ? `${provider.label} sign in` : provider.label;
+    const session = await createSession({ ...(cwd ? { cwd } : {}), title, initialCommand });
+    if (!session?.id) throw new Error('Could not open a terminal session');
+    if (cwd) persistSidebarProject(addSidebarProject, cwd, session);
+    addSessionToDesktop(session.id);
+    setShowWorkspaceStart(false);
+    setShowSettings(false);
+  }, [addSessionToDesktop, addSidebarProject, createSession, navigationWorkspacePath]);
+  const fileTargetIsCurrent = Boolean(filePaneTarget && !showWorkspaceStart && filePaneTarget.sessionId === activeSessionId
+    && (!filePaneTarget.auth || isAuthScopeCurrent(filePaneTarget.auth))
+    && (!filePaneTarget.environment || filePaneTarget.environment === getEnvironmentSignal() && !filePaneTarget.environment.aborted)
+    && (filePaneTarget.mobile ? isMobile : !isMobile && filePaneTarget.desktopId === activeDesktopId
+      && filePaneTarget.paneId === activeFilePaneId && filePaneTarget.sessionId === filePaneScope.current.pane?.sessionId));
   const filesInitialPath = fileTargetIsCurrent ? filePaneTarget.path : navigationWorkspacePath || (navigationSession ? null : '~');
   const filesWorkspaceKey = fileTargetIsCurrent ? `pane-files:${filePaneTarget.request}` : navigationWorkspacePath || (navigationSession ? `pending:${navigationSession.id}` : 'home');
   useEffect(() => {
@@ -1782,6 +1821,21 @@ function AppContent({ serverControl }) {
     if (typeof path !== 'string' || !path || !pane?.sessionId) return;
     setFilePaneTarget({ desktopId, paneId: pane.id, sessionId: pane.sessionId, path, request: ++filePaneRequest.current });
     setShowFileManager(true);
+  };
+  const handleRevealProjectFile = ({ sessionId, root, file, paneId, desktopId, mobile = false }) => {
+    if (showWorkspaceStart || mobile !== isMobile || navigationSession?.id !== sessionId || navigationSession.cwd !== root
+      || !environmentAllows(getActiveEnvironment(), 'transfer')) return false;
+    if (!mobile && (filePaneScope.current.desktopId !== desktopId || filePaneScope.current.pane?.id !== paneId
+      || filePaneScope.current.pane?.sessionId !== sessionId)) return false;
+    const checked = projectFileReference(`${file?.path}:${file?.line}`, root);
+    if (!checked || checked.path !== file.path || checked.line !== file.line) return false;
+    const parts = file.path.split('/'); parts.pop();
+    const base = root === '/' ? '' : root.replace(/\/+$/, '');
+    const path = parts.length ? `${base}/${parts.join('/')}` : base || '/';
+    setFilePaneTarget({ desktopId, paneId, mobile, sessionId, path, projectTarget: { root, path: file.path },
+      auth: captureAuthScope(), environment: getEnvironmentSignal(), request: ++filePaneRequest.current });
+    setShowFileManager(true);
+    return true;
   };
   const navigationDraftId = navigationSession?.id || 'workspace-start';
   const readNavigationResponse = () => workspaceResponses.get(navigationSession?.id) || '';
@@ -1796,7 +1850,7 @@ function AppContent({ serverControl }) {
     <WorkspaceToolsButton label="Project tools" workspacePath={navigationWorkspacePath} currentSessionId={navigationSession?.id}
       readLatestAssistantText={readNavigationResponse}
       onStartTask={handleRequestNewSession} onSelectSession={handleSelectHistorySession} onInsertPrompt={insertNavigationPrompt} />
-    <WorkspaceProfileButton workspacePath={navigationWorkspacePath} aiOptions={getNewTabAiOptions(customAiProviders)} onInsertContext={insertNavigationContext} />
+    <WorkspaceProfileButton workspacePath={navigationWorkspacePath} aiOptions={newTabAiOptions} onInsertContext={insertNavigationContext} />
   </>;
 
   return (
@@ -1810,9 +1864,34 @@ function AppContent({ serverControl }) {
         <OwnershipRecovery onResolved={retryLoadSessions} />
         <button type="button" onClick={retryLoadSessions}>Retry loading sessions</button>
       </section>}
-      <CommandPalette open={commandPaletteOpen} onClose={() => setCommandPaletteOpen(false)} commands={paletteCommands} threads={paletteThreads} onSelectThread={handleSelectSession} />
-      <FindInThread open={findInThreadOpen} focusRequest={findFocusRequest} onClose={() => { setFindInThreadOpen(false); setFindFocusRequest(null); }} />
-      <ScreenshotGallery open={showScreenshots} onClose={() => setShowScreenshots(false)} />
+      <MountOnFirstOpen isOpen={commandPaletteOpen}>
+        <LazyPanel name="the command palette" resetKey={commandPaletteOpen}>
+          <CommandPalette
+            open={commandPaletteOpen}
+            onClose={() => setCommandPaletteOpen(false)}
+            commands={paletteCommands}
+            threads={paletteThreads}
+            projects={paletteProjects}
+            bookmarks={paletteBookmarks}
+            onSelectThread={handleSelectSession}
+            onSelectProject={path => { cancelHistoryNavigation(); setWorkspaceDraftPath(path); setShowWorkspaceStart(true); }}
+            onSelectBookmark={id => {
+              const target = bookmarks.find(item => item.id === id);
+              if (target) void executeBookmark(target);
+            }}
+          />
+        </LazyPanel>
+      </MountOnFirstOpen>
+      <MountOnFirstOpen isOpen={findInThreadOpen}>
+        <LazyPanel name="Find in thread" resetKey={findInThreadOpen}>
+          <FindInThread open={findInThreadOpen} focusRequest={findFocusRequest} onClose={() => { setFindInThreadOpen(false); setFindFocusRequest(null); }} />
+        </LazyPanel>
+      </MountOnFirstOpen>
+      <MountOnFirstOpen isOpen={showScreenshots}>
+        <LazyPanel name="screenshots" resetKey={showScreenshots}>
+          <ScreenshotGallery open={showScreenshots} onClose={() => setShowScreenshots(false)} />
+        </LazyPanel>
+      </MountOnFirstOpen>
       {!browserVisible && browserRequests.length > 0 && <button className="browser-request-notice" type="button" onClick={toggleBrowser}>Review browser request ({browserRequests.length})</button>}
       {isMobile && mobileKeyboardDebugEnabled && (
         <MobileKeyboardDebugOverlay
@@ -1854,6 +1933,7 @@ function AppContent({ serverControl }) {
                 setShowSettings(false);
                 setShowSystemResources(true);
               }}
+              onLaunchProviderTerminal={handleLaunchProviderTerminal}
               showTabStatusLabels={showTabStatusLabels}
               onTabStatusLabelsChange={updateShowTabStatusLabels}
             />
@@ -1909,31 +1989,43 @@ function AppContent({ serverControl }) {
         </Suspense>
       </ErrorBoundary>
 
-      <FolderBrowserModal
-        isOpen={showNewSessionModal}
-        onClose={handleCloseNewSessionModal}
-        currentPath={startupWorkspacePath}
-        recentFolders={recentFolders}
-        onSelect={handleCreateSessionFromFolder}
-        showAiSelector={true}
-        aiOptions={getNewTabAiOptions(customAiProviders)}
-        defaultAiOptionId="codex"
-        launchMode={newSessionLaunchMode}
-      />
-      <AddScanFolderModal
-        isOpen={showAddScanFolderModal}
-        isLoading={projectsLoading}
-        error={addScanFolderError}
-        onClose={closeAddScanFolderModal}
-        onSubmit={handleSubmitAddScanFolder}
-      />
-      <FolderBrowserModal
-        isOpen={showAddProjectModal}
-        onClose={() => setShowAddProjectModal(false)}
-        currentPath={startupWorkspacePath}
-        recentFolders={recentFolders}
-        onSelect={handleAddProjectSelect}
-      />
+      <MountOnFirstOpen isOpen={showNewSessionModal}>
+        <LazyPanel name="the folder picker" resetKey={showNewSessionModal}>
+          <FolderBrowserModal
+            isOpen={showNewSessionModal}
+            onClose={handleCloseNewSessionModal}
+            currentPath={startupWorkspacePath}
+            recentFolders={recentFolders}
+            onSelect={handleCreateSessionFromFolder}
+            showAiSelector={true}
+            aiOptions={newTabAiOptions}
+            defaultAiOptionId="codex"
+            launchMode={newSessionLaunchMode}
+          />
+        </LazyPanel>
+      </MountOnFirstOpen>
+      <MountOnFirstOpen isOpen={showAddScanFolderModal}>
+        <LazyPanel name="the add folder dialog" resetKey={showAddScanFolderModal}>
+          <AddScanFolderModal
+            isOpen={showAddScanFolderModal}
+            isLoading={projectsLoading}
+            error={addScanFolderError}
+            onClose={closeAddScanFolderModal}
+            onSubmit={handleSubmitAddScanFolder}
+          />
+        </LazyPanel>
+      </MountOnFirstOpen>
+      <MountOnFirstOpen isOpen={showAddProjectModal}>
+        <LazyPanel name="the folder picker" resetKey={showAddProjectModal}>
+          <FolderBrowserModal
+            isOpen={showAddProjectModal}
+            onClose={() => setShowAddProjectModal(false)}
+            currentPath={startupWorkspacePath}
+            recentFolders={recentFolders}
+            onSelect={handleAddProjectSelect}
+          />
+        </LazyPanel>
+      </MountOnFirstOpen>
 
       {/* Desktop layout with sidebar */}
       {!isMobile && (
@@ -1948,7 +2040,7 @@ function AppContent({ serverControl }) {
             onInsertPrompt={insertNavigationPrompt}
             onInsertContext={insertNavigationContext}
             readLatestAssistantText={readNavigationResponse}
-            aiOptions={getNewTabAiOptions(customAiProviders)}
+            aiOptions={newTabAiOptions}
             currentSessionId={navigationSession?.id || null}
             onCreateTerminal={openNewTerminal}
             onSelectHistorySession={handleSelectHistorySession}
@@ -2011,6 +2103,8 @@ function AppContent({ serverControl }) {
                       onSelectSession={handleSelectSession}
                       currentPath={workspaceDraftPath || startupWorkspacePath}
                       projects={sidebarProjects}
+                      sessions={activeSessions}
+                      customAiProviders={customAiProviders}
                       recentFolders={recentFolders}
                       onSelectWorkspace={setWorkspaceDraftPath}
                       onCreateSession={path => typeof path === 'string' && path ? handleRequestNewSession(path) : openNewTerminal()}
@@ -2024,6 +2118,7 @@ function AppContent({ serverControl }) {
                     <ErrorBoundary name="terminal" resetKey={activeSessionId}>
                       <SplitPaneContainer
                         onOpenFiles={handleOpenPaneFiles}
+                        onRevealProjectFile={handleRevealProjectFile}
                         onFindInThread={handlePaneFind}
                         onStartThreadWithPrompt={handleStartThreadWithPrompt}
                         onWorkspaceResponseChange={handleWorkspaceResponseChange}
@@ -2066,6 +2161,9 @@ function AppContent({ serverControl }) {
                   )}
                 </div>
 
+                {toolsRequest && !showBrowser && !fullscreenPaneId && <WorkspacePanel kind="tools" label="Workspace inspector" covered={showSystemResources} onClose={closeWorkspaceToolsPanel} onResize={requestMainTerminalFit}>
+                  <ErrorBoundary name="tools"><WorkspaceToolsPanel key={toolsRequest.workspacePath} request={{ ...toolsRequest, onNavigateTerminal: handleNavigateToPath, onOpenBrowser: toggleBrowser }} /></ErrorBoundary>
+                </WorkspacePanel>}
                 {showBrowser && !fullscreenPaneId && <WorkspacePanel kind="tools" expanded={browserExpanded} covered={showSystemResources} onClose={closeBrowser} onResize={requestMainTerminalFit}>
                   <ErrorBoundary name="browser"><Suspense fallback={<p>Loading browser…</p>}>
                     <WorkspaceBrowser onClose={closeBrowser} isExpanded={browserExpanded} onToggleExpanded={() => setBrowserExpanded(value => !value)} />
@@ -2142,16 +2240,17 @@ function AppContent({ serverControl }) {
 
           {/* File Manager Sidebar */}
           {showFileManager && (
-            <Suspense fallback={null}>
+            <LazyPanel name="Files" resetKey={showFileManager}>
               <FileManager
                 key={filesWorkspaceKey}
                 initialPath={filesInitialPath}
                 sessionId={navigationSession?.id || null}
+                projectTarget={fileTargetIsCurrent ? filePaneTarget.projectTarget : null}
                 isOpen={showFileManager}
                 onClose={() => setShowFileManager(false)}
                 onNavigateTerminal={handleNavigateToPath}
               />
-            </Suspense>
+            </LazyPanel>
           )}
         </div>
         </>
@@ -2268,12 +2367,14 @@ function AppContent({ serverControl }) {
               <div className="mobile-workspace-surface" inert={mobileView === 'preview' ? '' : undefined} aria-hidden={mobileView === 'preview' || undefined}>
                 <MobileShell
                   visible={mobileView !== 'preview' && !showSystemResources}
+                  onRevealProjectFile={handleRevealProjectFile}
                   onWorkspaceResponseChange={handleWorkspaceResponseChange}
                   showWorkspaceStart={showWorkspaceStart}
                   onSelectHistorySession={handleSelectHistorySession}
                   sessions={activeSessions}
                   terminalSessions={sessions}
                   threadTerminalOpen={mobileThreadTerminal?.sessionId === activeSessionId && mobileThreadTerminal.open}
+                  onThreadTerminalOpenChange={(threadId, open) => setMobileThreadTerminal(current => current?.sessionId === threadId ? { ...current, open } : current)}
                   activeSessionId={showWorkspaceStart ? null : activeSessionId}
                   onSelectSession={selectSession}
                   onCreateSession={path => typeof path === 'string' && path ? handleRequestNewSession(path) : openNewTerminal()}
@@ -2329,16 +2430,17 @@ function AppContent({ serverControl }) {
               zIndex: 9999
             }}
           />
-          <Suspense fallback={null}>
+          <LazyPanel name="Files" resetKey={showFileManager}>
             <FileManager
               key={filesWorkspaceKey}
               initialPath={filesInitialPath}
               sessionId={navigationSession?.id || null}
+              projectTarget={fileTargetIsCurrent ? filePaneTarget.projectTarget : null}
               isOpen={showFileManager}
               onClose={() => setShowFileManager(false)}
               onNavigateTerminal={handleNavigateToPath}
             />
-          </Suspense>
+          </LazyPanel>
         </>
       )}
     </div>
@@ -2387,7 +2489,7 @@ function AuthenticatedApp() {
             <BookmarkProvider>
               <PaneLayoutProvider>
                 <PreviewProvider>
-                  <AppContent serverControl={<RemoteEnvironmentSwitcher compact key={directoryRevision}><DeviceRelayPanel onPaired={saved=>{setActiveEnvironment(saved);setDirectoryRevision(value=>value+1);}} /><RemoteDesktopPanel /><RemoteTunnelsPanel /><RemoteHostPanel /></RemoteEnvironmentSwitcher>} />
+                  <ErrorBoundary name="workspace" showReload><AppContent serverControl={<RemoteEnvironmentSwitcher compact key={directoryRevision}><LazyPanel name="device pairing"><DeviceRelayPanel onPaired={saved=>{setActiveEnvironment(saved);setDirectoryRevision(value=>value+1);}} /></LazyPanel><LazyPanel name="remote desktop"><RemoteDesktopPanel /></LazyPanel><LazyPanel name="remote tunnels"><RemoteTunnelsPanel /></LazyPanel><LazyPanel name="remote host"><RemoteHostPanel /></LazyPanel></RemoteEnvironmentSwitcher>} /></ErrorBoundary>
                 </PreviewProvider>
               </PaneLayoutProvider>
             </BookmarkProvider>

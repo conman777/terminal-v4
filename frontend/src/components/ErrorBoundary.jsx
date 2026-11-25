@@ -36,6 +36,11 @@ export class ErrorBoundary extends Component {
           >
             Retry
           </button>
+          {this.props.showReload && (
+            <button className="btn-secondary" onClick={() => window.location.reload()}>
+              Reload app
+            </button>
+          )}
         </section>
       );
     }

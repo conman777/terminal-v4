@@ -5,7 +5,7 @@ import { KeyboardShortcutsSetting } from './KeyboardShortcutsSetting';
 import { UsageSummary } from './UsageSummary';
 import { TelegramSetting } from './TelegramSetting';
 import { getActiveEnvironment } from '../utils/remoteEnvironments';
-import { useState, useRef, useEffect, useLayoutEffect, useId, useMemo } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, useId, useMemo, useSyncExternalStore } from 'react';
 import './SettingsModal.css';
 import './UtilityDialogs.css';
 import { FolderBrowserModal } from './FolderBrowserModal';
@@ -13,12 +13,76 @@ import { McpSettingsPanel } from './McpSettingsPanel';
 import { AccountKnowledgePanel } from './AccountKnowledgePanel';
 import { AgentBrowserSettingsPanel } from './AgentBrowserSettingsPanel';
 import { ProviderConnectionsPanel } from './ProviderConnectionsPanel';
+import { ProvidersPanel } from './ProvidersPanel';
 import { MountOnFirstOpen } from './MountOnFirstOpen';
 import { apiFetch } from '../utils/api';
 import { isStructuredSessionId } from '../utils/structuredSessions';
 import { getTerminalRendererGuardReason, resolveTerminalWebglEnabled } from '../utils/terminalRendererPolicy';
+import { getComposerScrollPreference, setComposerScrollPreference, subscribeComposerScrollPreference } from '../utils/composerScrollPreference';
+import { useSidebarProjectFolders, writeSidebarProjectFolders } from '../utils/sidebarPreferences';
 
 const dialogSelector = 'dialog, [role="dialog"], [role="alertdialog"]';
+
+const SETTINGS_NAV_GROUPS = [
+  {
+    id: 'general',
+    label: 'General',
+    items: [
+      { id: 'workspace', label: 'Workspace' },
+      { id: 'terminal', label: 'Terminal' },
+      { id: 'interface', label: 'Interface' },
+      { id: 'shortcuts', label: 'Keyboard shortcuts' },
+    ],
+  },
+  {
+    id: 'agents',
+    label: 'Agents',
+    items: [
+      { id: 'providers', label: 'Providers' },
+      { id: 'connections', label: 'Provider connections' },
+      { id: 'mcp', label: 'MCP servers' },
+      { id: 'browser', label: 'Agent browser' },
+      { id: 'knowledge', label: 'Account knowledge' },
+    ],
+  },
+  {
+    id: 'integrations',
+    label: 'Integrations',
+    items: [
+      { id: 'voice', label: 'Voice' },
+      { id: 'messaging', label: 'Messaging' },
+      { id: 'processes', label: 'Processes' },
+    ],
+  },
+  {
+    id: 'diagnostics',
+    label: 'Diagnostics',
+    items: [
+      { id: 'usage', label: 'Usage' },
+      { id: 'setup', label: 'Setup check' },
+    ],
+  },
+];
+
+const OWN_SAVE_SECTIONS = ['mcp', 'browser', 'knowledge', 'connections', 'providers'];
+const INSTANT_SAVE_SECTIONS = new Set(['terminal', 'interface', 'shortcuts', 'messaging']);
+
+function filterSettingsNavGroups(groups, rawQuery) {
+  const query = rawQuery.trim().toLocaleLowerCase();
+  if (!query) return groups;
+  return groups
+    .map(group => {
+      if (group.label.toLocaleLowerCase().includes(query)) return group;
+      const items = group.items.filter(item => item.label.toLocaleLowerCase().includes(query));
+      return items.length ? { ...group, items } : null;
+    })
+    .filter(Boolean);
+}
+
+function InstantSavePill({ active }) {
+  if (!active) return null;
+  return <span className="session-settings-instant-pill">Changes save instantly</span>;
+}
 
 function getFocusableControls(dialog) {
   return [...dialog.querySelectorAll('button, input, select, textarea, a[href], summary, [tabindex]')]
@@ -51,25 +115,34 @@ export function SettingsModal({
   onOpenApiSettings,
   onOpenProcessManager,
   onOpenSystemResources,
+  onLaunchProviderTerminal,
   showTabStatusLabels,
   onTabStatusLabelsChange
 }) {
   const titleId = useId();
+  const navGroupIdPrefix = useId();
   const [workingDir, setWorkingDir] = useState(currentCwd || '');
   const [showDropdown, setShowDropdown] = useState(false);
   const [showFolderBrowser, setShowFolderBrowser] = useState(false);
   const [activeSection, setActiveSection] = useState('workspace');
+  const [navFilter, setNavFilter] = useState('');
+  const collapseOnScroll = useSyncExternalStore(subscribeComposerScrollPreference, getComposerScrollPreference, () => true);
+  const sidebarProjectFolders = useSidebarProjectFolders();
+  const [composerPreferenceWarning, setComposerPreferenceWarning] = useState(false);
   const [dirtySections, setDirtySections] = useState({});
-  const dirtyHandlers = useMemo(() => Object.fromEntries(['mcp', 'browser', 'knowledge', 'connections'].map(section => [section, dirty => {
+  const dirtyHandlers = useMemo(() => Object.fromEntries(OWN_SAVE_SECTIONS.map(section => [section, dirty => {
     setDirtySections(previous => previous[section] === dirty ? previous : { ...previous, [section]: dirty });
   }])), []);
-  const unsavedLabels = [['mcp', 'MCP servers'], ['browser', 'Agent browser'], ['knowledge', 'Account knowledge'], ['connections', 'Provider connections']]
+  const unsavedLabels = [['mcp', 'MCP servers'], ['browser', 'Agent browser'], ['knowledge', 'Account knowledge'], ['connections', 'Provider connections'], ['providers', 'Providers']]
     .filter(([section]) => dirtySections[section]).map(([, label]) => label);
   const [saveError, setSaveError] = useState('');
   const [downloadError, setDownloadError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
-  const sectionSavesOwnSettings = ['mcp', 'browser', 'knowledge', 'connections'].includes(activeSection);
+  const isWorkspaceSection = activeSection === 'workspace';
+  const sectionSavesOwnSettings = OWN_SAVE_SECTIONS.includes(activeSection);
+  const isInstantSaveSection = INSTANT_SAVE_SECTIONS.has(activeSection);
+  const filteredNavGroups = useMemo(() => filterSettingsNavGroups(SETTINGS_NAV_GROUPS, navFilter), [navFilter]);
   const resolvedWebglEnabled = resolveTerminalWebglEnabled(terminalWebglEnabled);
   const webglGuardReason = getTerminalRendererGuardReason();
   const webglLocked = Boolean(webglGuardReason);
@@ -83,7 +156,12 @@ export function SettingsModal({
   const normalizedWorkingDir = workingDir.trim();
   const normalizedCurrentCwd = typeof currentCwd === 'string' ? currentCwd.trim() : '';
   const shouldNavigateOnSave = Boolean(normalizedWorkingDir) && normalizedWorkingDir !== normalizedCurrentCwd;
-  useEffect(() => { if (!isOpen) setDirtySections({}); }, [isOpen]);
+  useEffect(() => {
+    if (!isOpen) {
+      setDirtySections({});
+      setNavFilter('');
+    }
+  }, [isOpen]);
 
   useLayoutEffect(() => {
     if (!isOpen) return;
@@ -238,7 +316,7 @@ export function SettingsModal({
         <div className="modal-header session-settings-header">
           <div className="session-settings-title-wrap">
             <div className="session-settings-title-copy">
-              <h2 id={titleId}>Session Settings</h2>
+              <h2 id={titleId}>Settings</h2>
             </div>
           </div>
           <button ref={closeRef} className="modal-close" onClick={onClose} aria-label="Close">
@@ -251,33 +329,65 @@ export function SettingsModal({
 
         <div className="modal-body session-settings-body">
           <nav className="session-settings-nav" aria-label="Settings sections">
-            {[
-              ['workspace', 'Workspace'],
-              ['terminal', 'Terminal'],
-              ['interface', 'Interface'],
-              ['connections', 'Provider connections'],
-              ['mcp', 'MCP servers'],
-              ['browser', 'Agent browser'],
-              ['knowledge', 'Account knowledge'],
-              ['voice', 'Voice'],
-              ['processes', 'Processes'],
-              ['messaging', 'Messaging'],
-              ['usage', 'Usage'],
-              ['shortcuts', 'Keyboard shortcuts'],
-              ['setup', 'Setup check'],
-            ].map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                className={`session-settings-nav-btn${activeSection === id ? ' active' : ''}`}
-                aria-current={activeSection === id ? 'page' : undefined}
-                onClick={() => setActiveSection(id)}
-              >
-                {label}
-              </button>
-            ))}
+            <div className="session-settings-nav-search">
+              <svg className="session-settings-nav-search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+              <input
+                type="search"
+                className="session-settings-filter-input"
+                value={navFilter}
+                onChange={(e) => setNavFilter(e.target.value)}
+                placeholder="Filter settings…"
+                aria-label="Filter settings"
+              />
+              {navFilter && (
+                <button
+                  type="button"
+                  className="session-settings-filter-clear"
+                  onClick={() => setNavFilter('')}
+                  aria-label="Clear settings filter"
+                >
+                  ×
+                </button>
+              )}
+            </div>
+
+            <div className="session-settings-nav-groups">
+              {filteredNavGroups.length === 0 ? (
+                <p className="session-settings-nav-empty" role="status">No matching settings</p>
+              ) : filteredNavGroups.map((group) => {
+                const groupLabelId = `${navGroupIdPrefix}-${group.id}`;
+                return (
+                  <div
+                    key={group.id}
+                    className="session-settings-nav-group"
+                    role="group"
+                    aria-labelledby={groupLabelId}
+                  >
+                    <div id={groupLabelId} className="session-settings-nav-group-label">{group.label}</div>
+                    <div className="session-settings-nav-group-items">
+                      {group.items.map(({ id, label }) => (
+                        <button
+                          key={id}
+                          type="button"
+                          className={`session-settings-nav-btn${activeSection === id ? ' active' : ''}`}
+                          aria-current={activeSection === id ? 'page' : undefined}
+                          onClick={() => setActiveSection(id)}
+                        >
+                          <span className="session-settings-nav-btn-label">{label}</span>
+                          {dirtySections[id] && <span className="session-settings-nav-dirty" aria-hidden="true" />}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </nav>
 
+          <div className="session-settings-content">
           <section className="session-settings-section" hidden={activeSection !== 'workspace'}>
             <div className="session-settings-section-heading">
               <span className="session-settings-section-kicker">Workspace</span>
@@ -294,7 +404,7 @@ export function SettingsModal({
                       value={workingDir}
                       disabled={isSaving}
                       onChange={(e) => setWorkingDir(e.target.value)}
-                      placeholder={'e.g., C:\\Users\\YourName\\Projects'}
+                      placeholder={'e.g., ~/Projects or C:\\Users\\YourName\\Projects'}
                       onFocus={() => recentFolders.length > 0 && setShowDropdown(true)}
                     />
                     {recentFolders.length > 0 && (
@@ -390,9 +500,12 @@ export function SettingsModal({
           </section>
 
           <section className="session-settings-section" hidden={activeSection !== 'terminal'}>
-            <div className="session-settings-section-heading">
-              <span className="session-settings-section-kicker">Runtime</span>
-              <h3>Terminal rendering and desktop behavior</h3>
+            <div className="session-settings-section-heading session-settings-section-heading-row">
+              <div className="session-settings-section-heading-copy">
+                <span className="session-settings-section-kicker">Runtime</span>
+                <h3>Terminal rendering and desktop behavior</h3>
+              </div>
+              <InstantSavePill active={activeSection === 'terminal'} />
             </div>
             <div className="session-settings-grid">
               <div className="session-settings-panel session-settings-panel-compact">
@@ -444,7 +557,14 @@ export function SettingsModal({
           </section>
 
           <section className="session-settings-section" hidden={activeSection !== 'messaging'}>
-            {activeSection === 'messaging' && <TelegramSetting />}
+            <div className="session-settings-section-heading session-settings-section-heading-row">
+              <div className="session-settings-section-heading-copy">
+                <span className="session-settings-section-kicker">Integrations</span>
+                <h3>Messaging gateway</h3>
+              </div>
+              <InstantSavePill active={activeSection === 'messaging'} />
+            </div>
+            {activeSection === 'messaging' && <div className="session-settings-panel"><TelegramSetting /></div>}
           </section>
 
           <section className="session-settings-section" hidden={activeSection !== 'usage'}>
@@ -452,7 +572,14 @@ export function SettingsModal({
           </section>
 
           <section className="session-settings-section" hidden={activeSection !== 'shortcuts'}>
-            {activeSection === 'shortcuts' && <KeyboardShortcutsSetting />}
+            <div className="session-settings-section-heading session-settings-section-heading-row">
+              <div className="session-settings-section-heading-copy">
+                <span className="session-settings-section-kicker">General</span>
+                <h3>Keyboard shortcuts</h3>
+              </div>
+              <InstantSavePill active={activeSection === 'shortcuts'} />
+            </div>
+            {activeSection === 'shortcuts' && <div className="session-settings-panel"><KeyboardShortcutsSetting /></div>}
           </section>
 
           <section className="session-settings-section" hidden={activeSection !== 'setup'}>
@@ -460,9 +587,12 @@ export function SettingsModal({
           </section>
 
           <section className="session-settings-section" hidden={activeSection !== 'interface'}>
-            <div className="session-settings-section-heading">
-              <span className="session-settings-section-kicker">Desktop UX</span>
-              <h3>Choose how the interface behaves</h3>
+            <div className="session-settings-section-heading session-settings-section-heading-row">
+              <div className="session-settings-section-heading-copy">
+                <span className="session-settings-section-kicker">Desktop UX</span>
+                <h3>Choose how the interface behaves</h3>
+              </div>
+              <InstantSavePill active={activeSection === 'interface'} />
             </div>
             <div className="session-settings-grid">
               <div className="session-settings-panel session-settings-panel-compact">
@@ -470,6 +600,35 @@ export function SettingsModal({
               </div>
               <div className="session-settings-panel session-settings-panel-compact">
                 <AppearanceSetting />
+              </div>
+
+              <div className="session-settings-panel session-settings-panel-compact">
+                <div className="form-group session-settings-field">
+                  <label>Composer while reading</label>
+                  <div className="mode-toggle" role="group" aria-label="Compact composer on scroll">
+                    <button type="button" className={`mode-btn ${collapseOnScroll ? 'active' : ''}`}
+                      aria-label="Compact composer while scrolling" aria-pressed={collapseOnScroll}
+                      onClick={() => setComposerPreferenceWarning(!setComposerScrollPreference(true))}>Compact</button>
+                    <button type="button" className={`mode-btn ${!collapseOnScroll ? 'active' : ''}`}
+                      aria-label="Keep composer expanded" aria-pressed={!collapseOnScroll}
+                      onClick={() => setComposerPreferenceWarning(!setComposerScrollPreference(false))}>Expanded</button>
+                  </div>
+                  <small>Choose whether the desktop composer shrinks while you scroll a conversation. This preference is saved in this browser.</small>
+                  {composerPreferenceWarning && <small role="alert">Could not save this preference. It will apply only in this tab until it closes.</small>}
+                </div>
+              </div>
+
+              <div className="session-settings-panel session-settings-panel-compact">
+                <div className="form-group session-settings-field">
+                  <label>Sidebar threads</label>
+                  <div className="mode-toggle" role="group" aria-label="Sidebar thread layout">
+                    <button type="button" className={`mode-btn ${!sidebarProjectFolders ? 'active' : ''}`} aria-pressed={!sidebarProjectFolders}
+                      onClick={() => writeSidebarProjectFolders(false)}>Newest first</button>
+                    <button type="button" className={`mode-btn ${sidebarProjectFolders ? 'active' : ''}`} aria-pressed={sidebarProjectFolders}
+                      onClick={() => writeSidebarProjectFolders(true)}>Project folders</button>
+                  </div>
+                  <small>List threads newest first, or group them into a folder per project.</small>
+                </div>
               </div>
 
               <div className="session-settings-panel session-settings-panel-compact">
@@ -527,6 +686,7 @@ export function SettingsModal({
           <section className="session-settings-section" hidden={activeSection !== 'mcp'}><MountOnFirstOpen isOpen={activeSection === 'mcp'}><McpSettingsPanel isActive={activeSection === 'mcp'} onDirtyChange={dirtyHandlers.mcp} /></MountOnFirstOpen></section>
           <section className="session-settings-section" hidden={activeSection !== 'browser'}><MountOnFirstOpen isOpen={activeSection === 'browser'}><AgentBrowserSettingsPanel onDirtyChange={dirtyHandlers.browser} /></MountOnFirstOpen></section>
           <section className="session-settings-section" hidden={activeSection !== 'knowledge'}><MountOnFirstOpen isOpen={activeSection === 'knowledge'}><AccountKnowledgePanel onDirtyChange={dirtyHandlers.knowledge} /></MountOnFirstOpen></section>
+          <section className="session-settings-section" hidden={activeSection !== 'providers'}><MountOnFirstOpen isOpen={activeSection === 'providers'}><ProvidersPanel onDirtyChange={dirtyHandlers.providers} onLaunchProviderTerminal={onLaunchProviderTerminal} /></MountOnFirstOpen></section>
           <section className="session-settings-section" hidden={activeSection !== 'connections'}><MountOnFirstOpen isOpen={activeSection === 'connections'}><ProviderConnectionsPanel onDirtyChange={dirtyHandlers.connections} /></MountOnFirstOpen></section>
 
           <section className="session-settings-section" hidden={activeSection !== 'voice' && activeSection !== 'processes'}>
@@ -580,20 +740,44 @@ export function SettingsModal({
               </div>
             </div>
           </section>
+          </div>
         </div>
 
         <div className="modal-footer session-settings-footer">
           <div className="session-settings-footer-copy">
             {saveError && <p role="alert">{saveError}</p>}
             <span className="session-settings-footer-status">
-              {unsavedLabels.length ? `Unsaved changes in ${unsavedLabels.join(', ')}. Save in those sections before closing.` : sectionSavesOwnSettings ? 'Changes are kept between sections. Save before closing settings.' : shouldNavigateOnSave ? isStructuredSessionId(sessionId) ? 'Conversation workspaces are fixed. Create a new conversation to use another folder.' : 'Saving will send a directory change to this terminal.' : 'Display settings apply immediately.'}
+              {unsavedLabels.length
+                ? `Unsaved changes in ${unsavedLabels.join(', ')}. Save in those sections before closing.`
+                : sectionSavesOwnSettings
+                  ? 'Changes are kept between sections. Save before closing settings.'
+                  : isWorkspaceSection && shouldNavigateOnSave
+                    ? isStructuredSessionId(sessionId)
+                      ? 'Conversation workspaces are fixed. Create a new conversation to use another folder.'
+                      : 'Saving will send a directory change to this terminal.'
+                    : shouldNavigateOnSave
+                      ? 'Pending working directory change in Workspace.'
+                      : isInstantSaveSection
+                        ? 'Changes in this section apply immediately.'
+                        : 'Display settings apply immediately.'}
             </span>
           </div>
           <div className="session-settings-footer-actions">
-            {sectionSavesOwnSettings ? <button className="btn-primary" onClick={onClose}>Close settings</button> : <>
-              <button className="btn-secondary" onClick={onClose}>Cancel</button>
-              <button className="btn-primary" onClick={handleSave} disabled={isSaving}>{isSaving ? 'Navigating...' : shouldNavigateOnSave ? 'Save & Navigate' : 'Done'}</button>
-            </>}
+            {sectionSavesOwnSettings ? (
+              <button type="button" className="btn-primary" onClick={onClose}>Close settings</button>
+            ) : isWorkspaceSection ? (
+              <>
+                <button type="button" className="btn-secondary" onClick={onClose}>Cancel</button>
+                <button type="button" className="btn-primary" onClick={handleSave} disabled={isSaving}>
+                  {isSaving ? 'Navigating...' : shouldNavigateOnSave ? 'Save & Navigate' : 'Done'}
+                </button>
+              </>
+            ) : (
+              <>
+                <button type="button" className="btn-secondary" onClick={onClose}>Cancel</button>
+                <button type="button" className="btn-primary" onClick={onClose}>Done</button>
+              </>
+            )}
           </div>
         </div>
 

@@ -13,8 +13,8 @@ async function request(url, options) {
   return value;
 }
 
-function GitWorkspace({ workspacePath, onStartTask }) {
-  const [mode, setMode] = useState('unstaged');
+function GitWorkspace({ workspacePath, onStartTask, turnRange }) {
+  const [mode, setMode] = useState(turnRange ? 'turn' : 'unstaged');
   const [base, setBase] = useState('HEAD~1');
   const [baseDraft, setBaseDraft] = useState('HEAD~1');
   const [status, setStatus] = useState(null);
@@ -38,7 +38,8 @@ function GitWorkspace({ workspacePath, onStartTask }) {
   const [activeOperation, setActiveOperation] = useState(null);
   const mounted = useRef(false);
   const id = useId();
-  const query = new URLSearchParams({ path: workspacePath, mode, base, ...(checkpointId ? { checkpointId } : {}) }).toString();
+  const reviewRange = mode === 'turn' ? turnRange : { base, ...(checkpointId ? { checkpointId } : {}) };
+  const query = new URLSearchParams({ path: workspacePath, mode, ...reviewRange }).toString();
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
@@ -78,7 +79,12 @@ function GitWorkspace({ workspacePath, onStartTask }) {
     <header><h3>Git &amp; worktrees</h3><p>Review changes, manage isolated tasks, and save file checkpoints.</p></header>
     <div className="workspace-git-toolbar">
       <label htmlFor={id + '-mode'}>Review changes</label>
-      <select id={id + '-mode'} value={mode} disabled={busy} onChange={event => { setMode(event.target.value); setCheckpointId(''); }}>
+      <select id={id + '-mode'} value={mode} disabled={busy} onChange={event => {
+        setMode(event.target.value);
+        setCheckpointId('');
+        setSelectedFile('');
+      }}>
+        {turnRange && <option value="turn">Changes in this turn</option>}
         <option value="unstaged">Unstaged and new files</option><option value="staged">Staged changes</option>
         <option value="base">Branch compared with base</option>{checkpointId && <option value="checkpoint">Since checkpoint</option>}
       </select>

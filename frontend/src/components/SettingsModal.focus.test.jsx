@@ -49,7 +49,7 @@ describe('SettingsModal focus lifecycle', () => {
       await user.click(opener);
       expect(screen.getByRole('button', { name: 'Close', exact: true }), opening).toHaveFocus();
       await user.keyboard('{Escape}');
-      expect(screen.queryByRole('dialog', { name: 'Session Settings' }), opening).not.toBeInTheDocument();
+      expect(screen.queryByRole('dialog', { name: 'Settings', exact: true }), opening).not.toBeInTheDocument();
       expect(opener, opening).toHaveFocus();
     }
   });
@@ -80,7 +80,7 @@ describe('SettingsModal focus lifecycle', () => {
     await user.click(opener);
     screen.getByRole('textbox', { name: 'Working Directory' }).focus();
     await user.keyboard('{Escape}');
-    expect(screen.queryByRole('dialog', { name: 'Session Settings' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Settings', exact: true })).not.toBeInTheDocument();
     expect(opener).toHaveFocus();
   });
 
@@ -133,7 +133,7 @@ describe('SettingsModal focus lifecycle', () => {
     render(<SettingsLauncher />);
     const opener = screen.getByRole('button', { name: 'Open settings' });
     await user.click(opener);
-    const settings = screen.getByRole('dialog', { name: 'Session Settings' });
+    const settings = screen.getByRole('dialog', { name: 'Settings', exact: true });
     const browse = within(settings).getByRole('button', { name: 'Browse' });
     await user.click(browse);
     const folderBrowser = screen.getByRole('dialog', { name: 'Choose project' });
@@ -147,7 +147,7 @@ describe('SettingsModal focus lifecycle', () => {
     expect(settings).toBeVisible();
     expect(browse).toHaveFocus();
     await user.keyboard('{Escape}');
-    expect(screen.queryByRole('dialog', { name: 'Session Settings' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Settings', exact: true })).not.toBeInTheDocument();
     expect(opener).toHaveFocus();
     expect(apiFetch.mock.calls.map(([url]) => url)).toEqual(['/api/fs/list?path=%2Ffocus-fixture']);
   });
@@ -163,7 +163,7 @@ describe('SettingsModal focus lifecycle', () => {
     expect(screen.getByRole('textbox', { name: 'Search folders' })).toHaveFocus();
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog', { name: 'Choose project' })).not.toBeInTheDocument();
-    expect(screen.getByRole('dialog', { name: 'Session Settings' })).toBeVisible();
+    expect(screen.getByRole('dialog', { name: 'Settings', exact: true })).toBeVisible();
     expect(options.onClose).not.toHaveBeenCalled();
   });
 

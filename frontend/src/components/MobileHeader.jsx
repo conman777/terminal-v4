@@ -177,6 +177,7 @@ export function MobileHeader({
   const [renameTarget, setRenameTarget] = useState(null);
   const [renamePending, setRenamePending] = useState(false);
   const renameRequestRef = useRef(null);
+  const renameScopeRef = useRef(null);
   const [closeFeedback, setCloseFeedback] = useState(null);
   const [closePending, setClosePending] = useState(false);
   const closeRequestRef = useRef(null);
@@ -204,6 +205,7 @@ export function MobileHeader({
   const isPreviewView = mobileView === 'preview';
   const terminalAvailable = Boolean(activeVisibleSession && !isStructuredSessionId(activeVisibleSession.id));
   const threadTerminalAvailable = Boolean(activeVisibleSession && isStructuredSessionId(activeVisibleSession.id) && onToggleThreadTerminal);
+  const threadTerminalPressed = threadTerminalAvailable && Boolean(threadTerminalOpen && !isPreviewView);
   const terminalLabel = threadTerminalAvailable ? (threadTerminalOpen && !isPreviewView ? 'Hide thread terminal' : 'Show thread terminal') : terminalAvailable ? 'Show terminal' : onCreateTerminal ? 'New terminal' : 'No terminal selected';
   const projectLabel = typeof currentPath === 'string' ? currentPath.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() : '';
   const isKeyboardCompact = compactForTextEntry && !isPreviewView;
@@ -246,18 +248,20 @@ export function MobileHeader({
   const handleStartRename = useCallback((sessionId) => {
     const session = visibleActiveSessions.find((item) => item.id === sessionId);
     if (!session || !onRenameSession) return;
+    renameScopeRef.current = { auth: captureAuthScope(), environment: getEnvironmentSignal() };
     setRenameTarget({sessionId, title: getSessionDisplayInfo(session, 'New terminal').primaryLabel});
   }, [onRenameSession, visibleActiveSessions]);
 
-  const closeRename = useCallback(() => setRenameTarget(null), []);
+  const closeRename = useCallback(() => { renameScopeRef.current = null; setRenameTarget(null); }, []);
   const renameIsCurrent = Boolean(renameTarget && activeVisibleSession?.id === renameTarget.sessionId && !activeVisibleSession.thread?.archived && !isPreviewView && !showDrawer);
   useEffect(() => { if (!renameIsCurrent) setRenameTarget(null); }, [renameIsCurrent]);
   useEffect(() => () => { renameRequestRef.current = null; }, []);
 
   const handleSaveRename = async (sessionId, nextTitle) => {
     if (!renameIsCurrent || renameTarget.sessionId !== sessionId) return {ok: false, error: new Error('The selected thread changed. Open Rename again.')};
+    if (!renameScopeRef.current || renameScopeRef.current.environment.aborted || !isAuthScopeCurrent(renameScopeRef.current.auth)) return {ok: false, error: new Error('Account or environment changed. Open Rename again.')};
     if (renameRequestRef.current) return {ok: false, error: new Error('A rename is already in progress.')};
-    const request = {};
+    const request = renameScopeRef.current;
     renameRequestRef.current = request;
     setRenamePending(true);
     try {
@@ -282,6 +286,41 @@ export function MobileHeader({
   }, [activeSessionId, activeVisibleSession?.id, activeVisibleSession?.thread?.archived, mobileView, isWorkspaceStart, showDrawer]);
   useEffect(() => () => { pinRequestRef.current = null; }, []);
   useEffect(() => {
+    let activeScope = { auth: captureAuthScope(), environment: getEnvironmentSignal() };
+    const scopeChanged = () => {
+      if (activeScope.environment.aborted || !isAuthScopeCurrent(activeScope.auth)) {
+        activeScope = { auth: captureAuthScope(), environment: getEnvironmentSignal() };
+        setShowOverflow(false);
+        setShowTitle(false);
+        setShowDrawer(false);
+      }
+      const rename = renameRequestRef.current || renameScopeRef.current;
+      if (rename && (rename.environment.aborted || !isAuthScopeCurrent(rename.auth))) {
+        renameRequestRef.current = null;
+        renameScopeRef.current = null;
+        setRenamePending(false);
+        setRenameTarget(null);
+      }
+      const close = closeRequestRef.current;
+      if (!close || close.environment.aborted || !isAuthScopeCurrent(close.auth)) {
+        closeRequestRef.current = null;
+        closeScopeRef.current = {};
+        setClosePending(false);
+        setCloseFeedback(null);
+      }
+      const pin = pinRequestRef.current;
+      if (!pin || pin.environment.aborted || !isAuthScopeCurrent(pin.auth)) {
+        pinRequestRef.current = null;
+        pinScopeRef.current = {};
+        setPinPending(false);
+        setPinFeedback(null);
+      }
+    };
+    const unsubscribeAuth = subscribeAuth(scopeChanged);
+    const unsubscribeEnvironment = subscribeEnvironment(scopeChanged);
+    return () => { unsubscribeAuth(); unsubscribeEnvironment(); };
+  }, []);
+  useEffect(() => {
     if (pinFeedback && Boolean(activeVisibleSession?.thread?.pinned) !== pinFeedback.pinned) setPinFeedback(null);
   }, [activeVisibleSession?.thread?.pinned, pinFeedback]);
 
@@ -289,16 +328,16 @@ export function MobileHeader({
     const action = pinned ? onUnpinSession : onPinSession;
     if (pinRequestRef.current || archiveRequestRef.current || !action || activeVisibleSession?.id !== sessionId || activeVisibleSession.thread?.archived || Boolean(activeVisibleSession.thread?.pinned) !== pinned || isPreviewView || showDrawer) return;
     const scope = pinScopeRef.current;
-    const request = {};
+    const request = { auth: captureAuthScope(), environment: getEnvironmentSignal() };
     pinRequestRef.current = request;
     setPinPending(true);
     setPinFeedback({ sessionId, pinned, error: null });
     try {
       const result = await action(sessionId);
       if (result?.ok === false) throw result.error || new Error('Try again.');
-      if (pinRequestRef.current === request && pinScopeRef.current === scope) setPinFeedback(null);
+      if (pinRequestRef.current === request && pinScopeRef.current === scope && !request.environment.aborted && isAuthScopeCurrent(request.auth)) setPinFeedback(null);
     } catch (failure) {
-      if (pinRequestRef.current === request && pinScopeRef.current === scope) setPinFeedback({ sessionId, pinned, error: `Could not ${pinned ? 'unpin' : 'pin'} thread. ${failure?.message || 'Try again.'}` });
+      if (pinRequestRef.current === request && pinScopeRef.current === scope && !request.environment.aborted && isAuthScopeCurrent(request.auth)) setPinFeedback({ sessionId, pinned, error: `Could not ${pinned ? 'unpin' : 'pin'} thread. ${failure?.message || 'Try again.'}` });
     } finally {
       if (pinRequestRef.current === request) { pinRequestRef.current = null; setPinPending(false); }
     }
@@ -418,7 +457,7 @@ export function MobileHeader({
   const handleCloseFromMenu = async (sessionId) => {
     if (closeRequestRef.current || !onCloseSession || activeVisibleSession?.id !== sessionId || activeVisibleSession.thread?.archived || isPreviewView || showDrawer) return;
     const scope = closeScopeRef.current;
-    const request = {};
+    const request = { auth: captureAuthScope(), environment: getEnvironmentSignal() };
     const sessionTitle = getSessionDisplayInfo(activeVisibleSession, 'Thread').primaryLabel;
     closeRequestRef.current = request;
     setClosePending(true);
@@ -426,9 +465,9 @@ export function MobileHeader({
     try {
       const result = await onCloseSession(sessionId);
       if (result?.ok === false) throw result.error || new Error('Try again.');
-      if (closeRequestRef.current === request && closeScopeRef.current === scope) setCloseFeedback(null);
+      if (closeRequestRef.current === request && closeScopeRef.current === scope && !request.environment.aborted && isAuthScopeCurrent(request.auth)) setCloseFeedback(null);
     } catch (failure) {
-      if (closeRequestRef.current === request && closeScopeRef.current === scope) {
+      if (closeRequestRef.current === request && closeScopeRef.current === scope && !request.environment.aborted && isAuthScopeCurrent(request.auth)) {
         setCloseFeedback({sessionId, title: sessionTitle, error: `Could not close ${sessionTitle}. ${failure?.message || 'Try again.'}`});
       }
     } finally {
@@ -608,7 +647,7 @@ export function MobileHeader({
       danger: true,
       onClick: () => handleCloseFromMenu(activeSessionId)
     } : null,
-    activeVisibleSession && !isStructuredSessionId(activeVisibleSession.id) && !isPreviewView && !chatMode ? {
+    activeVisibleSession && (!isStructuredSessionId(activeVisibleSession.id) || threadTerminalOpen) && !isPreviewView && !chatMode ? {
       label: keybarOpen ? 'Hide keyboard bar' : 'Show keyboard bar',
       icon: (
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -634,7 +673,7 @@ export function MobileHeader({
           onTouchCancel={handleTopRowTouchCancel}
         >
           <button
-            className="mobile-header-btn-modern"
+            className={`mobile-header-btn-modern${showDrawer ? ' active' : ''}`}
             onClick={() => setShowDrawer(true)}
             aria-label="Menu"
             aria-expanded={showDrawer}
@@ -648,11 +687,11 @@ export function MobileHeader({
             </svg>
           </button>
 
-          {activeVisibleSession && !isPreviewView ? <button ref={titleTriggerRef} type="button" className="mobile-header-title-block mobile-header-title-trigger"
+          {activeVisibleSession && !isPreviewView ? <button ref={titleTriggerRef} type="button" className={`mobile-header-title-block mobile-header-title-trigger${showTitle ? ' active' : ''}`}
             aria-label={`Show full thread title: ${title}`} aria-expanded={showTitle} aria-haspopup="dialog" aria-controls={showTitle ? titlePanelId : undefined}
             onClick={() => setShowTitle(open => !open)}>
             <span className="mobile-header-title-line"><span className="mobile-header-current-thread" title={title}>{title}</span>
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg></span>
+              <svg className="mobile-header-title-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg></span>
             {(projectLabel || activeVisibleSession?.thread?.archived) && <span className="mobile-header-project-context" title={activeVisibleSession?.thread?.archived ? `${currentPath ? `${currentPath} · ` : ''}Archived` : currentPath} aria-label={activeVisibleSession?.thread?.archived ? `${projectLabel ? `${projectLabel}, ` : ''}Archived thread` : undefined}>{projectLabel}{projectLabel && activeVisibleSession?.thread?.archived ? ' · ' : ''}{activeVisibleSession?.thread?.archived ? 'Archived' : ''}</span>}
           </button> : <div className="mobile-header-title-block"><span className="mobile-header-current-thread" title={title}>{title}</span>
             {(projectLabel || activeVisibleSession?.thread?.archived) && <span className="mobile-header-project-context" title={activeVisibleSession?.thread?.archived ? `${currentPath ? `${currentPath} · ` : ''}Archived` : currentPath} aria-label={activeVisibleSession?.thread?.archived ? `${projectLabel ? `${projectLabel}, ` : ''}Archived thread` : undefined}>{projectLabel}{projectLabel && activeVisibleSession?.thread?.archived ? ' · ' : ''}{activeVisibleSession?.thread?.archived ? 'Archived' : ''}</span>}
@@ -661,10 +700,10 @@ export function MobileHeader({
           <div className="mobile-header-actions-right">
             <button
               type="button"
-              className="mobile-header-btn-modern"
+              className={`mobile-header-btn-modern${threadTerminalPressed ? ' active' : ''}`}
               aria-label={terminalLabel}
               title={terminalLabel}
-              aria-pressed={threadTerminalAvailable ? Boolean(threadTerminalOpen && !isPreviewView) : undefined}
+              aria-pressed={threadTerminalAvailable ? threadTerminalPressed : undefined}
               disabled={threadTerminalAvailable ? false : terminalAvailable ? !onViewChange : !onCreateTerminal}
               onClick={() => threadTerminalAvailable ? onToggleThreadTerminal() : terminalAvailable ? onViewChange?.('terminal') : onCreateTerminal?.()}
             >
@@ -696,7 +735,7 @@ export function MobileHeader({
             <div className="mobile-header-overflow">
               <button
                 ref={overflowTriggerRef}
-                className="mobile-header-btn-modern"
+                className={`mobile-header-btn-modern${showOverflow ? ' active' : ''}`}
                 type="button"
                 aria-label="More actions"
                 aria-expanded={showOverflow}

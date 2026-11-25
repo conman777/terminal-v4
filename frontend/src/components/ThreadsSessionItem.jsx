@@ -57,7 +57,7 @@ export default function ThreadsSessionItem({
   const isPinned = Boolean(thread.pinned);
   const isArchived = Boolean(thread.archived);
   const lifecycle = session.threadLifecycle;
-  const activityAt = session.updatedAt || session.createdAt;
+  const activityAt = thread.lastActivityAt || session.updatedAt || session.createdAt;
   const sessionAge = formatRelativeTime(activityAt);
   const resolvedIsBusy = typeof isBusy === 'boolean' ? isBusy : Boolean(session.isBusy);
   const needsAttention = lifecycle?.requiresAttention === true;
@@ -140,7 +140,7 @@ export default function ThreadsSessionItem({
     const shouldRestoreFocus = restoreFocus && inputRef.current?.parentElement.contains(focusSource);
     const trimmed = editValue.trim();
     if (trimmed && trimmed !== topic) {
-      const succeeded = await runAction('Rename session', () => (onRenameSession || onTopicChange)?.(session.id, trimmed));
+      const succeeded = await runAction('Rename thread', () => (onRenameSession || onTopicChange)?.(session.id, trimmed));
       if (!succeeded) return;
     }
     setActionError(null);
@@ -156,7 +156,7 @@ export default function ThreadsSessionItem({
     ...(reorder?.canMoveDown ? [{ label: 'Move down', action: () => reorder.onMove(1) }] : []),
   ];
   const menuItems = [
-    { label: 'Rename session', action: startRename },
+    { label: 'Rename thread', action: startRename },
     { label: isPinned ? 'Unpin' : 'Pin', action: () => (isPinned ? onUnpin : onPin)?.(session.id) },
     { label: isArchived ? 'Unarchive' : 'Archive', action: () => (isArchived ? onUnarchive : onArchive)?.(session.id) },
     ...(onUpdateThreadMetadata && typeof session.id === 'string' && session.id.startsWith('ss-') && !isArchived && lifecycle?.supported === true && (lifecycle.snoozed || !lifecycle.requiresAttention)
@@ -174,13 +174,13 @@ export default function ThreadsSessionItem({
     ...(folderPath ? [{ label: 'Copy folder path', action: () => navigator.clipboard?.writeText(folderPath) }] : []),
     ...(branch ? [{ label: 'Copy branch name', action: () => navigator.clipboard?.writeText(branch) }] : []),
     { label: 'Copy thread ID', action: () => navigator.clipboard?.writeText(session.id) },
-    { label: 'Close session', action: () => onClose?.(session.id), danger: true }
+    { label: 'Close thread', action: () => onClose?.(session.id), danger: true }
   ];
 
   return (
     <div
       ref={onItemRef}
-      className={`threads-session-item threads-card ${isActive ? 'active' : (!isEditing && !actionError ? 'compact' : '')} ${isArchived ? 'archived' : ''}${reorder?.dragging ? ' thread-reorder-dragging' : ''}${reorder?.dropMark ? ` thread-reorder-over-${reorder.dropMark}` : ''}`}
+      className={`threads-session-item threads-card${isActive ? ' active' : ''}${isArchived ? ' archived' : ''}${reorder?.dragging ? ' thread-reorder-dragging' : ''}${reorder?.dropMark ? ` thread-reorder-over-${reorder.dropMark}` : ''}`}
       draggable={reorder?.draggable && !isEditing ? true : undefined}
       data-thread-id={session.id}
       onDragStart={reorder?.draggable ? event => reorder.onDragStart(event) : undefined}
@@ -204,85 +204,85 @@ export default function ThreadsSessionItem({
         setContextMenu({x: event.clientX, y: event.clientY});
       }}
     >
-      <div className="threads-card-head">
+      <div className="threads-row-main">
+        <div className={`threads-session-content ${actionError ? 'has-action-error' : ''}`}>
+          {isEditing ? (
+            <input
+              ref={inputRef}
+              type="text"
+              className="threads-session-edit"
+              aria-label="Thread title"
+              aria-invalid={actionError?.label === 'Rename thread' ? true : undefined}
+              aria-describedby={actionError ? errorId : undefined}
+              readOnly={Boolean(pendingAction)}
+              value={editValue}
+              onChange={event => { setEditValue(event.target.value); setActionError(null); }}
+              onBlur={() => { if (!actionError) handleEditSubmit(); }}
+              onKeyDown={event => {
+                if (pendingActionRef.current) return;
+                if (event.key === 'Enter') { event.preventDefault(); handleEditSubmit(true); }
+                if (event.key === 'Escape') { event.preventDefault(); setActionError(null); restoreTitleFocusRef.current = true; setIsEditing(false); }
+              }}
+              autoFocus
+            />
+          ) : (
+            <button
+              ref={selectRef}
+              type="button"
+              className="threads-session-select"
+              aria-label={`Select ${topic}`}
+              aria-pressed={Boolean(isActive)}
+              title={topic}
+              onClick={() => onSelect?.(session.id)}
+              onKeyDown={event => {
+                if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) openMenu(event);
+                if (event.altKey && reorder && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+                  event.preventDefault();
+                  reorder.onMove(event.key === 'ArrowUp' ? -1 : 1);
+                }
+              }}
+            >
+              <span className="threads-session-topic">{topic}</span>
+            </button>
+          )}
+          {actionError && (
+            <div className="threads-session-action-error">
+              <span id={errorId} role="alert">{actionError.message}</span>
+              <button type="button" onClick={() => actionError.label === 'Rename thread' ? handleEditSubmit(true) : runAction(actionError.label, actionError.action)}>Retry</button>
+            </div>
+          )}
+        </div>
+        {needsAttention || resolvedIsBusy || showReadyIndicator
+          ? <span className={`threads-session-indicator ${needsAttention ? 'attention' : resolvedIsBusy ? 'busy' : 'ready'}`} role="img" aria-label={needsAttention ? 'Needs attention' : resolvedIsBusy ? 'Working' : 'Ready to review'}>
+            {resolvedIsBusy && !needsAttention ? <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.8" opacity=".2" />
+              <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            </svg> : <span className="threads-session-ready-dot" aria-hidden="true" />}
+            <span aria-hidden="true">{needsAttention ? 'Needs you' : resolvedIsBusy ? 'Working' : 'New'}</span>
+          </span>
+          : sessionAge && <time className="threads-session-time" dateTime={activityAt} title={activityAt}>{sessionAge}</time>}
+        <button
+          ref={actionsRef}
+          type="button"
+          className="threads-action-btn threads-session-more"
+          aria-label={`Thread actions for ${topic}`}
+          aria-haspopup="menu"
+          aria-expanded={Boolean(contextMenu)}
+          aria-controls={contextMenu ? menuId : undefined}
+          title="Thread actions"
+          disabled={Boolean(pendingAction)}
+          onClick={event => contextMenu ? closeMenu(true) : openMenu(event)}
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.5" /><circle cx="12" cy="12" r="1.5" /><circle cx="19" cy="12" r="1.5" /></svg>
+        </button>
+      </div>
+      {(projectName || branch || isPinned) && <div className="threads-card-foot">
         {projectName && <ProjectBadge name={projectName} />}
         {projectName && <span className="threads-card-project" title={projectName}>{projectName}</span>}
-        {sessionAge && <time className="threads-session-time" dateTime={activityAt} title={activityAt}>{sessionAge}</time>}
-      </div>
-      <div className={`threads-session-content ${actionError ? 'has-action-error' : ''}`}>
-        {isEditing ? (
-          <input
-            ref={inputRef}
-            type="text"
-            className="threads-session-edit"
-            aria-label="Thread title"
-            aria-invalid={actionError?.label === 'Rename session' ? true : undefined}
-            aria-describedby={actionError ? errorId : undefined}
-            readOnly={Boolean(pendingAction)}
-            value={editValue}
-            onChange={event => { setEditValue(event.target.value); setActionError(null); }}
-            onBlur={() => { if (!actionError) handleEditSubmit(); }}
-            onKeyDown={event => {
-              if (pendingActionRef.current) return;
-              if (event.key === 'Enter') { event.preventDefault(); handleEditSubmit(true); }
-              if (event.key === 'Escape') { event.preventDefault(); setActionError(null); restoreTitleFocusRef.current = true; setIsEditing(false); }
-            }}
-            autoFocus
-          />
-        ) : (
-          <button
-            ref={selectRef}
-            type="button"
-            className="threads-session-select"
-            aria-label={`Select ${topic}`}
-            aria-pressed={Boolean(isActive)}
-            title={topic}
-            onClick={() => onSelect?.(session.id)}
-            onKeyDown={event => {
-              if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) openMenu(event);
-              if (event.altKey && reorder && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
-                event.preventDefault();
-                reorder.onMove(event.key === 'ArrowUp' ? -1 : 1);
-              }
-            }}
-          >
-            <span className="threads-session-topic">{topic}</span>
-          </button>
-        )}
-        {actionError && (
-          <div className="threads-session-action-error">
-            <span id={errorId} role="alert">{actionError.message}</span>
-            <button type="button" onClick={() => actionError.label === 'Rename session' ? handleEditSubmit(true) : runAction(actionError.label, actionError.action)}>Retry</button>
-          </div>
-        )}
-      </div>
-      <button
-        ref={actionsRef}
-        type="button"
-        className="threads-action-btn threads-session-more"
-        aria-label={`Thread actions for ${topic}`}
-        aria-haspopup="menu"
-        aria-expanded={Boolean(contextMenu)}
-        aria-controls={contextMenu ? menuId : undefined}
-        title="Thread actions"
-        disabled={Boolean(pendingAction)}
-        onClick={event => contextMenu ? closeMenu(true) : openMenu(event)}
-      >
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.5" /><circle cx="12" cy="12" r="1.5" /><circle cx="19" cy="12" r="1.5" /></svg>
-      </button>
-      {(branch || resolvedIsBusy || showReadyIndicator || needsAttention || isPinned) && <div className="threads-card-foot">
         {branch && <span className="threads-card-branch" title={branch}>{branch}</span>}
-        {(resolvedIsBusy || showReadyIndicator || needsAttention) && <span className={`threads-session-indicator ${needsAttention ? 'attention' : resolvedIsBusy ? 'busy' : 'ready'}`} role="img" aria-label={needsAttention ? 'Needs attention' : resolvedIsBusy ? 'Working' : 'Ready to review'}>
-          {resolvedIsBusy && !needsAttention ? (
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.8" opacity=".2" />
-                <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-              </svg>
-          ) : <span className="threads-session-ready-dot" aria-hidden="true" />}
-        </span>}
-        {isPinned && <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-label="Pinned" role="img">
-              <path d="m16 3 5 5-4 1-3 5v4l-3-3-6 6 6-6-3-3h4l5-3z" />
-            </svg>}
+        {isPinned && <svg className="threads-card-pin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-label="Pinned" role="img">
+          <path d="m16 3 5 5-4 1-3 5v4l-3-3-6 6 6-6-3-3h4l5-3z" />
+        </svg>}
       </div>}
       {contextMenu && createPortal(
         <div
@@ -303,7 +303,7 @@ export default function ThreadsSessionItem({
         >
           {[...navigationItems, ...menuItems].map(item => <button key={item.label} type="button" role="menuitem" className={item.danger ? 'danger' : undefined} disabled={item.disabled} title={item.title} onClick={() => {
             closeMenu(true);
-            if (item.label === 'Rename session') startRename();
+            if (item.label === 'Rename thread') startRename();
             else runAction(item.label, item.action);
           }}>{item.label}</button>)}
         </div>, document.body

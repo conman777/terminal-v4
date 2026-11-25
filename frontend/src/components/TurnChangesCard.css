@@ -1,29 +1,49 @@
 .turn-changes {
-  box-sizing: border-box; width: 100%; max-width: var(--conversation-max-width, 760px); margin: 4px auto 18px;
-  border: 1px solid var(--border-default); border-radius: 12px; background: var(--bg-surface); color: var(--text-primary);
-  font: 13px/1.4 var(--font-ui); overflow: hidden;
+  box-sizing: border-box; width: 100%; max-width: var(--conversation-max-width, 760px); margin: 6px auto 18px;
+  border: 1px solid var(--border-subtle); border-radius: var(--ui-panel-radius, 12px); background: var(--bg-surface); color: var(--text-primary);
+  font: 13px/1.45 var(--font-ui); overflow: hidden;
 }
-.turn-changes-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 12px; }
+.turn-changes-head {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 10px 14px;
+}
 .turn-changes-title { display: flex; align-items: baseline; gap: 10px; font-weight: 500; }
+.turn-changes-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
 .turn-changes-delta { display: inline-flex; gap: 6px; font-variant-numeric: tabular-nums; font-weight: 400; color: var(--text-secondary); }
 .turn-changes-added { color: var(--success); }
 .turn-changes-removed { color: var(--error); }
 .turn-changes-toggle {
-  padding: 4px 10px; border: 1px solid var(--border-default); border-radius: 8px; background: transparent;
-  color: var(--text-primary); font: inherit; font-size: 12px; cursor: pointer;
+  padding: 4px 10px; border: 1px solid var(--border-default); border-radius: var(--ui-control-radius, 8px); background: transparent;
+  color: var(--text-primary); font: 500 12px/1.3 var(--font-ui); cursor: pointer;
+  transition: background-color 120ms, border-color 120ms, color 120ms;
 }
-.turn-changes-toggle:hover { background: var(--bg-hover); }
-.turn-changes-files { margin: 0; padding: 0 0 6px; border-top: 1px solid var(--border-subtle); list-style: none; }
+.turn-changes-toggle:hover { background: var(--bg-hover); border-color: var(--border-hover, var(--border-default)); }
+.turn-changes-toggle:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
+.turn-changes-inspector { color: var(--text-secondary); border-color: var(--border-subtle); }
+.turn-changes-inspector:hover { color: var(--text-primary); }
+.turn-changes-list { border-top: 1px solid var(--border-subtle); }
+.turn-changes-collapse { display: block; margin: 8px 14px; }
+.turn-changes-files, .turn-changes-nested { margin: 0; padding: 0 0 6px; list-style: none; }
+.turn-changes-nested { padding: 0 0 0 12px; }
+.turn-changes-tree-help { margin: 6px 14px; color: var(--text-secondary); font-size: 12px; }
+.turn-changes-virtual { border-top: 1px solid var(--border-subtle); }
+.turn-changes-virtual:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.turn-changes-virtual-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; box-sizing: border-box; padding-right: 14px; cursor: pointer; font: 12.5px/1.45 var(--font-mono, ui-monospace, monospace); }
+.turn-changes-virtual-row[aria-selected="true"] { background: var(--bg-hover); }
+.turn-changes-virtual:focus-visible .turn-changes-virtual-row[data-active="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+.turn-changes-selected { padding-top: 8px; border-top: 1px solid var(--border-subtle); overflow-wrap: anywhere; }
+.turn-changes-selected > strong { display: block; padding: 0 14px 8px; }
+.turn-changes-folder { font-weight: 600; }
 .turn-changes-file {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px; box-sizing: border-box; width: 100%; padding: 6px 12px;
-  border: 0; background: transparent; color: var(--text-primary); font: 12px/1.4 var(--font-mono, ui-monospace, monospace); text-align: left; cursor: pointer;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; box-sizing: border-box; width: 100%; padding: 6px 14px;
+  border: 0; background: transparent; color: var(--text-primary); font: 12.5px/1.45 var(--font-mono, ui-monospace, monospace); text-align: left; cursor: pointer;
 }
 .turn-changes-file:hover { background: var(--bg-hover); }
+.turn-changes-file:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
 .turn-changes-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.turn-changes-patch { padding: 0 12px 8px; color: var(--text-secondary); font-size: 12px; }
+.turn-changes-patch { padding: 4px 14px 10px; color: var(--text-secondary); font-size: 12px; }
 .turn-changes-patch p { margin: 4px 0; }
 .turn-changes-patch pre {
-  max-height: 360px; margin: 0; padding: 8px 10px; overflow: auto; border-radius: 8px; background: var(--bg-base);
-  color: var(--text-primary); font: 12px/1.45 var(--font-mono, ui-monospace, monospace);
+  max-height: 360px; margin: 0; padding: 10px 12px; overflow: auto; border-radius: var(--ui-control-radius, 8px); background: var(--bg-base);
+  color: var(--text-primary); font: 13px/1.55 var(--font-mono, ui-monospace, monospace);
 }
 @media (pointer: coarse) { .turn-changes-file, .turn-changes-toggle { min-height: 44px; } }

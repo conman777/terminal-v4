@@ -1,23 +1,36 @@
-import { useState, useId, useRef, useEffect } from 'react';
+import { useState, useId, useRef, useEffect, useCallback } from 'react';
 import './AccountAccess.css';
 import { apiPost } from '../utils/api';
+import { useOptionalAuth } from '../contexts/AuthContext';
 
-export default function ChangePasswordModal({ isOpen, onClose }) {
+export default function ChangePasswordModal({ isOpen, onClose, onPasswordChanged }) {
   const writing = useRef(false);
   const [pending, setPending] = useState(false);
-  return isOpen ? <OpenChangePasswordModal onClose={onClose} writing={writing} pending={pending} onWritingChange={setPending} /> : null;
+  const auth = useOptionalAuth();
+  const signOut = onPasswordChanged || auth?.signOutLocally || auth?.logout;
+  const signOutRef = useRef(signOut);
+  signOutRef.current = signOut;
+  const signOutAfterChange = useCallback(() => { void signOutRef.current?.(); }, []);
+  return isOpen ? <OpenChangePasswordModal onClose={onClose} writing={writing} pending={pending} onWritingChange={setPending} onPasswordChanged={signOutAfterChange} /> : null;
 }
 
-function OpenChangePasswordModal({ onClose, writing, pending, onWritingChange }) {
+function OpenChangePasswordModal({ onClose, writing, pending, onWritingChange, onPasswordChanged }) {
   const titleId = useId();
   const dialog = useRef(null);
   const mounted = useRef(false);
   const closeTimer = useRef(null);
+  const changed = useRef(false);
+  const signedOut = useRef(false);
+  const finishSignOut = () => {
+    if (!changed.current || signedOut.current) return;
+    signedOut.current = true;
+    onPasswordChanged();
+  };
   useEffect(() => {
     mounted.current = true;
     const opener = document.activeElement;
     dialog.current?.focus();
-    return () => { mounted.current = false; clearTimeout(closeTimer.current); if (opener?.isConnected) opener.focus(); };
+    return () => { mounted.current = false; clearTimeout(closeTimer.current); if (opener?.isConnected) opener.focus(); finishSignOut(); };
   }, []);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -54,17 +67,17 @@ function OpenChangePasswordModal({ onClose, writing, pending, onWritingChange })
         currentPassword,
         newPassword
       });
-      if (!mounted.current) return;
-      setSuccess('Password changed successfully');
+      changed.current = true;
+      if (!mounted.current) { finishSignOut(); return; }
+      setSuccess('Password changed. Signing you out…');
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
 
-      // Close modal after 1.5 seconds
       closeTimer.current = setTimeout(() => {
         if (!mounted.current) return;
         onClose();
-        setSuccess(null);
+        finishSignOut();
       }, 1500);
     } catch (err) {
       if (mounted.current) setError(err.message || 'Failed to change password');
@@ -83,6 +96,7 @@ function OpenChangePasswordModal({ onClose, writing, pending, onWritingChange })
     setError(null);
     setSuccess(null);
     onClose();
+    finishSignOut();
   };
 
   function keyDown(event) {

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch } from '../utils/api';
+import { subscribeCatalogUpdated } from '../utils/catalogEvents';
+import { getAiDisplayLabel } from '../utils/aiProviders';
 import { getAgentReasoningLevels } from '../utils/agentReasoning';
 import { savedConnectionBinding, savedConnectionOptions } from '../utils/savedConnectionAgents';
 import { CODEX_SPEED_OPTIONS, serviceTierEntry } from '../utils/agentServiceTier';
@@ -47,12 +49,15 @@ function normalizeSelection(value) {
 }
 
 // syncSelection=false limits onChange to deliberate user choices (no catalog defaults or normalization).
-export function AgentModelPicker({ agentId, value, onChange, compact = false, disabled = false, syncSelection = true, menuControls = false, showSpeed = true }) {
+export function AgentModelPicker({ agentId, value, onChange, providers = [], onSelectProvider, compact = false, disabled = false, syncSelection = true, menuControls = false, showSpeed = true, composerTrigger = false, settings = null }) {
   const [catalog, setCatalog] = useState(null);
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [customModel, setCustomModel] = useState('');
-  const [loading, setLoading] = useState(true);
+  const providedAgent = Array.isArray(providers) && providers.length > 0
+    ? providers.find(candidate => candidate.id === agentId) || null
+    : null;
+  const [loading, setLoading] = useState(!providedAgent);
   const [error, setError] = useState('');
   const rootRef = useRef(null);
   const catalogRequestRef = useRef(0);
@@ -61,8 +66,9 @@ export function AgentModelPicker({ agentId, value, onChange, compact = false, di
   const currentSelectionRef = useRef({ agentId, value });
   currentSelectionRef.current = { agentId, value };
   const isConnection = savedConnectionBinding(agentId);
-  const agent = (!isConnection || savedConnectionOptions(catalog).some(option => option.id === agentId))
-    ? catalog?.agents?.find(candidate => candidate.id === agentId) || null : null;
+  const effectiveCatalog = catalog || (Array.isArray(providers) && providers.length > 0 ? { agents: providers } : null);
+  const agent = (!isConnection || savedConnectionOptions(effectiveCatalog).some(option => option.id === agentId))
+    ? effectiveCatalog?.agents?.find(candidate => candidate.id === agentId) || null : null;
   const selection = normalizeSelection(value);
   const reasoningLevels = getAgentReasoningLevels(agent, selection?.model) || [];
   const showSpeedControl = showSpeed && (agentId === 'codex' || agent?.runtime === 'codex');
@@ -107,9 +113,26 @@ export function AgentModelPicker({ agentId, value, onChange, compact = false, di
     setIsOpen(false);
     setSearch('');
     setCustomModel('');
+    if (providedAgent) {
+      setLoading(false);
+      setError('');
+      if (syncSelection && !normalizeSelection(currentSelectionRef.current.value)) {
+        if (providedAgent.models?.length) {
+          const defaultModel = providedAgent.models.find(model => model.default) || providedAgent.models[0];
+          selectionCallbackRef.current?.(selectionFor(providedAgent, defaultModel, initialReasoning(providedAgent, defaultModel.id)));
+        } else if (providedAgent.runtime === 'v4') {
+          selectionCallbackRef.current?.(selectionFor(providedAgent, { id: '' }, ''));
+        }
+      }
+      return undefined;
+    }
     void loadCatalog(false);
     return () => { catalogRequestRef.current += 1; };
   }, [agentId]);
+
+  useEffect(() => subscribeCatalogUpdated(() => {
+    void loadCatalog(true);
+  }), [loadCatalog]);
 
   useEffect(() => {
     if (syncSelection && selection && agent) {
@@ -143,17 +166,18 @@ export function AgentModelPicker({ agentId, value, onChange, compact = false, di
   };
 
   if (menuControls) {
-    return <AgentModelMenu agent={agent} selection={selection} reasoningLevels={reasoningLevels} loading={loading} error={error}
+    return <AgentModelMenu agent={agent} providers={providers} onSelectProvider={onSelectProvider} selection={selection} reasoningLevels={reasoningLevels} loading={loading} error={error}
       disabled={disabled} agentId={agentId} showSpeed={showSpeedControl} onRetry={() => void loadCatalog(true)} onSelectModel={selectModel} onChange={onChange} />;
   }
 
   if (compact) {
-    const providerLabel = agent?.label || (agentId === 'codex' ? 'Codex' : agentId === 'claude' ? 'Claude Code' : 'Agent');
+    const providerLabel = agent?.label || getAiDisplayLabel(agentId) || (agentId === 'codex' ? 'Codex' : agentId === 'claude' ? 'Claude Code' : 'Agent');
+    const mark = agentId === 'codex' ? 'C' : agentId === 'claude' ? 'A' : (providerLabel || 'V')[0].toUpperCase();
     return <ModelSettingsPopover value={selection} modelLabel={triggerLabel} providerLabel={providerLabel}
-      mark={agentId === 'codex' ? 'C' : agentId === 'claude' ? 'A' : 'V'} disabled={disabled}
+      mark={mark} disabled={disabled} composerTrigger={composerTrigger} reasoningLevels={reasoningLevels} settings={settings}
       triggerTitle={showSpeedControl ? 'Model, reasoning and speed' : 'Model and reasoning'}
       label={`${providerLabel} model ${triggerLabel}`} dialogLabel={`Choose ${providerLabel} model`}>
-      <AgentModelMenu agent={agent} agentId={agentId} selection={selection} reasoningLevels={reasoningLevels} loading={loading} error={error}
+      <AgentModelMenu agent={agent} agentId={agentId} providers={providers} onSelectProvider={onSelectProvider} selection={selection} reasoningLevels={reasoningLevels} loading={loading} error={error}
         disabled={disabled} showSpeed={showSpeedControl} onRetry={() => void loadCatalog(true)} onSelectModel={selectModel} onChange={onChange} />
     </ModelSettingsPopover>;
   }

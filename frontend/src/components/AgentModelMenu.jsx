@@ -1,15 +1,21 @@
-import { useId, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { CODEX_SPEED_OPTIONS } from '../utils/agentServiceTier';
 import './AgentModelPicker.css';
 
 const reasoningLabel = level => level === 'xhigh' ? 'Extra high' : level ? level.charAt(0).toUpperCase() + level.slice(1) : 'Default';
 
-export function AgentModelMenu({ agent, agentId = 'codex', showSpeed = agentId === 'codex' || agent?.runtime === 'codex', selection, reasoningLevels, loading, error, disabled, onRetry, onSelectModel, onChange }) {
+export function AgentModelMenu({ agent, agentId = 'codex', providers = [], onSelectProvider, showSpeed = agentId === 'codex' || agent?.runtime === 'codex', selection, reasoningLevels, loading, error, disabled, onRetry, onSelectModel, onChange }) {
   const [view, setView] = useState('models');
   const [search, setSearch] = useState('');
   const [customModel, setCustomModel] = useState('');
   const searchRef = useRef(null);
   const rootRef = useRef(null);
+  const restoreSearchFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (view !== 'models' || !restoreSearchFocus.current) return;
+    restoreSearchFocus.current = false;
+    searchRef.current?.focus({ preventScroll: true });
+  }, [view]);
   const descriptionId = useId();
   const isDisabled = disabled || loading || !agent;
   const speed = CODEX_SPEED_OPTIONS.find(option => option.value === (selection?.serviceTier || ''));
@@ -25,16 +31,15 @@ export function AgentModelMenu({ agent, agentId = 'codex', showSpeed = agentId =
   const providerLabel = agent?.label || (agentId === 'codex' ? 'Codex' : 'Agent');
   const title = view === 'models' ? `${providerLabel} models` : view === 'reasoning' ? 'Reasoning effort' : view === 'custom' ? 'Custom model' : 'Response speed';
   const back = () => {
+    restoreSearchFocus.current = true;
     setView('models');
-    rootRef.current?.querySelector('.agent-model-menu-footer button')?.focus({ preventScroll: true });
   };
 
   const choose = option => {
     if (view === 'models') onSelectModel(option.model);
     else if (selection) onChange?.({ ...selection, ...(view === 'reasoning' ? { reasoning: option.value } : { serviceTier: option.value || null }) });
     setSearch('');
-    setView('models');
-    rootRef.current?.querySelector('.agent-model-menu-footer button')?.focus({ preventScroll: true });
+    if (view !== 'models') back();
   };
 
   const handleKeys = event => {
@@ -59,6 +64,23 @@ export function AgentModelMenu({ agent, agentId = 'codex', showSpeed = agentId =
   };
 
   return <div className="agent-model-menu" ref={rootRef} onKeyDown={handleKeys}>
+    {view === 'models' && providers.length > 1 && onSelectProvider && (
+      <div className="agent-model-provider-strip" role="tablist" aria-label="Providers">
+        {providers.map(provider => (
+          <button
+            key={provider.id}
+            type="button"
+            role="tab"
+            aria-selected={provider.id === agentId}
+            className={`agent-model-provider-pill${provider.id === agentId ? ' active' : ''}`}
+            disabled={disabled}
+            onClick={() => { setSearch(''); onSelectProvider(provider.id); }}
+          >
+            {provider.label || provider.id}
+          </button>
+        ))}
+      </div>
+    )}
     {view === 'models' ? <label className="agent-model-menu-search">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
       <input ref={searchRef} type="search" aria-label={`Search ${providerLabel} models`} placeholder="Search models…" value={search} onChange={event => setSearch(event.target.value)} />
@@ -82,7 +104,7 @@ export function AgentModelMenu({ agent, agentId = 'codex', showSpeed = agentId =
       {showSpeed && <button type="button" aria-label={`Speed: ${speed?.label || 'Default'}`} aria-pressed={view === 'speed'} disabled={isDisabled || !selection} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setSearch(''); setView('speed'); }}>
         <span>Speed</span> {speed?.label || 'Default'} <span aria-hidden="true">⌄</span>
       </button>}
-      {agent?.runtime === 'v4' && <button type="button" aria-label="Enter custom model ID" disabled={disabled} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setView('custom'); }}>Custom model…</button>}
+      {agent && <button type="button" aria-label="Enter custom model ID" disabled={disabled} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setView('custom'); }}>Custom model…</button>}
     </div>
   </div>;
 }

@@ -667,6 +667,20 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
   const selectionListenersRef = useRef(new Set());
   const getTerminalSelectionText = useCallback(() => xtermRef.current?.getSelection?.() || '', []);
   const clearTerminalSelection = useCallback(() => { xtermRef.current?.clearSelection?.(); }, []);
+  const selectTerminalLineAtPoint = useCallback(({ x, y } = {}) => {
+    const term = xtermRef.current;
+    if (!term || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+    if (term.hasSelection()) return true;
+    const screen = term.element?.querySelector('.xterm-screen');
+    const bounds = screen?.getBoundingClientRect();
+    if (!bounds || !bounds.width || !bounds.height || !term.rows || !term.cols
+      || x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom) return false;
+    const row = Math.floor((y - bounds.top) * term.rows / bounds.height) + term.buffer.active.viewportY;
+    const line = term.buffer.active.getLine(row);
+    if (!line?.translateToString(true).trim()) return false;
+    term.select(0, row, term.cols);
+    return term.hasSelection();
+  }, []);
   const subscribeTerminalSelection = useCallback((listener) => {
     selectionListenersRef.current.add(listener);
     return () => selectionListenersRef.current.delete(listener);
@@ -1561,13 +1575,14 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
       copySelection: copyTerminalSelection,
       getSelectionText: getTerminalSelectionText,
       clearSelection: clearTerminalSelection,
+      selectLineAtPoint: selectTerminalLineAtPoint,
       subscribe: subscribeTerminalSelection
     });
 
     return () => {
       onRegisterSelectionActions(null);
     };
-  }, [onRegisterSelectionActions, sessionId, hasTerminalSelection, copyTerminalSelection, getTerminalSelectionText, clearTerminalSelection, subscribeTerminalSelection]);
+  }, [onRegisterSelectionActions, sessionId, hasTerminalSelection, copyTerminalSelection, getTerminalSelectionText, clearTerminalSelection, selectTerminalLineAtPoint, subscribeTerminalSelection]);
 
   // Register focus terminal trigger for iOS keyboard activation
   useEffect(() => {
@@ -1644,6 +1659,9 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
     let activePendingWriteFrame = null;
     let activeMessageQueue = null;
     let connectSocket = () => {};
+    // Teardown of the newest socket attempt and its timers, so reconnects cannot leave earlier ones running.
+    let activeSocketCleanup = () => {};
+    let clearActiveAttemptTimers = () => {};
     const environmentSignal = getEnvironmentSignal();
     const remoteEnvironment = Boolean(getActiveEnvironment());
     const reconnectController = createTerminalReconnectController((options = {}) => {
@@ -2669,6 +2687,7 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
               ? { beforeSeq: state.oldestSeq }
               : { beforeTs: state.oldestTs }
           );
+          if (disposed || environmentSignal.aborted) return;
           const history = historyPage?.history || null;
           if (!history || history.length === 0) {
             state.exhausted = true;
@@ -2686,7 +2705,7 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
           term.reset();
           clearReader();
           await writeHistoryChunks(historyText);
-          if (disposed) return;
+          if (disposed || environmentSignal.aborted) return;
           if (viewModeRef.current === 'reader') {
             syncReaderBuffer();
           } else if (!isMobile) {
@@ -2970,6 +2989,7 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
           activePendingWriteFrame = null;
         }
         const connectAttemptId = reconnectController.beginAttempt();
+        clearActiveAttemptTimers();
         socketConnectInFlight = true;
         if (forceReconnect && existing && (existing.readyState === WebSocket.OPEN || existing.readyState === WebSocket.CONNECTING)) {
           try {
@@ -2987,6 +3007,12 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
         let skipUrlTimeout = null;
         let heartbeatTimer = null;
         let connectTimeout = null;
+        const clearAttemptTimers = () => {
+          if (skipUrlTimeout) { clearTimeout(skipUrlTimeout); skipUrlTimeout = null; }
+          if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+          if (connectTimeout) { clearTimeout(connectTimeout); connectTimeout = null; }
+        };
+        clearActiveAttemptTimers = clearAttemptTimers;
         lastServerPingAtRef.current = 0;
         const messageQueue = [];
         activeMessageQueue = messageQueue;
@@ -3429,6 +3455,7 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
           };
 
           socket.onclose = (event) => {
+            clearAttemptTimers();
             if (disposed) return;
             const isCurrentAttempt = reconnectController.isCurrentAttempt(connectAttemptId);
             if (!isCurrentAttempt) return;
@@ -3556,14 +3583,12 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
 
         void startSocket();
 
-        return () => {
+        const cleanup = () => {
           shouldReconnect = false;
           reconnectController.stop();
           discardUnsentInput();
           settleConnectAttempt();
-          if (skipUrlTimeout) clearTimeout(skipUrlTimeout);
-          if (heartbeatTimer) clearInterval(heartbeatTimer);
-          if (connectTimeout) clearTimeout(connectTimeout);
+          clearAttemptTimers();
           if (incrementalResyncTimer) {
             clearTimeout(incrementalResyncTimer);
             incrementalResyncTimer = null;
@@ -3574,9 +3599,11 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
           }
           if (socket) socket.close();
         };
+        activeSocketCleanup = cleanup;
+        return cleanup;
       };
 
-      const closeSocket = connectSocket();
+      connectSocket();
       const stopEnvironmentSocket = () => {
         reconnectController.stop();
         discardUnsentInput();
@@ -3807,7 +3834,7 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
           textarea.removeEventListener('compositionend', handleCompositionEnd);
           textarea.removeEventListener('focus', handleReadOnlyFocus);
         }
-        closeSocket?.();
+        activeSocketCleanup();
         if (resizeTimeout) clearTimeout(resizeTimeout);
         scrollDisposer?.dispose();
         resizeDisposer?.dispose();
@@ -3876,6 +3903,7 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
       if (activeMessageQueue) {
         activeMessageQueue.length = 0;
       }
+      clearActiveAttemptTimers();
       if (rafId) cancelAnimationFrame(rafId);
       if (openRetryTimeout) {
         clearTimeout(openRetryTimeout);

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useViewportMetrics } from '../hooks/useViewportHeight';
+import { EffortBars } from './EffortBars';
 import './MobileModelSettings.css';
 import './ModelSettingsPopover.css';
 
@@ -81,7 +82,16 @@ function ModelSettingsDialog({ providerLabel, mark, dialogLabel, pending, error,
   );
 }
 
-export function ModelSettingsPopover({ value, modelLabel, providerLabel = 'Codex', mark = 'C', label = 'Model settings', dialogLabel = 'Conversation model settings', disabled = false, pending, error, className = '', triggerClassName = '', triggerTitle = 'Model, reasoning and speed', children }) {
+const reasoningName = level => level === 'xhigh' ? 'Extra high' : level ? level.charAt(0).toUpperCase() + level.slice(1) : '';
+
+function composerTriggerText({ modelLabel, value, providerLabel, reasoningLevels }) {
+  const model = modelLabel || value?.model || providerLabel;
+  const effort = reasoningLevels?.includes(value?.reasoning) ? `${reasoningName(value.reasoning)} effort` : '';
+  const fast = value?.serviceTier === 'fast' ? 'Fast' : value?.serviceTier === 'ultrafast' ? 'Ultrafast' : '';
+  return { model, details: [effort, fast].filter(Boolean) };
+}
+
+export function ModelSettingsPopover({ value, modelLabel, providerLabel = 'Codex', mark = 'C', label = 'Model settings', dialogLabel = 'Conversation model settings', disabled = false, pending, error, className = '', triggerClassName = '', triggerTitle = 'Model, reasoning and speed', composerTrigger = false, reasoningLevels = null, settings = null, children }) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef(null);
   const wasOpenRef = useRef(false);
@@ -92,15 +102,22 @@ export function ModelSettingsPopover({ value, modelLabel, providerLabel = 'Codex
     if (!open && wasOpenRef.current) triggerRef.current?.focus({ preventScroll: true });
     wasOpenRef.current = open;
   }, [open]);
+  const composer = composerTrigger && composerTriggerText({ modelLabel, value, providerLabel, reasoningLevels });
   return (
     <div className={`agent-model-control model-settings-popover ${className}`}>
-      <button ref={triggerRef} className={`model-settings-trigger ${triggerClassName}`} type="button" aria-label={label} disabled={disabled} title={triggerTitle}
+      {composer ? <button ref={triggerRef} className={`model-settings-trigger composer-model-trigger ${triggerClassName}`} type="button"
+        aria-label={[label, ...composer.details].join(', ')} disabled={disabled} title={[composer.model, ...composer.details].join(' · ')}
+        aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
+        <span className="composer-model-name">{composer.model}</span>
+        <EffortBars levels={reasoningLevels} value={value?.reasoning} />
+        {(value?.serviceTier === 'fast' || value?.serviceTier === 'ultrafast') && <svg className="composer-model-fast" width="11" height="11" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M9.5 1 3 9h4.2L6.5 15 13 7H8.8Z" /></svg>}
+      </button> : <button ref={triggerRef} className={`model-settings-trigger ${triggerClassName}`} type="button" aria-label={label} disabled={disabled} title={triggerTitle}
         aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
         <span className="mobile-model-mark" aria-hidden="true">{mark}</span>
-        <span>{modelLabel || value?.model || providerLabel}{value?.reasoning ? ` · ${value.reasoning === 'xhigh' ? 'Extra high' : value.reasoning.charAt(0).toUpperCase() + value.reasoning.slice(1)}` : ''}{value?.serviceTier === 'fast' ? ' · Fast' : ''}</span>
+        <span>{modelLabel || value?.model || providerLabel}{value?.reasoning ? ` · ${reasoningName(value.reasoning)}` : ''}{value?.serviceTier === 'fast' ? ' · Fast' : ''}</span>
         <svg className="model-settings-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
-      </button>
-      {open && <ModelSettingsDialog providerLabel={providerLabel} mark={mark} dialogLabel={dialogLabel} pending={pending} error={error} onClose={close} triggerRef={triggerRef}>{children}</ModelSettingsDialog>}
+      </button>}
+      {open && <ModelSettingsDialog providerLabel={providerLabel} mark={mark} dialogLabel={dialogLabel} pending={pending} error={error} onClose={close} triggerRef={triggerRef}>{children}{settings && <div className="model-settings-extra">{settings}</div>}</ModelSettingsDialog>}
     </div>
   );
 }

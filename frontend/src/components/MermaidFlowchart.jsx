@@ -47,14 +47,33 @@ function parseFlowchart(source) {
   for (const node of nodes.values()) (groups[node.layer] ||= []).push(node);
   const across = Math.max(...groups.map(group => group.length));
   const horizontal = header[1].toUpperCase() === 'LR';
+  const nodeHalfWidth = node => Math.round(Math.min(108, Math.max(64, (Array.from(node.label).length * 7.2 + 28) / 2)));
+  const layerWidths = groups.map(group => Math.max(...group.map(node => nodeHalfWidth(node) * 2)));
+  const layerOffsets = [];
+  let cursor = 24;
+  for (const width of layerWidths) {
+    layerOffsets.push(cursor + width / 2);
+    cursor += width + 48;
+  }
+  const rowStep = horizontal ? 76 : 92;
+  const colStep = 176;
   for (const [layer, group] of groups.entries()) {
     for (const [position, node] of group.entries()) {
-      const acrossPosition = (across - group.length) * 80 + position * 160 + 80;
-      node.x = horizontal ? layer * 180 + 80 : acrossPosition;
-      node.y = horizontal ? acrossPosition : layer * 100 + 36;
+      node.halfW = nodeHalfWidth(node);
+      const acrossPosition = horizontal
+        ? (across - group.length) * (rowStep / 2) + position * rowStep + 42
+        : (across - group.length) * (colStep / 2) + position * colStep + 96;
+      node.x = horizontal ? layerOffsets[layer] : acrossPosition;
+      node.y = horizontal ? acrossPosition : layer * rowStep + 38;
     }
   }
-  return { nodes, edges, horizontal, width: horizontal ? groups.length * 180 : across * 160, height: horizontal ? across * 160 : groups.length * 100 };
+  return {
+    nodes,
+    edges,
+    horizontal,
+    width: horizontal ? Math.max(240, cursor - 24) : Math.max(240, across * colStep + 16),
+    height: horizontal ? Math.max(84, across * rowStep + 8) : Math.max(96, groups.length * rowStep + 8),
+  };
 }
 
 export function MermaidFlowchart({ source }) {
@@ -63,18 +82,21 @@ export function MermaidFlowchart({ source }) {
   if (!graph) return null;
   return <div className="md-flowchart-scroll" role="region" aria-label="Mermaid flowchart" tabIndex={0} data-conversation-scroll-region>
     <svg role="img" aria-label={`Flowchart: ${graph.edges.map(([from, to, label]) => `${graph.nodes.get(from).label} to ${graph.nodes.get(to).label}${label ? ` (${label})` : ''}`).join('; ')}`} width={graph.width} height={graph.height} viewBox={`0 0 ${graph.width} ${graph.height}`}>
-      <defs><marker id={markerId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor" /></marker></defs>
+      <defs><marker id={markerId} viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="currentColor" /></marker></defs>
       {graph.edges.map(([from, to, edgeLabel], index) => {
         const start = graph.nodes.get(from), end = graph.nodes.get(to);
-        const x1 = start.x + (graph.horizontal ? 60 : 0), y1 = start.y + (graph.horizontal ? 0 : 20);
-        const x2 = end.x - (graph.horizontal ? 60 : 0), y2 = end.y - (graph.horizontal ? 0 : 20);
+        const x1 = start.x + (graph.horizontal ? start.halfW + 2 : 0), y1 = start.y + (graph.horizontal ? 0 : 21);
+        const x2 = end.x - (graph.horizontal ? end.halfW + 4 : 0), y2 = end.y - (graph.horizontal ? 0 : 23);
         const label = Array.from(edgeLabel);
-        return <g key={index}><line x1={x1} y1={y1} x2={x2} y2={y2} stroke="currentColor" markerEnd={`url(#${markerId})`} />
-          {edgeLabel && <text className="md-flowchart-edge-label" x={(x1 + x2) / 2} y={(y1 + y2) / 2 - 5} textAnchor="middle"><title>{edgeLabel}</title>{label.length > 20 ? `${label.slice(0, 19).join('')}…` : edgeLabel}</text>}</g>;
+        return <g key={index} className="md-flowchart-edge"><line x1={x1} y1={y1} x2={x2} y2={y2} stroke="currentColor" strokeWidth="1.5" markerEnd={`url(#${markerId})`} />
+          {edgeLabel && <text className="md-flowchart-edge-label" x={(x1 + x2) / 2} y={(y1 + y2) / 2 - 6} textAnchor="middle"><title>{edgeLabel}</title>{label.length > 24 ? `${label.slice(0, 23).join('')}…` : edgeLabel}</text>}</g>;
       })}
       {[...graph.nodes.values()].map(node => {
         const label = Array.from(node.label);
-        return <g key={node.id}>{node.shape === 'decision' ? <polygon points={`${node.x},${node.y - 20} ${node.x + 60},${node.y} ${node.x},${node.y + 20} ${node.x - 60},${node.y}`} /> : <rect x={node.x - 60} y={node.y - 20} width="120" height="40" rx="6" />}<text x={node.x} y={node.y} textAnchor="middle" dominantBaseline="middle"><title>{node.label}</title>{label.length > 18 ? `${label.slice(0, 17).join('')}…` : node.label}</text></g>;
+        const hw = node.halfW || 64;
+        return <g key={node.id} className="md-flowchart-node">{node.shape === 'decision'
+          ? <polygon points={`${node.x},${node.y - 22} ${node.x + hw},${node.y} ${node.x},${node.y + 22} ${node.x - hw},${node.y}`} />
+          : <rect x={node.x - hw} y={node.y - 20} width={hw * 2} height="40" rx="10" />}<text x={node.x} y={node.y} textAnchor="middle" dominantBaseline="middle"><title>{node.label}</title>{label.length > 28 ? `${label.slice(0, 27).join('')}…` : node.label}</text></g>;
       })}
     </svg>
   </div>;

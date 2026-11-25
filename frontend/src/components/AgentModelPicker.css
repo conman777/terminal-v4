@@ -62,3 +62,36 @@
   .agent-model-menu :is(button, input), .agent-model-picker-surface :is(button, input, select) { min-height: 44px; }
   .agent-model-menu :is(input, select), .agent-model-picker-surface :is(input, select) { font-size: 16px; }
 }
+
+.agent-model-provider-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 2px 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.agent-model-provider-strip::-webkit-scrollbar { display: none; }
+.agent-model-provider-pill {
+  flex: 0 0 auto;
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: 500 12px/1 var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.agent-model-provider-pill:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.agent-model-provider-pill.active {
+  background: var(--bg-active);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+}

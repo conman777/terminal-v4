@@ -75,6 +75,7 @@ describe('Mobile Preview retention and tablet keyboard geometry', () => {
     const logout = vi.fn(async () => new Response(JSON.stringify({ success: true, cleanup: { state: 'pending' } }), { status: 202, headers: { 'content-type': 'application/json' } }));
     vi.stubGlobal('fetch', (input, options) => new URL(typeof input === 'string' ? input : input.url, window.location.href).pathname === '/api/auth/logout' ? logout(input, options) : originalFetch(input, options));
     fireEvent.click(screen.getByRole('button', { name: 'Menu', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'More', exact: true }));
     fireEvent.click(screen.getByRole('button', { name: 'Sign out', exact: true }));
     expect(await screen.findByText(/server cleanup is still pending/i)).toBeVisible();
     expect(logout).toHaveBeenCalledTimes(1);

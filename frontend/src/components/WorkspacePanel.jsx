@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import './WorkspacePanel.css';
 
-export function WorkspacePanel({ kind, collapsed = false, expanded = false, forceSheet = false, covered = false, reserveSpace, onClose, onResize, children }) {
+export function WorkspacePanel({ kind, collapsed = false, expanded = false, forceSheet = false, covered = false, reserveSpace, label, onClose, onResize, children }) {
   const tools = kind === 'tools';
   const storageKey = `terminal-workspace-${kind}-width`;
   const defaultWidth = tools ? 540 : 256;
@@ -13,11 +13,15 @@ export function WorkspacePanel({ kind, collapsed = false, expanded = false, forc
   });
   const [availableWidth, setAvailableWidth] = useState(window.innerWidth);
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 980px)').matches);
+  const [resizing, setResizing] = useState(false);
   const root = useRef(null), drag = useRef(null);
   const sheet = tools && (forceSheet || narrow);
   const minimum = tools ? 360 : 208;
   const maximum = Math.max(minimum, Math.min(Math.floor(availableWidth * .7), availableWidth - (reserveSpace ?? (tools ? 360 : 640))));
   const width = Math.min(maximum, Math.max(minimum, preferredWidth));
+  const panelLabel = label || 'Browser panel';
+  const resizerLabel = label ? `Resize ${label}` : (tools ? 'Resize browser panel' : 'Resize navigation');
+  const backdropLabel = label ? `Close ${label} backdrop` : 'Close browser backdrop';
 
   useEffect(() => {
     const query = window.matchMedia('(max-width: 980px)');
@@ -45,7 +49,11 @@ export function WorkspacePanel({ kind, collapsed = false, expanded = false, forc
       const delta = (event.clientX - drag.current.x) * (tools ? -1 : 1);
       setPreferredWidth(Math.min(maximum, Math.max(minimum, drag.current.width + delta)));
     };
-    const end = () => { drag.current = null; };
+    const end = () => {
+      if (!drag.current) return;
+      drag.current = null;
+      setResizing(false);
+    };
     document.addEventListener('pointermove', move);
     document.addEventListener('pointerup', end);
     document.addEventListener('pointercancel', end);
@@ -89,11 +97,11 @@ export function WorkspacePanel({ kind, collapsed = false, expanded = false, forc
   }
 
   return <>
-    {sheet && !covered && <button className="workspace-panel-backdrop" type="button" tabIndex={-1} aria-label="Close browser backdrop" onClick={onClose} />}
+    {sheet && !covered && <button className="workspace-panel-backdrop" type="button" tabIndex={-1} aria-label={backdropLabel} onClick={onClose} />}
     <div ref={root} className={`workspace-panel workspace-panel-${kind}${collapsed ? ' collapsed' : ''}${expanded ? ' expanded' : ''}${sheet ? ' sheet' : ''}`}
-      style={{ '--workspace-panel-width': `${collapsed ? 48 : width}px` }} role={sheet && !covered ? 'dialog' : undefined} tabIndex={sheet && !covered ? -1 : undefined} aria-modal={sheet && !covered ? true : undefined} aria-label={sheet && !covered ? 'Browser panel' : undefined} onKeyDown={key}>
-      {!collapsed && !expanded && !sheet && <div className="workspace-panel-resizer" role="separator" tabIndex={0} aria-label={tools ? 'Resize browser panel' : 'Resize navigation'} aria-orientation="vertical" aria-valuemin={minimum} aria-valuemax={maximum} aria-valuenow={width}
-        onPointerDown={event => { event.preventDefault(); drag.current = { x: event.clientX, width }; event.currentTarget.setPointerCapture?.(event.pointerId); }}
+      style={{ '--workspace-panel-width': `${collapsed ? 48 : width}px` }} role={sheet && !covered ? 'dialog' : undefined} tabIndex={sheet && !covered ? -1 : undefined} aria-modal={sheet && !covered ? true : undefined} aria-label={sheet && !covered ? panelLabel : undefined} onKeyDown={key}>
+      {!collapsed && !expanded && !sheet && <div className={`workspace-panel-resizer${resizing ? ' is-resizing' : ''}`} role="separator" tabIndex={0} aria-label={resizerLabel} aria-orientation="vertical" aria-valuemin={minimum} aria-valuemax={maximum} aria-valuenow={width}
+        onPointerDown={event => { event.preventDefault(); drag.current = { x: event.clientX, width }; setResizing(true); event.currentTarget.setPointerCapture?.(event.pointerId); }}
         onDoubleClick={() => setPreferredWidth(defaultWidth)}
         onKeyDown={event => {
           const delta = event.key === 'ArrowRight' ? (tools ? -24 : 24) : event.key === 'ArrowLeft' ? (tools ? 24 : -24) : 0;

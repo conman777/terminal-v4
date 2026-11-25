@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { captureAuthScope, isAuthScopeCurrent, subscribeAuth } from '../utils/auth';
+import { notifyCatalogUpdated } from '../utils/catalogEvents';
 import { getActiveEnvironment, getEnvironmentSignal, subscribeEnvironment } from '../utils/remoteEnvironments';
 import {
   newConnectionId, loadConnections, mutateConnection, connectionOperation,
@@ -120,6 +121,7 @@ function ConnectionWorkspace({ onDirtyChange }) {
       setProfiles(previous => [...previous.filter(profile => profile.profileId !== mutation.profileId), ...(value.profile ? [value.profile] : [])]);
       setSelected(value.profile?.profileId || null); setDraftBase(value.profile); setDraft(connectionDraft(value.profile));
       setMessage(value.deleted ? 'Connection deleted.' : value.cleanupConfirmed ? 'Connection saved.' : 'Connection saved. Previous work is still stopping.');
+      notifyCatalogUpdated();
       await reconcileProfiles(token, mutation.profileId, true);
     } catch (failure) {
       if (!current(token)) return;

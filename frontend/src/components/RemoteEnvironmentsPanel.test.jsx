@@ -119,6 +119,36 @@ describe('device address book', () => {
     expect(screen.getByText('Observer: View existing sessions and browse files')).toBeInTheDocument();
     expect(screen.getByText('Custom access: File transfers')).toBeInTheDocument();
   });
+  it('renders a scannable host card with live status dot, compact status + permission badge, and meta strip', async () => {
+    apiFetch.mockImplementation(async url => reply(url.endsWith('/status')
+      ? { connected: true, profile: 'operator', capabilities: { terminalInput: true, agentExecute: true } }
+      : {
+        environments: [
+          {
+            ...remote,
+            favorite: true,
+            hostname: 'builder-01',
+            os: 'linux',
+            lastWorkspace: '/srv/app',
+            tags: ['prod', 'gpu'],
+          },
+        ],
+        grants: [],
+      }));
+    render(<RemoteEnvironmentsPanel />);
+    const useButton = await screen.findByRole('button', { name: 'Use Build host' });
+    const card = useButton.closest('.remote-device-entry');
+    expect(card).not.toBeNull();
+    expect(card.querySelector('.remote-device-dot.is-online')).toBeInTheDocument();
+    expect(card.querySelector('.remote-device-badge')).toHaveTextContent('Online·Operator');
+    expect(useButton).toHaveTextContent('Use');
+    expect(screen.getByRole('button', { name: 'Edit Build host' })).toHaveTextContent('Edit');
+    expect(screen.getByRole('button', { name: 'Disconnect Build host' })).toHaveTextContent('Disconnect');
+    expect(card.querySelector('.remote-device-meta')).toHaveTextContent('https://build.example.test');
+    expect(card.querySelector('.remote-device-meta')).toHaveTextContent('builder-01 · linux');
+    expect(card.querySelector('.remote-device-meta')).toHaveTextContent('Recent workspace: /srv/app');
+    expect(card.querySelectorAll('.remote-device-tags span')).toHaveLength(2);
+  });
   it('keeps the permission selection fixed while creating a code', async () => {
     let resolveCode;
     apiFetch.mockImplementation(async url => url.endsWith('/pairing-code') ? new Promise(resolve => { resolveCode = resolve; }) : reply(url.endsWith('/status') ? { connected: true } : { environments: [], grants: [] }));

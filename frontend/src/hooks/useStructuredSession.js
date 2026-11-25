@@ -101,6 +101,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
   const imageSelection = useMemo(() => ({ aiType, model, generation: ++imageSelectionGenerationRef.current }), [aiType, model]);
   const imageSelectionRef = useRef(imageSelection); imageSelectionRef.current = imageSelection;
 
+  const [turnState, setTurnState] = useState(null);
   const [controlProjection, setControlProjection] = useState(() => emptyControls(controlScope));
   const resetControls = useCallback(() => {
     if (controlScopeRef.current !== controlScope || controlScope.signal.aborted) return;
@@ -223,7 +224,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
 
   const processEvent = useCallback((event) => {
     if (controlScopeRef.current !== controlScope || controlScope.signal.aborted) return;
-    if (event.type === 'context_usage' && event.usage && typeof event.usage === 'object') setContextUsage({ sessionId, usage: event.usage });
+    if (event.type === 'context_usage' && event.usage && typeof event.usage === 'object') setContextUsage({ scope: controlScope, usage: event.usage });
     if (isV4 && Number.isSafeInteger(event.seq) && event.seq > 0) {
       setControlProjection(previous => controlScopeRef.current === controlScope && !controlScope.signal.aborted
         ? appendControl(previous, controlScope, event) : previous);
@@ -240,6 +241,10 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
       cleanupRequiredRef.current = required; setRequiresCleanup(required);
       if (!required) setControlError('');
     };
+    const turnStatus = ['turn_started', 'user_message_accepted', 'session_started'].includes(event.type) ? 'running'
+      : event.type === 'turn_completed' ? event.status || 'idle'
+        : event.type === 'session_ended' ? 'idle' : event.type === 'error' ? 'failed' : null;
+    if (turnStatus) setTurnState({ scope: controlScope, status: turnStatus, seq: Number.isSafeInteger(event.seq) ? event.seq : 0 });
     switch (event.type) {
       case 'session_started':
         if (!hasReceipts) legacySessionRunningRef.current = true;
@@ -447,6 +452,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
     const remote = Boolean(getActiveEnvironment());
     const resetModel = () => {
       resetControls();
+      setContextUsage(null);
       lastSeqRef.current = 0;
       isReconnectRef.current = false;
       setMessages([]);
@@ -575,6 +581,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
       if (disposed || environmentSignal.aborted || !controller.isCurrentAttempt(attempt)) return;
       if (!windowActiveRef.current || navigator.onLine === false) {
         isConnectingRef.current = false;
+        if (navigator.onLine === false) controller.scheduleReconnect();
         return;
       }
       const params = new URLSearchParams();
@@ -968,12 +975,14 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
 
   return {
     messages,
-    contextUsage: contextUsage?.sessionId === sessionId ? contextUsage.usage : null,
+    contextUsage: contextUsage?.scope === controlScope && !environmentSignal.aborted ? contextUsage.usage : null,
     controlState, controlError,
     currentToolCalls,
     pendingApproval,
     isStreaming, requiresCleanup,
     connectionState,
+    turnStatus: turnState?.scope === controlScope ? turnState.status : status,
+    turnStatusSeq: turnState?.scope === controlScope ? turnState.seq : statusSeq,
     isHistoryOnly: historyOnlyScope === controlScope,
     isSending: hasReceipts ? sharedIsSending : isSending, isApproving, isInterrupting, actionError: [sendError, approvalError, controlError, transportError].filter(Boolean).join('\n'),
     sendMessage,

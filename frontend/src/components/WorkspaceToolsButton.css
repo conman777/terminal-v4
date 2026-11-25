@@ -50,3 +50,213 @@
   .workspace-tools-dialog button, .workspace-tools-content :is(input:not([type=checkbox]):not([type=range]), select, summary) { min-height: 44px; }
   .workspace-tools-dialog .workspace-tools-content :is(input:not([type=checkbox]):not([type=range]), select, textarea) { font-size: 16px; }
 }
+
+/* Unified right-side inspector panel beside the conversation. */
+.workspace-tools-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: 13px/1.45 var(--font-ui);
+}
+.workspace-tools-panel [hidden] { display: none !important; }
+
+.workspace-tools-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  min-height: var(--workspace-topbar-height, 48px);
+  padding: 6px 10px 6px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.workspace-tools-panel-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.workspace-tools-panel-header h2 {
+  margin: 0;
+  flex-shrink: 0;
+  font: 600 13px/1 var(--font-ui);
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+}
+.workspace-tools-panel-path {
+  min-width: 0;
+  overflow: hidden;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--bg-base) 58%, transparent);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font: 11.5px/1.4 var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workspace-tools-panel-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+.workspace-tools-panel-close:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+/* Segmented top-level bar: Changes | Files | Project (+ optional Browser action) */
+.workspace-tools-inspector-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.workspace-tools-segmented {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-base) 72%, var(--bg-surface));
+}
+.workspace-tools-segmented button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: 500 12.5px/1 var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+.workspace-tools-segmented button span { overflow: hidden; text-overflow: ellipsis; }
+.workspace-tools-segmented button svg { flex-shrink: 0; opacity: 0.78; }
+.workspace-tools-segmented button:hover { color: var(--text-primary); background: color-mix(in srgb, var(--bg-hover) 65%, transparent); }
+.workspace-tools-segmented button[aria-selected="true"] {
+  background: var(--bg-elevated);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sm);
+}
+.workspace-tools-segmented button[aria-selected="true"] svg { color: var(--accent-primary); opacity: 1; }
+
+.workspace-tools-browser-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex-shrink: 0;
+  min-height: 34px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: 500 12px/1 var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+.workspace-tools-browser-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+}
+
+/* Compact Project sub-pill bar */
+.workspace-tools-subpills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-base) 32%, transparent);
+}
+.workspace-tools-subpills button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  padding: 3px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: 500 11.5px/1.2 var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+.workspace-tools-subpills button:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+}
+.workspace-tools-subpills button[aria-selected="true"] {
+  background: var(--accent-primary-dim);
+  border-color: color-mix(in srgb, var(--accent-primary) 45%, var(--border-default));
+  color: var(--text-primary);
+}
+
+.workspace-tools-panel :is(button):focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
+
+.workspace-tools-panel-body {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 14px 16px 18px;
+}
+.workspace-tools-panel-body.is-flush {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+.workspace-tools-panel-tabpanel { min-width: 0; }
+.workspace-tools-panel-tabpanel-files {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+.workspace-tools-panel-error { margin: 0 0 10px; color: var(--error); font-size: 12.5px; }
+.workspace-tools-panel-body.is-flush > .workspace-tools-panel-error { margin: 10px 12px 0; }
+
+@media (pointer: coarse) {
+  .workspace-tools-panel-close,
+  .workspace-tools-segmented button,
+  .workspace-tools-browser-btn,
+  .workspace-tools-subpills button { min-height: 44px; }
+  .workspace-tools-panel-close { min-width: 44px; }
+}

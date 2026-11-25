@@ -28,6 +28,8 @@ async function openSplit() {
 
 it('opens Find for the clicked pane, switches targets while open, and restores the latest trigger', async () => {
   const { panes: [first, second] } = await openSplit();
+  const secondMore = within(second).getByRole('button', { name: 'More pane actions', exact: true });
+  fireEvent.click(secondMore);
   const secondTrigger = within(second).getByRole('button', { name: 'Find in thread', exact: true });
   secondTrigger.focus();
   fireEvent.click(secondTrigger);
@@ -37,6 +39,8 @@ it('opens Find for the clicked pane, switches targets while open, and restores t
   fireEvent.change(search, { target: { value: 'needle' } });
   await waitFor(() => expect(second.querySelector('.cc-find-current')).toHaveTextContent('Synthetic violet needle'));
   expect(first.querySelector('.cc-find-current')).toBeNull();
+  const firstMore = within(first).getByRole('button', { name: 'More pane actions', exact: true });
+  fireEvent.click(firstMore);
   const firstTrigger = within(first).getByRole('button', { name: 'Find in thread', exact: true });
   firstTrigger.focus();
   fireEvent.click(firstTrigger);
@@ -44,13 +48,14 @@ it('opens Find for the clicked pane, switches targets while open, and restores t
   await waitFor(() => expect(first.querySelector('.cc-find-current')).toHaveTextContent('Synthetic amber needle'));
   expect(search).toHaveFocus();
   fireEvent.keyDown(search, { key: 'Escape' });
-  await waitFor(() => expect(firstTrigger).toHaveFocus());
+  await waitFor(() => expect(firstMore).toHaveFocus());
   expect(fixture.sendCalls()).toEqual([]);
 });
 
 it('does not open Find for a pane after the user focuses a different pane in the same interaction', async () => {
   const { panes: [first, second] } = await openSplit();
   const firstComposer = within(first).getByRole('textbox', { name: 'Command composer' });
+  fireEvent.click(within(second).getByRole('button', { name: 'More pane actions', exact: true }));
   const secondTrigger = within(second).getByRole('button', { name: 'Find in thread', exact: true });
   act(() => {
     secondTrigger.focus();

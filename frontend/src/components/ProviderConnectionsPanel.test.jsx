@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest';
 import { ProviderConnectionsPanel } from './ProviderConnectionsPanel';
 import { setActiveEnvironment } from '../utils/remoteEnvironments';
+import { subscribeCatalogUpdated } from '../utils/catalogEvents';
 const apiFetch = vi.hoisted(() => vi.fn());
 const auth = vi.hoisted(() => ({ generation: 0, listeners: new Set() }));
 vi.mock('../utils/api', () => ({ apiFetch }));
@@ -58,6 +59,24 @@ it('does not start discovery when loading or saving a profile', async () => {
     ['/api/agent/connections', undefined], [`/api/agent/connections/${P}`, 'PUT'], ['/api/agent/connections', undefined],
   ]);
   expect(apiFetch.mock.calls[1][1].body.expectedRevision).toBeNull();
+});
+
+it.each(['save', 'delete'])('refreshes the catalog after a confirmed connection %s', async action => {
+  const onCatalogUpdated = vi.fn();
+  const unsubscribe = subscribeCatalogUpdated(onCatalogUpdated);
+  try {
+    await setup([profile]);
+    fireEvent.change(screen.getByLabelText('Saved connection'), { target: { value: P } });
+    const deleted = action === 'delete';
+    let reconcile;
+    apiFetch.mockResolvedValueOnce(response({ ...receipt(), deleted, profile: deleted ? null : profile }))
+      .mockImplementationOnce(() => new Promise(resolve => { reconcile = resolve; }));
+    expect(onCatalogUpdated).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: deleted ? 'Delete connection' : 'Save connection' }));
+    await screen.findByText(deleted ? 'Connection deleted.' : 'Connection saved.');
+    expect(onCatalogUpdated).toHaveBeenCalledTimes(1);
+    await act(async () => reconcile(response({ profiles: deleted ? [] : [profile] })));
+  } finally { unsubscribe(); }
 });
 it('masks a new key and retries an uncertain save with the exact original body and operation', async () => {
   await setup();

@@ -4,14 +4,15 @@ import { setActiveEnvironment } from '../utils/remoteEnvironments';
 import { FollowupQueueButton } from './FollowupQueueButton';
 vi.mock('./FollowupQueuePanel', () => ({ FollowupQueuePanel: ({ sessionId, onClose }) => <section><p>{sessionId}</p><button onClick={onClose}>Close queue</button><textarea aria-label="Queue fixture text" /></section> }));
 afterEach(() => setActiveEnvironment(null));
-it('traps queue dialog focus, closes with Escape, and returns focus to its trigger', () => {
+it('traps queue dialog focus, closes with Escape, and returns focus to its trigger', async () => {
   render(<FollowupQueueButton sessionId="ss-queue-dialog" />);
   const trigger = screen.getByRole('button', { name: 'Open follow-up queue' });
   fireEvent.click(trigger);
   const dialog = screen.getByRole('dialog', { name: 'Follow-up queue' });
   expect(dialog).toHaveFocus();
+  const queueText = await screen.findByLabelText('Queue fixture text');
   fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
-  expect(screen.getByLabelText('Queue fixture text')).toHaveFocus();
+  expect(queueText).toHaveFocus();
   fireEvent.keyDown(dialog, { key: 'Tab' });
   expect(screen.getByRole('button', { name: 'Close queue' })).toHaveFocus();
   fireEvent.keyDown(dialog, { key: 'Escape' });
@@ -37,4 +38,12 @@ it('stays hidden for native sessions until the server queue is confirmed availab
 it('always shows for V4 conversations even before the probe settles', () => {
   render(<FollowupQueueButton sessionId="ss-v4" queue={{ status: 'unknown' }} />);
   expect(screen.getByRole('button', { name: 'Open follow-up queue' })).toHaveTextContent(/^Queue$/);
+});
+it('shows an icon with a waiting count in the composer and keeps the same accessible name', () => {
+  const queue = count => ({ status: 'available', snapshot: { order: Array.from({ length: count }, (_, index) => `q${index}`) } });
+  const { rerender } = render(<FollowupQueueButton sessionId="ss-queue-icon" variant="icon" queue={queue(0)} />);
+  const read = () => { const trigger = screen.getByRole('button', { name: 'Open follow-up queue' }); return [trigger.textContent, trigger.title]; };
+  const empty = read();
+  rerender(<FollowupQueueButton sessionId="ss-queue-icon" variant="icon" queue={queue(2)} />);
+  expect([empty, read()]).toEqual([['', 'Follow-up queue'], ['2', 'Follow-up queue · 2 waiting']]);
 });

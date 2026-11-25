@@ -5,15 +5,18 @@ import { getEnvironmentSignal, subscribeEnvironment } from '../utils/remoteEnvir
 
 const authKey = () => JSON.stringify(captureAuthScope());
 const requestKey = row => JSON.stringify([row.id, row.label, row.name, row.arguments, row.target]);
+// Requests only arrive while the agent runs, so an idle thread checks rarely.
+const BUSY_POLL_MS = 900;
+const IDLE_POLL_MS = 10000;
 
-export function useSessionBrowserApprovals({ sessionId, enabled = false, canDecide = false }) {
+export function useSessionBrowserApprovals({ sessionId, enabled = false, canDecide = false, busy = true }) {
   const authIdentity = useSyncExternalStore(subscribeAuth, authKey);
   const environmentSignal = useSyncExternalStore(subscribeEnvironment, getEnvironmentSignal);
   const scope = useMemo(() => ({ sessionId, enabled, auth: captureAuthScope(), environmentSignal, active: false,
-    rows: [], resolved: new Set(), operation: null, controller: null }), [sessionId, enabled, authIdentity, environmentSignal]);
+    rows: [], resolved: new Set(), operation: null, controller: null, wake: null }), [sessionId, enabled, authIdentity, environmentSignal]);
   const actionToken = useMemo(() => ({}), [scope, canDecide]);
   const live = useRef(null);
-  live.current = { scope, actionToken, canDecide };
+  live.current = { scope, actionToken, canDecide, busy };
   const [view, setView] = useState({ scope: null, requests: [], operation: null, error: '', errorKey: null, pollError: '' });
 
   const current = ctx => live.current?.scope === ctx && ctx.active && ctx.enabled && Boolean(ctx.sessionId)
@@ -28,11 +31,12 @@ export function useSessionBrowserApprovals({ sessionId, enabled = false, canDeci
     if (!enabled || !sessionId) return undefined;
     const controller = new AbortController();
     scope.controller = controller; scope.active = true; scope.rows = []; scope.resolved.clear();
-    let timer;
+    let timer; let reading = false;
     const pollCurrent = () => current(scope) && !controller.signal.aborted;
     setView({ scope, requests: [], operation: null, error: '', errorKey: null, pollError: '' });
     async function poll() {
-      if (!pollCurrent()) return;
+      if (!pollCurrent() || reading) return;
+      reading = true; clearTimeout(timer);
       try {
         if (document.visibilityState !== 'hidden') {
           const response = await apiFetch('/api/workspace-browser/approvals', { home: true, cache: 'no-store', signal: controller.signal });
@@ -52,14 +56,18 @@ export function useSessionBrowserApprovals({ sessionId, enabled = false, canDeci
             error: previous.errorKey && !scope.rows.some(row => requestKey(row) === previous.errorKey) ? '' : previous.error } : previous);
         }
       } catch (failure) { if (pollCurrent()) update(scope, { pollError: failure.message || 'Browser approvals could not be loaded.' }); }
-      if (pollCurrent()) timer = setTimeout(poll, 900);
+      reading = false;
+      if (pollCurrent()) timer = setTimeout(poll, live.current.busy || scope.rows.length ? BUSY_POLL_MS : IDLE_POLL_MS);
     }
+    scope.wake = () => { void poll(); };
     void poll();
     return () => {
-      controller.abort(); clearTimeout(timer); scope.active = false;
+      controller.abort(); clearTimeout(timer); scope.active = false; scope.wake = null;
       scope.operation?.controller.abort(); scope.operation = null;
     };
   }, [scope]);
+
+  useEffect(() => { if (busy) scope.wake?.(); }, [scope, busy]);
 
   useEffect(() => {
     if (scope.operation && scope.operation.actionToken !== actionToken) {

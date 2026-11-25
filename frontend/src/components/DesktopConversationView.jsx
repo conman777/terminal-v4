@@ -3,6 +3,9 @@ import { attachTurnChanges, groupTurnWork } from '../utils/conversationWork';
 import { TurnChangesCard } from './TurnChangesCard';
 import { PlanActions } from './PlanActions';
 import { attachPlanActions, isPlanMessage, stripPlanMarker } from '../utils/planMode';
+import { isOrchestraMessage, stripOrchestraInstructions } from '../utils/orchestraMode';
+import { parsePlanEdits } from '../utils/orchestraGraph';
+import { orchestraCardsToMarkdown } from '../utils/orchestraCards';
 import { forkPrompt } from '../utils/conversationFork';
 import { canReadAloud, readAloud } from '../utils/readAloud';
 import { useTurnChanges } from '../hooks/useTurnChanges';
@@ -12,27 +15,18 @@ import ToolCallBlock, { getToolDisplayInfo, sessionTodoResult } from './ToolCall
 import { getBrowserToolDisplayInfo } from '../utils/browserToolPresentation';
 import { V4UserImages } from './V4UserImages';
 import { AgentQuestionCard } from './AgentQuestionCard';
+import { PrivateOutputReview } from './PrivateOutputReview';
+import { UncertainApprovalReview } from './UncertainApprovalReview';
 import { COMMON_LAUNCH_PREFIXES, getAiDisplayLabel, normalizeAiType } from '../utils/aiProviders';
 import { useConversationScroll } from '../hooks/useConversationScroll';
 import { parseInteractivePromptSnapshot, parseInteractivePromptEvent } from '../utils/interactivePrompt';
 import { workspaceKeyboardBlocked } from '../utils/workspaceKeyboardScope';
 import { foldedMessageKey, registerFoldedSearchGroup } from '../utils/foldedConversationSearch';
+import { ProjectFilePreview } from './ProjectFilePreview';
+import { captureAuthScope, isAuthScopeCurrent, subscribeAuth } from '../utils/auth';
+import { getActiveEnvironment, subscribeEnvironment } from '../utils/remoteEnvironments';
+import { environmentAllows } from '../utils/runtimePermissions';
 
-function UncertainApprovalReview({ approval, onReview, disabled, isStreaming }) {
-  const [checked, setChecked] = useState(false);
-  return <div className="cc-message cc-assistant"><div className="cc-assistant-bubble">
-    <div className="structured-approval-prompt" role="group" aria-label="Uncertain approval decision">
-      <div className="structured-approval-title" role="status">Approval decision needs review</div>
-      <p>The decision may have been delivered. Stop the session and inspect the action and its results before continuing.</p>
-      <p>{approval.description || approval.prompt || `Action: ${approval.toolName}`}</p>
-      {approval.toolInput && <pre className="structured-approval-input" tabIndex={0} aria-label="Approval details" data-conversation-scroll-region>{JSON.stringify(approval.toolInput, null, 2)}</pre>}
-      {approval.reviewUnavailable ? <p>This server cannot safely acknowledge the decision. Stop the session, inspect the terminal, and use a new conversation if further work is needed.</p> : <p>Acknowledging records your review; it does not resend or reverse the decision. Start a new request if further work is needed.</p>}
-      {isStreaming && <p>Stop the session before acknowledging this review.</p>}
-      {!approval.reviewUnavailable && <><label><input type="checkbox" checked={checked} onChange={event => setChecked(event.target.checked)} /> I inspected the action and understand the decision may have been delivered.</label>
-        <div className="desktop-interactive-prompt-actions"><button type="button" className="desktop-interactive-action secondary" disabled={!checked || disabled || isStreaming || !onReview} onClick={() => onReview?.(approval)}>Acknowledge review</button></div></>}
-    </div>
-  </div></div>;
-}
 
 function SearchableWorkGroup({ items, durationMs, renderItem }) {
   const group = useRef(null);
@@ -959,12 +953,23 @@ export function DesktopConversationView({
   allowPromptKeyboardCapture = false,
   workspacePath = '',
   allowApprovalForSession = false,
+  privateReviewVisible = true,
+  filePreviewVisible = true,
+  onRevealProjectFile,
   onImplementPlan,
   onImplementPlanInNewThread,
   onEditMessage,
   onForkFromMessage,
   onDiffComment,
 }) {
+  const [filePreview, setFilePreview] = useState(null);
+  useEffect(() => {
+    setFilePreview(null);
+    const auth = captureAuthScope();
+    const unsubscribeAuth = subscribeAuth(() => { if (!isAuthScopeCurrent(auth)) setFilePreview(null); });
+    const unsubscribeEnvironment = subscribeEnvironment(() => setFilePreview(null));
+    return () => { unsubscribeAuth(); unsubscribeEnvironment(); };
+  }, [sessionId, workspacePath, filePreviewVisible]);
   const timeline = [];
   for (const message of structuredMessages) {
     const previous = timeline[timeline.length - 1];
@@ -974,6 +979,8 @@ export function DesktopConversationView({
   }
   const assistantLabel = getAiDisplayLabel(aiType) || 'Assistant';
   const isStructured = mode === 'structured';
+  const canPreviewFiles = Boolean(isStructured && sessionId && workspacePath && filePreviewVisible && environmentAllows(getActiveEnvironment(), 'transfer'));
+  const openProjectFile = canPreviewFiles ? file => setFilePreview({ sessionId, root: workspacePath, file }) : undefined;
   const turnChanges = useTurnChanges(isStructured ? sessionId : null, isStreaming);
   const approvalInfo = pendingApproval ? getToolDisplayInfo({ tool: pendingApproval.toolName, toolInput: pendingApproval.toolInput }) : null;
   const scheduleReview = ['create_schedule', 'manage_schedule'].includes(pendingApproval?.toolName)
@@ -1138,6 +1145,8 @@ export function DesktopConversationView({
 
   return (
     <div className="desktop-conversation-view mode-conversation" data-conversation-session-id={sessionId}>
+      {canPreviewFiles && filePreview?.sessionId === sessionId && filePreview.root === workspacePath && <ProjectFilePreview
+        sessionId={sessionId} root={workspacePath} file={filePreview.file} onClose={() => setFilePreview(null)} onShowInFiles={onRevealProjectFile} />}
       {shouldRenderHeader && (
         <div className="desktop-conversation-header">
           <div className="desktop-conversation-header-main">
@@ -1368,12 +1377,13 @@ export function DesktopConversationView({
                 items={msg.items} durationMs={msg.durationMs} renderItem={renderTimelineItem} />;
             }
             if (msg.role === 'user') {
+              const displayUserText = parsePlanEdits(stripOrchestraInstructions(stripPlanMarker(msg.content))).text;
               return (
                 <div key={`s-user-${msg.messageId || msg.requestId || `${msg.ts ?? index}-${index}`}`} data-message-id={msg.messageId} data-message-role="user" tabIndex={-1} onFocus={event => { if (event.target === event.currentTarget) autoScrollRef.current = false; }}>
                 <ToolCallBlock
-                  item={{ type: 'user', copyText: stripPlanMarker(msg.content),
-                    actions: onEditMessage && typeof msg.content === 'string' ? [{ label: 'Edit as new message', onClick: () => onEditMessage(stripPlanMarker(msg.content)) }] : [],
-                    content: <>{isPlanMessage(msg.content) && <span className="cc-plan-chip">Plan</span>}{stripPlanMarker(msg.content)}{Array.isArray(msg.attachments) && msg.attachments.length > 0
+                  item={{ type: 'user', copyText: displayUserText,
+                    actions: onEditMessage && typeof msg.content === 'string' ? [{ label: 'Edit as new message', onClick: () => onEditMessage(displayUserText) }] : [],
+                    content: <>{isPlanMessage(msg.content) && <span className="cc-plan-chip">Plan</span>}{isOrchestraMessage(msg.content) && <span className="cc-plan-chip">Orchestra</span>}{displayUserText}{Array.isArray(msg.attachments) && msg.attachments.length > 0
                     && <V4UserImages sessionId={sessionId} attachments={msg.attachments} />}</> }}
                 />
                 </div>
@@ -1383,7 +1393,7 @@ export function DesktopConversationView({
               const outcome = STRUCTURED_MESSAGE_OUTCOMES[msg.completionStatus];
               return (
                 <div key={`s-assistant-${msg.messageId || `${msg.ts ?? index}-${index}`}`} data-message-id={msg.messageId} data-message-role="assistant" tabIndex={-1} onFocus={event => { if (event.target === event.currentTarget) autoScrollRef.current = false; }}>
-                  <ToolCallBlock item={{ type: 'assistant', content: msg.content, roleLabel: assistantLabel,
+                  <ToolCallBlock workspacePath={workspacePath} onProjectFileClick={openProjectFile} item={{ type: 'assistant', content: orchestraCardsToMarkdown(msg.content), roleLabel: assistantLabel,
                     actions: [
                       ...(canReadAloud() && typeof msg.content === 'string' && msg.content ? [{ label: 'Read aloud', onClick: () => readAloud(msg.content) }] : []),
                       ...(onForkFromMessage && msg.messageId && !isStreaming ? [{ label: 'Fork from here', onClick: () => onForkFromMessage(forkPrompt(structuredMessages, msg.messageId)) }] : []),
@@ -1398,11 +1408,11 @@ export function DesktopConversationView({
               const first = msg.messages[0];
               const key = `s-tool-${first.turnId || ''}-${first.toolCallId || index}`;
               const renderToolResult = (message, toolIndex) => <div key={message.toolCallId || message.messageId || toolIndex} data-folded-render-index={searchIndexes?.[toolIndex] >= 0 ? searchIndexes[toolIndex] : undefined}>
-                <StructuredToolResult message={message} sessionId={sessionId} />
+                <StructuredToolResult message={message} sessionId={sessionId} workspacePath={workspacePath} onProjectFileClick={openProjectFile} />
               </div>;
               return msg.messages.length > 1
-                ? <StructuredActivityGroup key={key} messages={msg.messages} sessionId={sessionId} renderToolResult={searchIndexes ? renderToolResult : undefined} />
-                : searchIndexes ? renderToolResult(first, 0) : <StructuredToolResult key={key} message={first} sessionId={sessionId} />;
+                ? <StructuredActivityGroup key={key} messages={msg.messages} sessionId={sessionId} workspacePath={workspacePath} onProjectFileClick={openProjectFile} renderToolResult={searchIndexes ? renderToolResult : undefined} />
+                : searchIndexes ? renderToolResult(first, 0) : <StructuredToolResult key={key} message={first} sessionId={sessionId} workspacePath={workspacePath} onProjectFileClick={openProjectFile} />;
             }
             if (msg.role === 'error') {
               return (
@@ -1523,7 +1533,15 @@ export function DesktopConversationView({
             </div>
           )}
 
-          {isStructured && pendingApproval && !pendingApproval.decisionUncertain && !pendingApproval.decisionUnconfirmed && pendingApproval.toolName !== 'ask_user' && (
+          {isStructured && privateReviewVisible && pendingApproval?.toolName === 'background_read_output' && !pendingApproval.decisionUncertain && !pendingApproval.decisionUnconfirmed && (
+            <div className="cc-message cc-assistant"><div className="cc-assistant-bubble">
+              <PrivateOutputReview key={`${sessionId}:${pendingApproval.approvalId}`} sessionId={sessionId} approval={pendingApproval}
+                disabled={!onApprove || isApproving || isBrowserApproving || isInterrupting || requiresCleanup}
+                onReject={onApprove ? approval => onApprove(false, approval) : undefined} />
+            </div></div>
+          )}
+
+          {isStructured && pendingApproval && !pendingApproval.decisionUncertain && !pendingApproval.decisionUnconfirmed && !['ask_user', 'background_read_output'].includes(pendingApproval.toolName) && (
             <div className="cc-message cc-assistant">
               <div className="cc-assistant-bubble">
                 <div className={`structured-approval-prompt${approvalInfo.browserTool ? ' structured-browser-approval' : ''}`} role="group" aria-label="Approval required">
@@ -1535,7 +1553,9 @@ export function DesktopConversationView({
                       <div><dt>Project</dt><dd><pre className="structured-delegation-project" tabIndex={0} data-conversation-scroll-region>{pendingApproval.toolInput.workspace}</pre></dd></div>
                       <div><dt>Model</dt><dd>{pendingApproval.toolInput.provider} · {pendingApproval.toolInput.model}</dd></div>
                     </dl>
-                    <p className="structured-approval-help">No shell, writes or external tools. New empty queues run automatically; other held queues need resume.</p>
+                    <p className="structured-approval-help">No shell, writes or external tools. {pendingApproval.toolInput.authorization || pendingApproval.toolInput.paired_authorization
+                      ? 'A new empty queue can run the result automatically while your authorization remains valid; other held queues need resume.'
+                      : 'If delivered, the result is held for review; otherwise check the retained task.'}</p>
                     <details className="structured-tool-details">
                       <summary>More details</summary>
                       <pre className="structured-approval-input" tabIndex={0} aria-label="Approval details" data-conversation-scroll-region>{JSON.stringify(pendingApproval.toolInput, null, 2)}</pre>
@@ -1551,8 +1571,12 @@ export function DesktopConversationView({
                       {pendingApproval.toolInput != null && <pre className="structured-approval-input" tabIndex={0} aria-label="Approval details" data-conversation-scroll-region>{JSON.stringify(pendingApproval.toolInput, null, 2)}</pre>}
                     </details>
                   </> : <>
-                    <p>{scheduleReview ? scheduleReviewText : pendingApproval.description || pendingApproval.prompt || `Approve ${pendingApproval.toolName}?`}</p>
-                    {pendingApproval.toolInput && (
+                    {['background_start', 'background_write', 'background_write_bytes', 'background_close_input'].includes(pendingApproval.toolName) && pendingApproval.description
+                      ? <><pre className="structured-approval-input" tabIndex={0} aria-label="Background action review" data-conversation-scroll-region>{pendingApproval.description}</pre><p className="structured-approval-help">Scroll to review the full request before deciding.</p></>
+                      : <p>{scheduleReview ? scheduleReviewText : pendingApproval.description || pendingApproval.prompt || `Approve ${pendingApproval.toolName}?`}</p>}
+                    {pendingApproval.toolInput && ['background_start', 'background_write', 'background_write_bytes', 'background_close_input'].includes(pendingApproval.toolName) ? (
+                      <details className="structured-tool-details"><summary>Action details</summary><pre className="structured-approval-input" tabIndex={0} aria-label="Approval details" data-conversation-scroll-region>{JSON.stringify(pendingApproval.toolInput, null, 2)}</pre></details>
+                    ) : pendingApproval.toolInput && (
                       <pre className="structured-approval-input" tabIndex={0} aria-label="Approval details" data-conversation-scroll-region>{JSON.stringify(pendingApproval.toolInput, null, 2)}</pre>
                     )}
                     {scheduleReview && pendingApproval.description && <details className="structured-tool-details"><summary>Full approval description</summary><pre tabIndex={0} data-conversation-scroll-region>{pendingApproval.description}</pre></details>}
@@ -1570,7 +1594,7 @@ export function DesktopConversationView({
                     >
                       Approve
                     </button>
-                    {allowApprovalForSession && !approvalInfo.browserTool && <button
+                    {allowApprovalForSession && !approvalInfo.browserTool && !pendingApproval.toolName?.startsWith('background_') && <button
                       type="button"
                       className="desktop-interactive-action secondary"
                       onClick={() => onApprove?.(true, pendingApproval, undefined, { forSession: true })}

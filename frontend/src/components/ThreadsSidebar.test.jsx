@@ -1,5 +1,5 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import ThreadsSidebar from './ThreadsSidebar';
 import userEvent from '@testing-library/user-event';
 import { clearTokens, setUser } from '../utils/auth';
@@ -108,13 +108,27 @@ function buildProps(overrides = {}) {
 }
 
 describe('ThreadsSidebar', () => {
-  it('keeps background work visible while approval state may change between polls', () => {
-    const session = buildSession('ss-work', 'Background work', { status: 'running', isBusy: true, threadLifecycle: { supported: true, requiresAttention: false } });
-    render(<ThreadsSidebar {...buildProps({ sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [session] }], pinnedSessions: [], archivedSessions: [] })} />);
-    expect(screen.queryByRole('button', { name: /Working \(1\)/ })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Select Background work' })).toBeVisible();
+  it('expands a collapsed project when one of its threads becomes active', () => {
+    const props = buildProps({ activeSessionId: null, projectFolders: true });
+    const view = render(<ThreadsSidebar {...props} />);
+    const toggle = screen.getByRole('button', { name: 'terminal v4', exact: true });
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    view.rerender(<ThreadsSidebar {...props} activeSessionId="session-2" />);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: 'Select Fix layout' })).toBeVisible();
   });
-  it('groups known background work without hiding selected, pinned, pending or unknown threads', () => {
+
+  it('moves focus to the project toggle when a focused thread card is collapsed', () => {
+    render(<ThreadsSidebar {...buildProps({ activeSessionId: null, projectFolders: true })} />);
+    const toggle = screen.getByRole('button', { name: 'terminal v4', exact: true });
+    screen.getByRole('button', { name: 'Select Fix layout' }).focus();
+    fireEvent.click(toggle);
+    expect(screen.queryByRole('button', { name: 'Select Fix layout' })).not.toBeInTheDocument();
+    expect(toggle).toHaveFocus();
+  });
+
+  it('keeps background work in a collapsed Working shelf until expanded or searched', () => {
     const ready = { supported: true, snoozed: false, requiresAttention: false };
     const selected = buildSession('ss-selected', 'Selected work', { status: 'running', isBusy: true, threadLifecycle: ready });
     const pinned = buildSession('ss-pinned', 'Pinned work', { status: 'running', isBusy: true, threadLifecycle: ready, thread: { pinned: true } });
@@ -122,29 +136,40 @@ describe('ThreadsSidebar', () => {
     const attention = buildSession('ss-attention', 'Needs a response', { status: 'running', isBusy: true, threadLifecycle: { ...ready, requiresAttention: true } });
     const unknown = buildSession('ss-unknown', 'Unknown work', { isBusy: true });
     render(<ThreadsSidebar {...buildProps({ activeSessionId: selected.id, sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [selected, pinned, working, attention, unknown] }], pinnedSessions: [pinned], archivedSessions: [] })} />);
-    expect(screen.getByRole('region', { name: 'Working threads' })).toHaveTextContent('Background work');
-    expect(screen.getByRole('button', { name: 'Select Background work' })).toBeVisible();
+    const workingRegion = screen.getByRole('region', { name: 'Working threads' });
+    const workingToggle = screen.getByRole('button', { name: 'Working (1)' });
+    expect(workingToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(workingRegion).toHaveTextContent('Background work');
     for (const title of ['Selected work', 'Pinned work', 'Needs a response', 'Unknown work']) expect(screen.getByRole('button', { name: `Select ${title}` })).toBeVisible();
+    fireEvent.click(workingToggle);
+    expect(workingToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: 'Select Background work' })).toBeVisible();
+    fireEvent.click(workingToggle);
+    expect(screen.queryByRole('button', { name: 'Select Background work' })).not.toBeInTheDocument();
     fireEvent.change(screen.getByRole('textbox', { name: 'Search threads' }), { target: { value: 'Background' } });
     expect(screen.getByRole('button', { name: 'Select Background work' })).toBeVisible();
   });
-  it('retains focus when a selected thread becomes background work', () => {
+  it('updates the Working shelf count when a selected thread becomes background work', () => {
     const lifecycle = { supported: true, snoozed: false, requiresAttention: false };
     const current = buildSession('ss-current', 'Current work', { status: 'running', isBusy: true, threadLifecycle: lifecycle });
     const other = buildSession('ss-other', 'Other work', { status: 'running', isBusy: true, threadLifecycle: lifecycle });
     const props = buildProps({ activeSessionId: current.id, sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [current, other] }], pinnedSessions: [], archivedSessions: [] });
     const view = render(<ThreadsSidebar {...props} />);
-    screen.getByRole('button', { name: 'Select Current work' }).focus();
+    expect(screen.getByRole('button', { name: 'Working (1)' })).toHaveAttribute('aria-expanded', 'false');
     view.rerender(<ThreadsSidebar {...props} activeSessionId="ss-elsewhere" />);
-    expect(screen.getByRole('region', { name: 'Working threads' })).toHaveTextContent('Working (2)');
-    expect(screen.getByRole('button', { name: 'Select Current work' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Working (2)' })).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(screen.getByRole('button', { name: 'Working (2)' }));
+    expect(screen.getByRole('button', { name: 'Select Current work' })).toBeVisible();
   });
-  it('shows only confirmed idle threads in the visible Settled shelf', () => {
+  it('shows only confirmed idle threads in a collapsible Settled shelf', () => {
     const lifecycle = { supported: true, settlementSupported: true, settled: true, requiresAttention: false, snoozed: false };
     const done = buildSession('ss-done', 'Finished work', { runtime: 'v4', status: 'completed', threadLifecycle: lifecycle });
     const pending = buildSession('ss-pending', 'Needs a response', { runtime: 'v4', status: 'completed', threadLifecycle: { ...lifecycle, requiresAttention: true } });
     const props = buildProps({ sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [done, pending] }], pinnedSessions: [], archivedSessions: [] });
     const view = render(<ThreadsSidebar {...props} />);
+    const settledToggle = screen.getByRole('button', { name: 'Settled (1)' });
+    expect(settledToggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(settledToggle);
     expect(screen.getByRole('region', { name: 'Settled threads' })).toHaveTextContent('Finished work');
     expect(screen.getByRole('button', { name: 'Select Needs a response' })).toBeVisible();
     const awakened = { ...done, threadLifecycle: { ...lifecycle, settled: false } };
@@ -152,11 +177,11 @@ describe('ThreadsSidebar', () => {
     expect(screen.queryByRole('region', { name: 'Settled threads' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Select Finished work' })).toBeVisible();
   });
-  it('restores keyboard focus when a thread moves into and out of Settled', () => {
+  it('auto-expands Settled when the active thread settles and preserves focus', () => {
     const lifecycle = { supported: true, settlementSupported: true, settled: false, canSettle: true, requiresAttention: false, snoozed: false };
     const session = buildSession('ss-focus', 'Focused work', { runtime: 'v4', status: 'completed', threadLifecycle: lifecycle });
     const group = current => [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [current] }];
-    const props = buildProps({ sessionsGroupedByProject: group(session), pinnedSessions: [], archivedSessions: [] });
+    const props = buildProps({ activeSessionId: session.id, sessionsGroupedByProject: group(session), pinnedSessions: [], archivedSessions: [] });
     const view = render(<ThreadsSidebar {...props} />);
     screen.getByRole('button', { name: 'Select Focused work' }).focus();
     view.rerender(<ThreadsSidebar {...props} sessionsGroupedByProject={group({ ...session, threadLifecycle: { ...lifecycle, settled: true } })} />);
@@ -171,10 +196,13 @@ describe('ThreadsSidebar', () => {
     expect(screen.queryByRole('region', { name: 'Settled threads' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Select Stale work' })).toBeVisible();
   });
-  it('keeps snoozed threads visible and returns attention threads to the main list', () => {
+  it('keeps snoozed threads in a collapsible shelf and returns attention threads to the main list', () => {
     const snoozed = buildSession('ss-a', 'Snoozed work', { threadLifecycle: { supported: true, snoozed: true, requiresAttention: false } });
     const props = buildProps({ sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [snoozed] }], pinnedSessions: [], archivedSessions: [] });
     const view = render(<ThreadsSidebar {...props} />);
+    const snoozedToggle = screen.getByRole('button', { name: 'Snoozed (1)' });
+    expect(snoozedToggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(snoozedToggle);
     expect(screen.getByRole('region', { name: 'Snoozed threads' })).toHaveTextContent('Snoozed work');
     view.rerender(<ThreadsSidebar {...props} sessionsGroupedByProject={[{ ...props.sessionsGroupedByProject[0], sessions: [{ ...snoozed, threadLifecycle: { supported: true, snoozed: false, requiresAttention: true } }] }]} />);
     expect(screen.queryByRole('region', { name: 'Snoozed threads' })).not.toBeInTheDocument();
@@ -182,7 +210,7 @@ describe('ThreadsSidebar', () => {
   });
   it('preserves keyboard focus when a snoozed thread wakes', () => {
     const session = buildSession('ss-a', 'Snoozed work', { threadLifecycle: { supported: true, snoozed: true, requiresAttention: false } });
-    const props = buildProps({ sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [session] }], pinnedSessions: [], archivedSessions: [] });
+    const props = buildProps({ activeSessionId: session.id, sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [session] }], pinnedSessions: [], archivedSessions: [] });
     const view = render(<ThreadsSidebar {...props} />);
     screen.getByRole('button', { name: 'Select Snoozed work' }).focus();
     view.rerender(<ThreadsSidebar {...props} sessionsGroupedByProject={[{ ...props.sessionsGroupedByProject[0], sessions: [{ ...session, threadLifecycle: { supported: true, snoozed: false, requiresAttention: true } }] }]} />);
@@ -191,6 +219,7 @@ describe('ThreadsSidebar', () => {
   it('does not wake a snoozed running thread merely because it has unread output', () => {
     const session = buildSession('ss-a', 'Snoozed work', { threadLifecycle: { supported: true, snoozed: true, requiresAttention: false } });
     render(<ThreadsSidebar {...buildProps({ sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [session] }], pinnedSessions: [], archivedSessions: [], sessionActivity: { 'ss-a': { isBusy: true, needsAttention: true } } })} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Snoozed (1)' }));
     expect(screen.getByRole('region', { name: 'Snoozed threads' })).toHaveTextContent('Snoozed work');
   });
   it('does not present a failed session inventory as an empty thread list', () => {
@@ -205,7 +234,8 @@ describe('ThreadsSidebar', () => {
   });
   it('keeps configured custom agents available in project knowledge defaults', async () => {
     render(<ThreadsSidebar {...buildProps({ aiOptions: [{ id: 'custom-provider', label: 'Configured custom agent' }] })} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Workspace knowledge' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Project tools' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Knowledge' }));
     const defaults = await screen.findByRole('combobox', { name: 'Default agent for new tasks' });
     expect(defaults).toContainElement(screen.getByRole('option', { name: 'Configured custom agent' }));
   });
@@ -225,33 +255,54 @@ describe('ThreadsSidebar', () => {
     expect([props.onArchiveSession.mock.calls.length, props.onUnarchiveSession.mock.calls.length, screen.queryByRole('button', { name: 'Undo' })]).toEqual([1, 1, null]);
   });
 
-  it('renders the T3 toolbar row and a flat list of thread cards', () => {
-    render(<ThreadsSidebar {...buildProps({ onCreateTerminal: vi.fn() })} />);
+  it('keeps one toolbar row and lists threads flat, newest first, unless project folders are switched on', () => {
+    const view = render(<ThreadsSidebar {...buildProps({ onCreateTerminal: vi.fn() })} />);
     const toolbar = document.querySelector('.pro-sidebar-toolbar');
-    expect(['Search threads', 'Filter threads by project', 'Add Project', 'New terminal', 'New thread'].map(name => toolbar.contains(screen.getByRole(name === 'Search threads' ? 'textbox' : 'button', { name, exact: true })))).toEqual([true, true, true, true, true]);
-    const cards = [...document.querySelectorAll('.threads-card-list > .threads-recent .threads-card')];
-    expect(cards.map(card => [card.querySelector('.threads-card-project').textContent, card.querySelector('.threads-session-topic').textContent])).toEqual([['terminal v4', 'Implement feature'], ['terminal v4', 'Fix layout']]);
-    expect(screen.queryByText('Projects')).not.toBeInTheDocument();
+    const flat = {
+      rows: toolbar.querySelectorAll('.pro-sidebar-toolbar-row').length,
+      toolbar: ['Search threads', 'Filter threads by project', 'New thread'].map(name => toolbar.contains(screen.getByRole(name === 'Search threads' ? 'textbox' : 'button', { name, exact: true }))),
+      folders: document.querySelectorAll('.threads-project-group').length,
+      titles: [...document.querySelectorAll('.threads-recent .threads-session-topic')].map(node => node.textContent),
+    };
+    view.unmount();
+    expect(flat).toEqual({ rows: 1, toolbar: [true, true, true], folders: 0, titles: ['Implement feature', 'Fix layout'] });
   });
 
-  it('keeps settings, project tools, knowledge and apps in one footer icon row', async () => {
+  it('renders collapsible project groups when project folders are on', () => {
+    const onCreateSession = vi.fn();
+    render(<ThreadsSidebar {...buildProps({ onCreateSession, projectFolders: true })} />);
+    const cards = [...document.querySelectorAll('.threads-card-list > .threads-recent .threads-card')];
+    expect(cards.map(card => [card.querySelector('.threads-card-project').textContent, card.querySelector('.threads-session-topic').textContent])).toEqual([['terminal v4', 'Implement feature'], ['terminal v4', 'Fix layout']]);
+    const groupToggle = screen.getByRole('button', { name: 'terminal v4', exact: true });
+    expect(groupToggle).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(groupToggle);
+    expect(groupToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(document.querySelectorAll('.threads-card-list > .threads-recent .threads-card')).toHaveLength(0);
+    fireEvent.click(groupToggle);
+    expect(document.querySelectorAll('.threads-card-list > .threads-recent .threads-card')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Start thread in terminal v4' }));
+    expect(onCreateSession).toHaveBeenCalledWith('C:\\repo');
+  });
+
+  it('keeps settings, project tools and apps in one footer icon row, with knowledge inside project tools', async () => {
     render(<ThreadsSidebar {...buildProps({ onToggleBrowser: vi.fn() })} />);
     const footer = screen.getByRole('button', { name: 'Settings' }).closest('footer');
-    expect(['Project tools', 'Workspace knowledge', 'Workspace apps', 'More options'].map(name => footer.contains(screen.getByLabelText(name)))).toEqual([true, true, true, true]);
+    expect(['Project tools', 'Workspace apps', 'More options'].map(name => footer.contains(screen.getByLabelText(name)))).toEqual([true, true, true]);
+    expect(screen.queryByLabelText('Workspace knowledge')).not.toBeInTheDocument();
     const apps = openApps();
     expect([...apps.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['Browser', 'Files', 'Preview', 'Notes', 'Bookmarks']);
   });
 
-  it('passes current conversation context and insertion actions from sidebar project tools', () => {
+  it('passes current conversation context and insertion actions from sidebar project tools', async () => {
     const props = buildProps({ currentSessionId: 'selected-conversation', latestAssistantText: 'Current assistant response', onInsertPrompt: vi.fn(), onSelectHistorySession: vi.fn() });
     render(<ThreadsSidebar {...props} />);
     const tools = screen.getByRole('button', { name: 'Project tools' });
     fireEvent.click(tools);
-    fireEvent.click(screen.getByRole('button', { name: 'Start worktree task' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Start worktree task' }));
     expect(props.onCreateSession.mock.calls).toEqual([['C:/repo/worktree']]);
     fireEvent.click(tools);
     fireEvent.click(screen.getByRole('tab', { name: 'Tasks & schedules' }));
-    expect(screen.getByText('Task parent: selected-conversation')).toBeInTheDocument();
+    expect(await screen.findByText('Task parent: selected-conversation')).toBeInTheDocument();
     expect(screen.getByText('Task response: Current assistant response')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Add task context' }));
     fireEvent.click(tools);
@@ -266,19 +317,20 @@ describe('ThreadsSidebar', () => {
     expect(tools).toHaveFocus();
   });
 
-  it('uses the active session as the default task parent and leaves insertion disabled without a callback', () => {
+  it('uses the active session as the default task parent and leaves insertion disabled without a callback', async () => {
     render(<ThreadsSidebar {...buildProps()} />);
     fireEvent.click(screen.getByRole('button', { name: 'Project tools' }));
     fireEvent.click(screen.getByRole('tab', { name: 'Tasks & schedules' }));
-    expect(screen.getByText('Task parent: session-1')).toBeInTheDocument();
+    expect(await screen.findByText('Task parent: session-1')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Add task context' })).toBeDisabled();
   });
 
-  it('opens project knowledge from the sidebar and inserts its selected context into the current draft', async () => {
+  it('opens project knowledge from project tools and inserts its selected context into the current draft', async () => {
     const onInsertPrompt = vi.fn();
     render(<ThreadsSidebar {...buildProps({ onInsertPrompt })} />);
-    const knowledge = screen.getByRole('button', { name: 'Workspace knowledge' });
+    const knowledge = screen.getByRole('button', { name: 'Project tools' });
     fireEvent.click(knowledge);
+    fireEvent.click(screen.getByRole('tab', { name: 'Knowledge' }));
     expect(await screen.findByLabelText('Project knowledge')).toHaveValue('Keep project conventions.');
     fireEvent.click(screen.getByRole('button', { name: 'Add to prompt' }));
     expect(onInsertPrompt.mock.calls).toEqual([['Workspace knowledge:\nKeep project conventions.']]);
@@ -309,24 +361,29 @@ describe('ThreadsSidebar', () => {
     expect([onOpenBookmarks, onOpenNotes, onToggleFileManager, onTogglePreview].map(fn => fn.mock.calls.length)).toEqual([1, 1, 1, 1]);
   });
 
-  it('renders add project button', () => {
-    render(<ThreadsSidebar {...buildProps()} />);
-
-    expect(screen.getByRole('button', { name: 'Add Project' })).toBeInTheDocument();
+  it('offers Add project inside the project filter', () => {
+    const onAddProject = vi.fn();
+    render(<ThreadsSidebar {...buildProps({ onAddProject })} />);
+    expect(screen.queryByRole('button', { name: 'Add Project' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Filter threads by project' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add Project' }));
+    expect([onAddProject.mock.calls.length, screen.queryByRole('dialog', { name: 'Projects' })]).toEqual([1, null]);
   });
 
   it('keeps project actions out of the empty sidebar until a workspace is selected', () => {
     render(<ThreadsSidebar {...buildProps({ workspacePath: null })} />);
     expect(screen.queryByRole('button', { name: 'Project tools' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Workspace knowledge' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Filter threads by project' }));
     expect(screen.getByRole('button', { name: 'Add Project' })).toBeEnabled();
   });
 
   it('keeps New terminal available before a workspace has been selected', () => {
     const onCreateTerminal = vi.fn();
     render(<ThreadsSidebar {...buildProps({ workspacePath: '', projects: [], sessionsGroupedByProject: [], pinnedSessions: [], archivedSessions: [], onCreateTerminal })} />);
+    fireEvent.click(screen.getByLabelText('More options'));
     const terminal = screen.getByRole('button', { name: 'New terminal', exact: true });
-    expect(terminal.closest('.pro-sidebar-toolbar')).not.toBeNull();
+    expect(terminal.closest('.pro-sidebar-footer')).not.toBeNull();
     fireEvent.click(terminal);
     expect(onCreateTerminal).toHaveBeenCalledTimes(1);
   });
@@ -385,6 +442,9 @@ describe('ThreadsSidebar', () => {
   it('keeps named collapsed controls reachable by Tab and activates them with Enter', async () => {
     const user = userEvent.setup();
     const props = buildProps({ isCollapsed: true, onOpenWorkspaceStart: vi.fn(), onToggleBrowser: vi.fn() });
+    const { closeWorkspaceToolsPanel, registerWorkspaceToolsHost, useWorkspaceToolsRequest } = await import('../utils/workspaceToolsPanel');
+    const tools = renderHook(() => useWorkspaceToolsRequest());
+    const unregisterTools = registerWorkspaceToolsHost();
     render(<ThreadsSidebar {...props} />);
     const controls = [
       ['Terminal v4 home', props.onOpenWorkspaceStart],
@@ -395,6 +455,7 @@ describe('ThreadsSidebar', () => {
       ['Notes', props.onOpenNotes],
       ['Bookmarks', props.onOpenBookmarks],
       ['Browser', props.onToggleBrowser],
+      ['Project tools', null],
       ['Toggle Theme', toggleTheme],
       ['Settings', props.onOpenSettings],
       ['Logout', props.logout],
@@ -402,12 +463,14 @@ describe('ThreadsSidebar', () => {
 
     expect(screen.getByRole('button', { name: 'Show threads' })).toHaveAttribute('aria-expanded', 'false');
     for (const [name, callback] of controls) {
-      const callsBefore = callback.mock.calls.length;
+      const callsBefore = callback?.mock.calls.length;
       await user.tab();
       expect(screen.getByRole('button', { name })).toHaveFocus();
       await user.keyboard('{Enter}');
-      expect(callback).toHaveBeenCalledTimes(callsBefore + 1);
+      if (callback) expect(callback).toHaveBeenCalledTimes(callsBefore + 1);
+      else expect(tools.result.current?.workspacePath).toBe('C:/repo');
     }
+    act(() => { closeWorkspaceToolsPanel(); unregisterTools(); });
     expect(props.onCreateSession).not.toHaveBeenCalled();
   });
 

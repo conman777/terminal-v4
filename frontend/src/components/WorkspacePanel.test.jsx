@@ -101,4 +101,12 @@ describe('WorkspacePanel', () => {
     expect(address).toHaveFocus();
     expect(navigation).toHaveAttribute('inert');
   });
+
+  it('uses an optional custom accessible label for resizer, dialog, and backdrop', () => {
+    const view = render(<WorkspacePanel kind="tools" label="Workspace inspector">Inspector body</WorkspacePanel>);
+    expect(screen.getByRole('separator', { name: 'Resize Workspace inspector' })).toBeInTheDocument();
+    view.rerender(<WorkspacePanel kind="tools" forceSheet label="Workspace inspector"><button>Close</button></WorkspacePanel>);
+    expect(screen.getByRole('dialog', { name: 'Workspace inspector' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close Workspace inspector backdrop' })).toBeInTheDocument();
+  });
 });

@@ -60,9 +60,9 @@ describe('ThreadsSessionItem', () => {
     expect(screen.queryByRole('img', { name: 'Working' })).not.toBeInTheDocument();
   });
 
-  it('shows a T3-style card with project badge, project, title, branch and status', () => {
+  it('shows the title and status word on top, with project and branch underneath', () => {
     vi.spyOn(Date, 'now').mockReturnValue(new Date('2026-03-05T18:38:00.000Z').getTime());
-    const { container } = render(
+    const { container, rerender } = render(
       <ThreadsSessionItem
         session={buildSession({ thread: { topic: 'Review the desktop UI' } })}
         projectName="terminal-v4"
@@ -73,22 +73,25 @@ describe('ThreadsSessionItem', () => {
       />
     );
     const card = container.querySelector('.threads-session-item');
-    expect({
-      badge: card.querySelector('.threads-project-badge').textContent,
-      project: card.querySelector('.threads-card-project').textContent,
-      time: card.querySelector('time').textContent,
-      title: screen.getByRole('button', { name: 'Select Review the desktop UI' }).textContent,
-      branch: card.querySelector('.threads-card-branch').textContent,
-      status: screen.getByRole('img', { name: 'Working' }) !== null,
-    }).toEqual({ badge: 'TV', project: 'terminal-v4', time: '38m', title: 'Review the desktop UI', branch: 'fix/macos-app-verification', status: true });
+    const read = () => ({
+      top: [...card.querySelector('.threads-row-main').children].map(node => node.textContent).filter(Boolean),
+      foot: [...card.querySelector('.threads-card-foot').children].map(node => node.textContent),
+    });
+    const busy = read();
+    rerender(<ThreadsSessionItem session={buildSession({ thread: { topic: 'Review the desktop UI' } })} projectName="terminal-v4" branch="fix/macos-app-verification" isBusy={false} isActive={false} onSelect={vi.fn()} />);
+    expect([busy, read(), screen.queryByRole('img', { name: 'Working' })]).toEqual([
+      { top: ['Review the desktop UI', 'Working'], foot: ['TV', 'terminal-v4', 'fix/macos-app-verification'] },
+      { top: ['Review the desktop UI', '38m'], foot: ['TV', 'terminal-v4', 'fix/macos-app-verification'] },
+      null,
+    ]);
   });
 
-  it('keeps pin and activity visible on compact inactive rows with working actions', async () => {
+  it('keeps pin and activity visible on inactive rows with working actions', async () => {
     const user = userEvent.setup();
     const onUnpin = vi.fn();
     const onArchive = vi.fn();
     const { container } = render(<ThreadsSessionItem session={buildSession({thread: {topic: 'Pinned work', pinned: true}})} projectName="Repo" branch="main" isActive={false} hasActivity onUnpin={onUnpin} onArchive={onArchive} onSelect={vi.fn()} />);
-    expect(container.querySelector('.threads-session-item')).toHaveClass('compact');
+    expect(container.querySelector('.threads-session-item').className).toBe('threads-session-item threads-card');
     expect(screen.getByRole('img', {name: 'Pinned'})).toBeInTheDocument();
     expect(screen.getByRole('img', {name: 'Ready to review'})).toBeInTheDocument();
     await user.click(screen.getByRole('button', {name: 'Thread actions for Pinned work'}));
@@ -120,7 +123,7 @@ describe('ThreadsSessionItem', () => {
 
     fireEvent.mouseEnter(screen.getByText('Old title').closest('.threads-session-item'));
     fireEvent.click(screen.getByRole('button', { name: 'Thread actions for Old title' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename session' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename thread' }));
 
     const input = screen.getByDisplayValue('Old title');
     fireEvent.change(input, { target: { value: 'New title' } });
@@ -240,7 +243,7 @@ describe('ThreadsSessionItem keyboard navigation', () => {
     const actions = screen.getByRole('button', { name: 'Thread actions for Old title' });
     expect(actions).toHaveFocus();
     await user.keyboard('{Enter}');
-    expect(screen.getByRole('menuitem', { name: 'Rename session' })).toHaveFocus();
+    expect(screen.getByRole('menuitem', { name: 'Rename thread' })).toHaveFocus();
     await user.keyboard('{ArrowDown}{Enter}');
     expect(onPin.mock.calls).toEqual([['session-1']]);
     expect(onSelect).toHaveBeenCalledTimes(2);
@@ -269,7 +272,7 @@ describe('ThreadsSessionItem keyboard navigation', () => {
     await user.keyboard('{Shift>}{F10}{/Shift}');
     expect(screen.getByRole('menu', {name: 'Actions for Old title'})).toBeInTheDocument();
     await user.keyboard('{End}');
-    expect(screen.getByRole('menuitem', {name: 'Close session'})).toHaveFocus();
+    expect(screen.getByRole('menuitem', {name: 'Close thread'})).toHaveFocus();
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
     expect(select).toHaveFocus();
@@ -281,7 +284,7 @@ describe('ThreadsSessionItem keyboard navigation', () => {
     const onSelect = vi.fn();
     render(<ThreadsSessionItem session={buildSession()} onRenameSession={onRenameSession} onSelect={onSelect} />);
     await user.click(screen.getByRole('button', {name: 'Thread actions for Old title'}));
-    await user.click(screen.getByRole('menuitem', {name: 'Rename session'}));
+    await user.click(screen.getByRole('menuitem', {name: 'Rename thread'}));
     await user.clear(screen.getByRole('textbox', {name: 'Thread title'}));
     await user.type(screen.getByRole('textbox', {name: 'Thread title'}), 'Discarded{Escape}');
     expect(screen.getByRole('button', {name: 'Select Old title'})).toHaveFocus();
@@ -296,7 +299,7 @@ describe('ThreadsSessionItem keyboard navigation', () => {
     const onClose = vi.fn();
     const onSelect = vi.fn();
     render(<ThreadsSessionItem session={buildSession({thread: {pinned: true, archived: true}})} onUnpin={onUnpin} onUnarchive={onUnarchive} onClose={onClose} onSelect={onSelect} />);
-    for (const action of ['Unpin', 'Unarchive', 'Close session']) {
+    for (const action of ['Unpin', 'Unarchive', 'Close thread']) {
       await user.click(screen.getByRole('button', {name: 'Thread actions for Old title'}));
       await user.click(screen.getByRole('menuitem', {name: action}));
     }
@@ -390,7 +393,7 @@ describe('ThreadsSessionItem actions and metadata', () => {
     ['Unpin', 'onUnpin', {pinned: true}],
     ['Archive', 'onArchive', {}],
     ['Unarchive', 'onUnarchive', {archived: true}],
-    ['Close session', 'onClose', {}],
+    ['Close thread', 'onClose', {}],
   ])('reports %s failure and allows one retry while preserving selection', async (label, callback, thread) => {
     const user = userEvent.setup();
     let finishAction;
@@ -418,7 +421,7 @@ describe('ThreadsSessionItem actions and metadata', () => {
     const onRenameSession = vi.fn();
     render(<><ThreadsSessionItem session={buildSession()} onRenameSession={onRenameSession} /><button>Next control</button></>);
     await user.click(screen.getByRole('button', {name: 'Thread actions for Old title'}));
-    await user.click(screen.getByRole('menuitem', {name: 'Rename session'}));
+    await user.click(screen.getByRole('menuitem', {name: 'Rename thread'}));
     await user.clear(screen.getByRole('textbox', {name: 'Thread title'}));
     await user.type(screen.getByRole('textbox', {name: 'Thread title'}), '  Saved title  ');
     const next = screen.getByRole('button', {name: 'Next control'});

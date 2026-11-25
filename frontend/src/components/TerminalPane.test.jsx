@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { writeOrchestraView } from '../utils/orchestraMode';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { setActiveEnvironment, setEnvironmentIdentity } from '../utils/remoteEnvironments';
 import { clearTokens, setTokens, setUser } from '../utils/auth';
@@ -7,6 +8,7 @@ import { MobileShell } from './MobileShell';
 import { RawInputPending } from './RawInputPending';
 import { getSupervisedInputQueues } from '../utils/supervisedRawInputQueue';
 import { getNativeFollowupQueue } from '../utils/nativeFollowupQueue';
+import { withAttachmentWriteLock } from '../utils/attachmentWriteLock';
 
 const refreshSessionGitStats = vi.fn();
 const listSessionGitBranches = vi.fn();
@@ -24,8 +26,10 @@ const CODEX_CATALOG = { agents: [{ id: 'codex', label: 'Codex', runtime: 'codex'
   models: [{ id: 'gpt-5.6-sol', label: 'GPT-5.6-Sol', default: true }, { id: 'gpt-5.5', label: 'GPT-5.5' }],
   reasoningLevels: ['low', 'medium', 'high', 'xhigh'] }] };
 const catalogFetch = vi.fn();
+const gitStatusFetch = vi.fn();
 let lastTerminalChatProps = null;
 let lastConversationViewProps = null;
+let crashingConversationSessionId = null;
 let lastStatusBarProps = null;
 const structuredSendMessage = vi.fn();
 let structuredIsStreaming = false;
@@ -44,6 +48,7 @@ const enqueueServerFollowup = vi.fn();
 let structuredControlState = { sessionId: null, generation: 0, latestSeq: 0, events: [], truncated: false };
 const structuredInterrupt = vi.fn();
 let structuredIsInterrupting = false;
+let structuredContextUsage = null;
 let structuredControlError = '';
 
 vi.mock('../hooks/useServerFollowupQueue', () => ({ useServerFollowupQueue: () => mockServerQueue }));
@@ -68,7 +73,14 @@ vi.mock('../contexts/TerminalSessionContext', () => ({
 
 vi.mock('../utils/api', async importOriginal => {
   const actual = await importOriginal();
-  return { ...actual, apiFetch: (url, ...rest) => (String(url).startsWith('/api/agent/catalog') ? catalogFetch(url) : actual.apiFetch(url, ...rest)) };
+  return {
+    ...actual,
+    apiFetch: (url, ...rest) => {
+      if (String(url).startsWith('/api/agent/catalog')) return catalogFetch(url);
+      if (String(url).startsWith('/api/workspace/git/status')) return gitStatusFetch(url);
+      return actual.apiFetch(url, ...rest);
+    },
+  };
 });
 
 vi.mock('../contexts/AutocorrectContext', () => ({
@@ -97,7 +109,8 @@ vi.mock('./TerminalChat', () => ({
 vi.mock('./DesktopConversationView', () => ({
   DesktopConversationView: (props) => {
     lastConversationViewProps = props;
-    return <div data-testid="desktop-conversation-view" />;
+    if (props.sessionId && props.sessionId === crashingConversationSessionId) throw new Error('synthetic pane crash');
+    return <div data-testid="desktop-conversation-view" data-session-id={props.sessionId} />;
   }
 }));
 
@@ -157,6 +170,7 @@ vi.mock('./DesktopStatusBar', () => ({
       ) : null}
       <button type="button" disabled={props.composerDisabled} onClick={() => props.onComposerSubmit?.(props.composerValue)}>Send composer</button>
       {props.composerSecondaryAction}
+      {props.contextControl}
     </div>);
   }
 }));
@@ -193,6 +207,7 @@ vi.mock('../hooks/useStructuredSession', () => ({
     sendMessage: structuredSendMessage,
     interrupt: structuredInterrupt,
     isInterrupting: structuredIsInterrupting, controlError: structuredControlError, controlState: structuredControlState,
+    contextUsage: structuredContextUsage,
     approve: vi.fn()
   }); }
 }));
@@ -241,6 +256,8 @@ function buildProps(overrides = {}) {
 }
 
 describe('TerminalPane', () => {
+  afterEach(() => vi.restoreAllMocks());
+
   beforeEach(() => {
     terminalChatSend.mockReset().mockReturnValue({ queued: false });
     setActiveEnvironment(null);
@@ -258,21 +275,25 @@ describe('TerminalPane', () => {
     updateStructuredSessionSelection.mockReset().mockResolvedValue({});
     updateStructuredSessionAccess.mockReset().mockResolvedValue({});
     catalogFetch.mockReset().mockResolvedValue({ ok: true, json: async () => CODEX_CATALOG });
+    gitStatusFetch.mockReset().mockResolvedValue({ ok: false, status: 400, json: async () => null });
     window.localStorage.clear();
     lastTerminalChatProps = null;
-    lastConversationViewProps = null; lastStatusBarProps = null;
+    lastConversationViewProps = null; lastStatusBarProps = null; crashingConversationSessionId = null;
     structuredIsStreaming = false; structuredPendingApproval = null; structuredConnectionState = 'online'; structuredRequiresCleanup = false; lastStructuredOptions = null;
     browserReviewRequests = []; lastBrowserReviewOptions = null; decideBrowserReview.mockReset();
     structuredSendMessage.mockReset().mockResolvedValue({ accepted: true });
     lastContextProps = null; structuredControlState = { sessionId: null, generation: 0, latestSeq: 0, events: [], truncated: false };
-    structuredInterrupt.mockReset().mockResolvedValue({ accepted: true }); structuredIsInterrupting = false; structuredControlError = '';
+    structuredInterrupt.mockReset().mockResolvedValue({ accepted: true }); structuredIsInterrupting = false; structuredControlError = ''; structuredContextUsage = null;
     listSessionGitBranches.mockResolvedValue({ currentBranch: 'main', branches: ['main', 'feature/ui'] });
   });
 
-  it('opens the shared browser from beside the session name and reflects whether it is visible', () => {
+  it('opens the shared browser from More pane actions and reflects whether it is visible', () => {
     const onToggleBrowser = vi.fn();
     const props = buildProps({ showBrowser: false, onToggleBrowser });
     const { rerender } = render(<TerminalPane {...props} />);
+    const more = screen.getByRole('button', { name: 'More pane actions' });
+    expect(more.closest('[aria-label="Pane controls"]')).toBeInTheDocument();
+    fireEvent.click(more);
     const button = screen.getByRole('button', { name: 'Toggle browser pane' });
     expect(button.closest('[aria-label="Pane controls"]')).toBeInTheDocument();
     expect(button).toHaveAttribute('title', 'Browser');
@@ -280,8 +301,10 @@ describe('TerminalPane', () => {
     fireEvent.click(button);
     expect(onToggleBrowser).toHaveBeenCalledTimes(1);
     expect(terminalChatSend).not.toHaveBeenCalled();
+    expect(screen.queryByRole('group', { name: 'More pane actions' })).not.toBeInTheDocument();
     rerender(<TerminalPane {...props} showBrowser />);
-    expect(button).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(more);
+    expect(screen.getByRole('button', { name: 'Toggle browser pane' })).toHaveAttribute('aria-pressed', 'true');
   });
 
   it('shows the PTY identity, live cwd and honest connection status without replacing the terminal host', async () => {
@@ -342,15 +365,18 @@ describe('TerminalPane', () => {
     const props = buildProps({ pane: { id: 'pane-find', sessionId: id }, isActive: false, onFindInThread,
       sessions: [{ id, runtime: 'v4', title: 'Review', cwd: '/repo' }] });
     render(<TerminalPane {...props} />);
+    const more = screen.getByRole('button', { name: 'More pane actions' });
+    fireEvent.click(more);
     const trigger = screen.getByRole('button', { name: 'Find in thread', exact: true });
     fireEvent.click(trigger);
     expect(props.onFocus).toHaveBeenCalledWith('pane-find');
-    expect(onFindInThread).toHaveBeenCalledWith('pane-find', id, trigger);
+    expect(onFindInThread).toHaveBeenCalledWith('pane-find', id, more);
     expect(props.onFocus.mock.invocationCallOrder[0]).toBeLessThan(onFindInThread.mock.invocationCallOrder[0]);
   });
 
   it('does not offer Find in thread for a plain terminal', () => {
     render(<TerminalPane {...buildProps({ onFindInThread: vi.fn() })} />);
+    fireEvent.click(screen.getByRole('button', { name: 'More pane actions' }));
     expect(screen.queryByRole('button', { name: 'Find in thread', exact: true })).not.toBeInTheDocument();
   });
 
@@ -416,24 +442,38 @@ describe('TerminalPane', () => {
   });
 
   it('lets agent chats choose how much they may do without asking', async () => {
-    const accessChoices = (sessionId, session) => {
+    const openAccess = async (sessionId, session) => {
       const view = render(<TerminalPane {...buildProps({ pane: { id: 'pane-1', sessionId }, sessions: [{ id: sessionId, title: 'Fix it', cwd: '/repo', ...session }] })} />);
       const host = render(lastStatusBarProps.composerSecondaryAction);
-      const controls = within(host.container);
-      const trigger = controls.getByRole('button', { name: 'Access' });
-      fireEvent.click(trigger);
-      const choices = controls.getAllByRole('menuitemradio').map(item => item.querySelector('span span').textContent);
-      return { view, host, controls, trigger: trigger.textContent, choices };
+      const chip = within(host.container).queryByRole('button', { name: 'Access' });
+      fireEvent.click(await within(host.container).findByRole('button', { name: / model / }));
+      const group = screen.getByRole('radiogroup', { name: 'Access' });
+      const choices = within(group).getAllByRole('radio').map(choice => [choice.textContent, choice.getAttribute('aria-checked')]);
+      return { view, host, group, chip: chip?.textContent ?? null, choices };
     };
-    const claude = accessChoices('ss-claude', { aiType: 'claude' });
-    fireEvent.click(claude.controls.getAllByRole('menuitemradio')[2]);
-    expect([claude.trigger, claude.choices, updateStructuredSessionAccess.mock.calls]).toEqual([
-      'Auto-edit', ['Supervised', 'Auto-edit', 'Full access'], [['ss-claude', 'full']],
+    const claude = await openAccess('ss-claude', { aiType: 'claude' });
+    fireEvent.click(within(claude.group).getByRole('radio', { name: 'Full access' }));
+    expect([claude.chip, claude.choices, updateStructuredSessionAccess.mock.calls]).toEqual([
+      null, [['Supervised', 'false'], ['Auto-edit', 'true'], ['Full access', 'false']], [['ss-claude', 'full']],
     ]);
     claude.host.unmount(); claude.view.unmount();
-    const codex = accessChoices('ss-codex', { runtime: 'codex', accessMode: 'supervised' });
-    expect([codex.trigger, codex.choices, screen.queryByRole('button', { name: 'Launch permissions unavailable' })]).toEqual([
-      'Supervised', ['Supervised', 'Auto-edit', 'Full access'], null,
+    const codex = await openAccess('ss-codex', { runtime: 'codex', accessMode: 'supervised' });
+    expect([codex.chip, codex.choices.map(([, checked]) => checked), screen.queryByRole('button', { name: 'Launch permissions unavailable' })]).toEqual([
+      'Supervised', ['true', 'false', 'false'], null,
+    ]);
+  });
+
+  it('puts context usage on the send ring, opens V4 context from the composer, and leaves session context to plain terminals', () => {
+    structuredContextUsage = { contextTokens: 188000, contextWindow: 200000 };
+    const codex = render(<TerminalPane {...buildProps({ pane: { id: 'pane-1', sessionId: 'ss-ring' }, sessions: [{ id: 'ss-ring', runtime: 'codex', title: 'Ring', cwd: '/repo' }] })} />);
+    const codexBar = [lastStatusBarProps.composerContext?.tone, lastStatusBarProps.showSessionContext, lastStatusBarProps.contextControl ?? null];
+    codex.unmount();
+    const v4 = render(<TerminalPane {...buildProps({ pane: { id: 'pane-1', sessionId: 'ss-ring-v4' }, sessions: [{ id: 'ss-ring-v4', runtime: 'v4', title: 'Ring', cwd: '/repo' }] })} />);
+    const v4Bar = [lastStatusBarProps.composerContext?.tone, lastStatusBarProps.showSessionContext, lastContextProps?.usage?.tone];
+    v4.unmount();
+    render(<TerminalPane {...buildProps()} />);
+    expect([codexBar, v4Bar, [lastStatusBarProps.composerContext ?? null, lastStatusBarProps.showSessionContext]]).toEqual([
+      ['critical', false, null], ['critical', false, 'critical'], [null, true],
     ]);
   });
 
@@ -506,7 +546,7 @@ describe('TerminalPane', () => {
     const session = { id: 'ss-desktop-attachment-conflict-review', runtime: 'codex', cwd: '/work/project' };
     render(<TerminalPane {...buildProps({ pane: { id: 'pane-1', sessionId: session.id }, sessions: [session] })} />);
     fireEvent.change(screen.getByLabelText('Command composer'), { target: { value: 'Keep this message' } });
-    act(() => lastStatusBarProps.onComposerAttachmentAdd({ name: 'mine.txt', path: '/work/project/mine.txt' }));
+    await act(async () => { lastStatusBarProps.onComposerAttachmentAdd({ name: 'mine.txt', path: '/work/project/mine.txt' }); });
     const key = Object.keys(localStorage).find(value => value.includes('composerFiles:') && value.includes(session.id));
     const saved = JSON.stringify({ version: 1, sessionId: session.id, items: [{ name: 'saved.txt', path: '/work/project/saved.txt' }] });
     localStorage.setItem(key, saved);
@@ -523,19 +563,76 @@ describe('TerminalPane', () => {
     act(() => clearTokens(true));
   });
 
-  it('sends plan-mode messages as plans and implements a finished plan here or in a new thread', async () => {
+  it('does not send stale desktop file selections when another tab wins the lock first', async () => {
+    setUser({ id: 'desktop-attachment-send-lock' });
+    const session = { id: 'ss-desktop-attachment-send-lock', runtime: 'codex', cwd: '/work/project' };
+    render(<TerminalPane {...buildProps({ pane: { id: 'pane-1', sessionId: session.id }, sessions: [session] })} />);
+    fireEvent.change(screen.getByLabelText('Command composer'), { target: { value: 'Keep this message' } });
+    await act(async () => { lastStatusBarProps.onComposerAttachmentAdd({ name: 'mine.txt', path: '/work/project/mine.txt' }); });
+    let release;
+    withAttachmentWriteLock.mockImplementationOnce(action => new Promise(resolve => { release = () => resolve(action()); }));
+    let sending;
+    act(() => { sending = lastStatusBarProps.onComposerSubmit('Keep this message'); });
+    expect(structuredSendMessage).not.toHaveBeenCalled();
+    await act(async () => {});
+    const key = Object.keys(localStorage).find(value => value.includes('composerFiles:') && value.includes(session.id));
+    localStorage.setItem(key, JSON.stringify({ version: 1, sessionId: session.id, items: [{ name: 'theirs.txt', path: '/work/project/theirs.txt' }] }));
+    await act(async () => { release(); await sending; });
+    expect(structuredSendMessage).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Command composer')).toHaveValue('Keep this message');
+    expect(lastStatusBarProps.composerAttachments).toEqual([{ name: 'mine.txt', path: '/work/project/mine.txt' }]);
+    expect(screen.getByRole('alert')).toHaveTextContent('changed in another tab');
+    act(() => clearTokens(true));
+  });
+
+  it('keeps a desktop draft if the conversation stops streaming while file validation waits', async () => {
+    setUser({ id: 'desktop-attachment-route-change' });
+    structuredIsStreaming = true;
+    mockServerQueue = { ...unavailableServerQueue(), status: 'available', snapshot: { revision: 1, mode: 'running', order: [] } };
+    const session = { id: 'ss-desktop-attachment-route-change', runtime: 'codex', cwd: '/work/project' };
+    const props = buildProps({ pane: { id: 'pane-1', sessionId: session.id }, sessions: [session] });
+    const view = render(<TerminalPane {...props} />);
+    fireEvent.change(screen.getByLabelText('Command composer'), { target: { value: 'Keep this message' } });
+    await act(async () => { lastStatusBarProps.onComposerAttachmentAdd({ name: 'mine.txt', path: '/work/project/mine.txt' }); });
+    let release, sending;
+    withAttachmentWriteLock.mockImplementationOnce(action => new Promise(resolve => { release = () => resolve(action()); }));
+    act(() => { sending = lastStatusBarProps.onComposerSubmit('Keep this message'); });
+    structuredIsStreaming = false;
+    view.rerender(<TerminalPane {...props} fontSize={15} />);
+    await act(async () => { release(); await sending; });
+    expect(structuredSendMessage).not.toHaveBeenCalled();
+    expect(enqueueServerFollowup).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Command composer')).toHaveValue('Keep this message');
+    expect(lastConversationViewProps.conversationNotice).toMatch(/conversation or file selection changed while preparing/i);
+    act(() => clearTokens(true));
+  });
+
+  it('keeps Plan and Stash clutter out of the composer while still implementing plans here or in a new thread', async () => {
     const onStartThreadWithPrompt = vi.fn();
     const session = { id: 'ss-plan', aiType: 'claude', title: 'Search', cwd: '/work', model: 'sonnet' };
     render(<TerminalPane {...buildProps({ pane: { id: 'pane-1', sessionId: 'ss-plan' }, sessions: [session], onStartThreadWithPrompt })} />);
     const controls = within(render(lastStatusBarProps.composerSecondaryAction).container);
-    fireEvent.click(controls.getByRole('button', { name: 'Plan mode' }));
-    await act(async () => { await lastStatusBarProps.onComposerSubmit('Add search'); });
+    expect(controls.queryByRole('button', { name: 'Plan mode' })).not.toBeInTheDocument();
+    expect(controls.queryByRole('button', { name: 'Stashed drafts' })).not.toBeInTheDocument();
     await act(async () => { await lastConversationViewProps.onImplementPlan('1. Index'); });
     lastConversationViewProps.onImplementPlanInNewThread('1. Index');
     expect([structuredSendMessage.mock.calls.map(call => call[0]), onStartThreadWithPrompt.mock.calls]).toEqual([
-      ['[Plan] Add search', 'Implement the plan above.'],
+      ['Implement the plan above.'],
       [['Implement this plan:\n\n1. Index', session]],
     ]);
+  });
+
+  it('shows why implementing a plan failed and ignores a second request while one is in flight', async () => {
+    const session = { id: 'ss-plan-fail', aiType: 'claude', title: 'Search', cwd: '/work', model: 'sonnet' };
+    render(<TerminalPane {...buildProps({ pane: { id: 'pane-1', sessionId: 'ss-plan-fail' }, sessions: [session] })} />);
+    let reject;
+    structuredSendMessage.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+    let first;
+    act(() => { first = lastConversationViewProps.onImplementPlan('1. Index'); });
+    await act(async () => { await lastConversationViewProps.onImplementPlan('1. Index'); });
+    expect(structuredSendMessage).toHaveBeenCalledTimes(1);
+    await act(async () => { reject(new Error('Agent is offline.')); await first; });
+    expect(lastConversationViewProps.conversationNotice).toBe('Agent is offline.');
   });
 
   it('queues a message sent while the agent is replying and sends it when the reply ends', async () => {
@@ -725,6 +822,7 @@ describe('TerminalPane', () => {
     for (const text of ['First queued', 'Second queued']) {
       fireEvent.change(screen.getByLabelText('Command composer'), { target: { value: text } });
       fireEvent.click(screen.getByRole('button', { name: 'Send composer' }));
+      await waitFor(() => expect(screen.getAllByRole('status', { name: 'Queued message' }).some(node => node.textContent.includes(text))).toBe(true));
     }
     structuredIsStreaming = false;
     view.rerender(<TerminalPane {...props} fontSize={15} />);
@@ -799,8 +897,10 @@ describe('TerminalPane', () => {
     const view = render(<TerminalPane {...props} />);
     fireEvent.change(screen.getByLabelText('Command composer'), { target: { value: 'First queued' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send composer' }));
+    await waitFor(() => expect(screen.getByRole('status', { name: 'Queued message' })).toHaveTextContent('First queued'));
     fireEvent.change(screen.getByLabelText('Command composer'), { target: { value: 'Second queued' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send composer' }));
+    await waitFor(() => expect(screen.getAllByRole('status', { name: 'Queued message' })).toHaveLength(2));
     structuredIsStreaming = false;
     view.rerender(<TerminalPane {...props} fontSize={15} />);
     await waitFor(() => expect(structuredSendMessage).toHaveBeenCalledTimes(1));
@@ -880,7 +980,7 @@ describe('TerminalPane', () => {
     const view = render(<TerminalPane {...buildProps({ pane: { id: 'pane-1', sessionId: 'ss-broker' },
       sessions: [{ id: 'ss-broker', runtime: 'codex', title: 'Project review' }] })} />);
     await screen.findByTestId('desktop-conversation-view');
-    expect(lastBrowserReviewOptions).toEqual({ sessionId: 'ss-broker', enabled: true, canDecide: true });
+    expect(lastBrowserReviewOptions).toEqual({ sessionId: 'ss-broker', enabled: true, canDecide: true, busy: true });
     expect(view.container.querySelector('.ph-status')).toHaveTextContent('Waiting for approval');
     expect(lastConversationViewProps).toMatchObject({ browserApprovals: browserReviewRequests, onBrowserApprove: decideBrowserReview });
     expect(lastStatusBarProps.onInterrupt).toBe(structuredInterrupt);
@@ -1178,11 +1278,11 @@ describe('TerminalPane', () => {
 
   it('hides the fullscreen button when there is only one selectable session', () => {
     render(<TerminalPane {...buildProps()} />);
-
+    fireEvent.click(screen.getByRole('button', { name: 'More pane actions' }));
     expect(screen.queryByTitle('Fullscreen')).not.toBeInTheDocument();
   });
 
-  it('shows the fullscreen button when multiple selectable sessions exist', () => {
+  it('shows the fullscreen button inside More pane actions when multiple selectable sessions exist', () => {
     render(<TerminalPane {...buildProps({
       sessions: [
         {
@@ -1201,7 +1301,7 @@ describe('TerminalPane', () => {
         }
       ]
     })} />);
-
+    fireEvent.click(screen.getByRole('button', { name: 'More pane actions' }));
     expect(screen.getByTitle('Fullscreen')).toBeInTheDocument();
   });
   it('renders remote observer terminal and composer as read only', async () => {
@@ -1267,7 +1367,7 @@ describe('TerminalPane', () => {
     const { rerender } = render(<TerminalPane {...props} />);
     fireEvent.change(screen.getByLabelText('Command composer'), { target: { value: 'Keep main desktop draft' } });
     fireEvent.click(screen.getByRole('button', { name: 'Open follow-up queue' }));
-    expect(screen.getByRole('dialog', { name: 'Follow-up queue' })).toHaveTextContent('ss-queue');
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Follow-up queue' })).toHaveTextContent('ss-queue'));
     expect(screen.getByLabelText('Command composer')).toHaveValue('Keep main desktop draft');
     fireEvent.click(screen.getByRole('button', { name: 'Close queue' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -1400,42 +1500,77 @@ describe('TerminalPane', () => {
     expect(structuredInterrupt).not.toHaveBeenCalled();
   });
 
-  it('toggles T3-style thread details and opens a terminal drawer in the thread folder', async () => {
+  it('opens thread details as a non-obscuring popover from the Branch/±diff trigger and opens a terminal drawer in the thread folder', async () => {
     createSession.mockReset().mockResolvedValue({ id: 'pty-drawer' });
     updateThreadMetadata.mockImplementation((_id, patch) => Promise.resolve({ ...patch }));
+    gitStatusFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        branch: 'feat/calm-header',
+        files: [{ path: 'src/app.js', added: 18, removed: 4 }],
+      }),
+    });
     const id = 'ss-drawer';
-    const original = window.matchMedia;
-    const toggleSequence = (wide, active = true) => {
-      window.matchMedia = query => ({ matches: wide && query === '(min-width: 1280px)', media: query, addEventListener() {}, removeEventListener() {} });
-      const view = render(<TerminalPane {...buildProps({ pane: { id: 'pane-1', sessionId: id }, sessionAiTypes: {}, isActive: active,
-        sessions: [{ id, aiType: 'claude', cwd: '/repo/current', title: 'Chat', isActive: true }] })} />);
-      const details = screen.getByRole('button', { name: 'Toggle thread details panel' });
-      const shown = () => screen.queryByRole('complementary', { name: 'Thread details' })?.className ?? null;
-      const visibility = [shown()];
-      fireEvent.click(details);
-      visibility.push(shown());
-      fireEvent.click(details);
-      visibility.push(shown());
-      view.unmount();
-      return visibility;
-    };
-    try {
-      expect([toggleSequence(true), toggleSequence(false), toggleSequence(true, false)]).toEqual([
-        ['thread-details-card', null, 'thread-details-card'],
-        [null, 'thread-details-card thread-details-floating', null],
-        [null, null, null],
-      ]);
-    } finally {
-      window.matchMedia = original;
-    }
-    render(<TerminalPane {...buildProps({ pane: { id: 'pane-1', sessionId: id }, sessionAiTypes: {},
-      sessions: [{ id, aiType: 'claude', cwd: '/repo/current', title: 'Chat', isActive: true }] })} />);
+    const view = render(<TerminalPane {...buildProps({
+      pane: { id: 'pane-1', sessionId: id },
+      sessionAiTypes: {},
+      canSplit: true,
+      canClose: true,
+      showPreview: true,
+      onMinimizeMainTerminal: vi.fn(),
+      sessions: [
+        { id, aiType: 'claude', cwd: '/repo/current', title: 'Chat', isActive: true },
+        { id: 'ss-second', aiType: 'claude', cwd: '/repo/current', title: 'Second', isActive: true },
+      ],
+    })} />);
+
+    // Default closed so it never obscures the conversation
+    expect(screen.queryByRole('complementary', { name: 'Thread details' })).toBeNull();
+
+    // Branch + diff summary appears on the compact header trigger
+    const detailsTrigger = screen.getByRole('button', { name: 'Toggle thread details panel' });
+    await waitFor(() => expect(detailsTrigger).toHaveTextContent('feat/calm-header'));
+    expect(detailsTrigger).toHaveTextContent('+18');
+    expect(detailsTrigger).toHaveTextContent('−4');
+
+    // Opens anchored popover, Escape closes and restores focus
+    fireEvent.click(detailsTrigger);
+    const popover = screen.getByRole('complementary', { name: 'Thread details' });
+    expect(popover).toHaveClass('thread-details-card', 'thread-details-popover');
+    expect(detailsTrigger).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.keyDown(popover, { key: 'Escape' });
+    expect(screen.queryByRole('complementary', { name: 'Thread details' })).toBeNull();
+    expect(detailsTrigger).toHaveFocus();
+
+    // Outside click also closes the popover
+    fireEvent.click(detailsTrigger);
+    expect(screen.getByRole('complementary', { name: 'Thread details' })).toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole('complementary', { name: 'Thread details' })).toBeNull();
+
+    // Secondary actions live cleanly in More pane actions while Close pane stays at the end
+    expect(screen.getByRole('button', { name: 'Close pane' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Split horizontally' })).toBeNull();
+    const more = screen.getByRole('button', { name: 'More pane actions' });
+    fireEvent.click(more);
+    const moreMenu = screen.getByRole('group', { name: 'More pane actions' });
+    expect(within(moreMenu).getByRole('button', { name: 'Reconnect terminal' })).toBeInTheDocument();
+    expect(within(moreMenu).getByRole('button', { name: 'Split horizontally' })).toBeInTheDocument();
+    expect(within(moreMenu).getByRole('button', { name: 'Split vertically' })).toBeInTheDocument();
+    expect(within(moreMenu).getByRole('button', { name: 'Minimize terminal' })).toBeInTheDocument();
+    expect(within(moreMenu).getByRole('button', { name: 'Fullscreen' })).toBeInTheDocument();
+    fireEvent.keyDown(moreMenu, { key: 'Escape' });
+    expect(screen.queryByRole('group', { name: 'More pane actions' })).toBeNull();
+    expect(more).toHaveFocus();
+
+    // Terminal drawer toggle stays directly accessible
     expect(screen.queryByRole('region', { name: 'Thread terminal' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Toggle terminal drawer' }));
     const drawer = await screen.findByRole('region', { name: 'Thread terminal' });
     await waitFor(() => expect(drawer.querySelector('[data-testid="terminal-chat"]')).toHaveAttribute('data-session-id', 'pty-drawer'));
     expect(createSession.mock.calls).toEqual([[{ cwd: '/repo/current', title: 'Terminal', select: false, requestId: expect.stringMatching(/^[0-9a-f-]{36}$/), companionOf: id }]]);
     expect(updateThreadMetadata).toHaveBeenCalledWith('pty-drawer', { companionOf: id });
+    view.unmount();
   });
 
   it('lets a failed terminal restore be retried without creating a new terminal', async () => {
@@ -1452,6 +1587,65 @@ describe('TerminalPane', () => {
     await waitFor(() => expect(restoreSession).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(drawer.querySelector('[data-testid="terminal-chat"]')).toHaveAttribute('data-session-id', 'pty-ended'));
     expect(createSession).not.toHaveBeenCalled();
+  });
+
+  it('opens a thread started in Orchestra on the canvas, even when the choice is saved after the pane opens', async () => {
+    const id = 'ss-orchestra-started';
+    localStorage.removeItem('terminalV4OrchestraView');
+    render(<TerminalPane {...buildProps({ pane: { id: 'pane-1', sessionId: id }, sessionAiTypes: {},
+      sessions: [{ id, runtime: 'codex', cwd: '/repo/current', title: 'Chat', isActive: true }] })} />);
+    expect(screen.queryByRole('region', { name: 'Orchestra canvas' })).not.toBeInTheDocument();
+    act(() => writeOrchestraView(id, true));
+    expect(await screen.findByRole('region', { name: 'Orchestra canvas' })).toBeInTheDocument();
+  });
+
+  it('switches a Codex thread to the Orchestra canvas and remembers it per thread', async () => {
+    const id = 'ss-orchestra-codex';
+    localStorage.removeItem('terminalV4OrchestraView');
+    render(<TerminalPane {...buildProps({ pane: { id: 'pane-1', sessionId: id }, sessionAiTypes: {},
+      sessions: [{ id, runtime: 'codex', cwd: '/repo/current', title: 'Chat', isActive: true }] })} />);
+    const toggle = screen.getByRole('button', { name: 'Orchestra' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(toggle);
+    expect(await screen.findByRole('region', { name: 'Orchestra canvas' })).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem('terminalV4OrchestraView'))).toEqual({ [id]: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Orchestra' }));
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Orchestra canvas' })).not.toBeInTheDocument());
+    expect(JSON.parse(localStorage.getItem('terminalV4OrchestraView'))).toEqual({ [id]: false });
+  });
+
+  describe('render-crash isolation', () => {
+    const structured = id => ({ id, runtime: 'codex', cwd: '/repo/current', title: id, isActive: true });
+    const sessions = [structured('ss-crash'), structured('ss-sibling'), structured('ss-recovered')];
+    const paneProps = (id, overrides = {}) => buildProps({ pane: { id: `pane-${id}`, sessionId: id }, sessionAiTypes: {}, sessions, ...overrides });
+
+    it('keeps a sibling pane running when one pane throws while rendering', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      crashingConversationSessionId = 'ss-crash';
+      render(<><TerminalPane {...paneProps('ss-crash')} /><TerminalPane {...paneProps('ss-sibling')} /></>);
+      expect(await screen.findByRole('alert')).toHaveTextContent('Unable to display pane');
+      expect((await screen.findAllByTestId('desktop-conversation-view')).map(node => node.getAttribute('data-session-id'))).toEqual(['ss-sibling']);
+    });
+
+    it('shows the pane again once it is pointed at a different conversation', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      crashingConversationSessionId = 'ss-crash';
+      const view = render(<TerminalPane {...paneProps('ss-crash')} />);
+      expect(await screen.findByRole('alert')).toHaveTextContent('Unable to display pane');
+      view.rerender(<TerminalPane {...paneProps('ss-recovered')} />);
+      expect(await screen.findByTestId('desktop-conversation-view')).toHaveAttribute('data-session-id', 'ss-recovered');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('contains a mobile conversation crash and recovers when the active conversation changes', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      crashingConversationSessionId = 'ss-crash';
+      const view = render(<MobileShell sessions={sessions} activeSessionId="ss-crash" projectInfo={{ cwd: '/synthetic' }} />);
+      expect(await screen.findByRole('alert')).toHaveTextContent('Unable to display conversation');
+      view.rerender(<MobileShell sessions={sessions} activeSessionId="ss-recovered" projectInfo={{ cwd: '/synthetic' }} />);
+      expect(await screen.findByTestId('desktop-conversation-view')).toHaveAttribute('data-session-id', 'ss-recovered');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
   });
 
   it('keeps a working terminal visible when adding a second one fails', async () => {
@@ -1515,6 +1709,17 @@ describe('TerminalPane', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^Claude Code model Sonnet/ }));
     fireEvent.click(screen.getByRole('option', { name: 'Opus' }));
     await waitFor(() => expect(updateStructuredSessionSelection.mock.calls).toEqual([[id, { model: 'opus', reasoning: 'high' }]]));
+  });
+
+  it.each(['agy', 'gemini', 'opencode', 'grok'])('lets structured %s chats change models from the desktop composer', async agentId => {
+    catalogFetch.mockResolvedValue({ ok: true, json: async () => ({ agents: [{ id: agentId, label: 'Test CLI', available: true,
+      capabilities: { structured: true }, models: [{ id: 'old-model', label: 'Old model' }, { id: 'new-model', label: 'New model' }] }] }) });
+    const id = `ss-${agentId}-select`;
+    render(<TerminalPane {...buildProps({ pane: { id: 'pane-1', sessionId: id }, sessionAiTypes: {},
+      sessions: [{ id, aiType: agentId.toUpperCase(), cwd: '/repo/current', model: 'old-model', isActive: true }] })} />);
+    fireEvent.click(await screen.findByRole('button', { name: /^Test CLI model Old model/ }));
+    fireEvent.click(screen.getByRole('option', { name: 'New model' }));
+    await waitFor(() => expect(updateStructuredSessionSelection.mock.calls).toEqual([[id, { model: 'new-model', reasoning: null }]]));
   });
 
   describe('active Codex composer controls', () => {
@@ -1633,20 +1838,10 @@ describe('TerminalPane', () => {
       expect(updateStructuredSessionSelection).toHaveBeenCalledTimes(1);
     });
 
-    it('opens a new chat for another project without touching the current conversation', async () => {
-      const { props } = renderCodex('ss-codex-project');
-      fireEvent.change(screen.getByLabelText('Command composer'), { target: { value: 'Unsent draft' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Project' }));
-      expect(screen.getByText('New chat in project')).toBeInTheDocument();
-      fireEvent.click(screen.getByRole('menuitemradio', { name: /Other project/ }));
-      fireEvent.click(screen.getByRole('button', { name: 'Project' }));
-      fireEvent.click(screen.getByRole('menuitem', { name: 'Browse for project folder' }));
-      expect(props.onStartProjectChat.mock.calls).toEqual([['/repo/other'], [null]]);
-      expect(props.onStartWorkspaceTask).not.toHaveBeenCalled();
-      expect(structuredInterrupt).not.toHaveBeenCalled();
-      expect(structuredSendMessage).not.toHaveBeenCalled();
-      expect(updateStructuredSessionSelection).not.toHaveBeenCalled();
-      expect(screen.getByLabelText('Command composer')).toHaveValue('Unsent draft');
+    it('keeps the project switcher out of an active thread composer', async () => {
+      renderCodex('ss-codex-project');
+      await modelTrigger();
+      expect(screen.queryByRole('button', { name: 'Project' })).not.toBeInTheDocument();
     });
   });
 });

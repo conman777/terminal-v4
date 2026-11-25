@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { WorkspaceToolsButton } from './WorkspaceToolsButton';
 import { useState } from 'react';
 
@@ -16,6 +16,13 @@ vi.mock('./FileTransferPanel',()=>({FileTransferPanel:({workspacePath})=><p>Tran
 vi.mock('./CollaborationPanel',()=>({CollaborationPanel:({sessionId})=><p>Share session: {sessionId}</p>}));
 vi.mock('./SessionReplayPanel',()=>({SessionReplayPanel:({sessionId})=><p>Replay session: {sessionId}</p>}));
 vi.mock('./WorkspaceRewindPanel', () => ({ WorkspaceRewindPanel: () => <p>Rewind workspace</p> }));
+vi.mock('./FileManager', () => ({
+  FileManager: ({ embedded, isOpen, initialPath, sessionId, onNavigateTerminal }) => (
+    <div data-testid="embedded-file-manager" data-embedded={String(Boolean(embedded))} data-open={String(Boolean(isOpen))} data-path={initialPath} data-session={sessionId || ''}>
+      <button type="button" onClick={() => onNavigateTerminal?.(`${initialPath}/src`)}>Navigate terminal to folder</button>
+    </div>
+  ),
+}));
 describe('WorkspaceToolsButton', () => {
   it('reads the latest completed response when navigation opens the tools', () => {
     let response = 'Earlier answer';
@@ -47,14 +54,14 @@ describe('WorkspaceToolsButton', () => {
     expect(trigger).toHaveAttribute('title', 'Open project Git');
   });
 
-  it('routes Git, history, task and learning actions with current workspace context', () => {
+  it('routes Git, history, task and learning actions with current workspace context', async () => {
     const onStartTask = vi.fn();
     const onSelectSession = vi.fn();
     const onInsertPrompt = vi.fn();
     render(<WorkspaceToolsButton workspacePath="/project" currentSessionId="parent-session" latestAssistantText="Actual response"
       onStartTask={onStartTask} onSelectSession={onSelectSession} onInsertPrompt={onInsertPrompt} />);
     fireEvent.click(screen.getByRole('button', { name: 'Workspace tools' }));
-    fireEvent.click(screen.getByText('Open managed task'));
+    fireEvent.click(await screen.findByText('Open managed task'));
     expect(onStartTask).toHaveBeenCalledWith('/worktree');
     fireEvent.click(screen.getByRole('button', { name: 'Workspace tools' }));
     fireEvent.click(screen.getByRole('tab', { name: 'History' }));
@@ -62,7 +69,7 @@ describe('WorkspaceToolsButton', () => {
     expect(onSelectSession).toHaveBeenCalledWith('saved-session');
     fireEvent.click(screen.getByRole('button', { name: 'Workspace tools' }));
     fireEvent.click(screen.getByRole('tab', { name: 'Tasks & schedules' }));
-    expect(screen.getByText('Task parent: parent-session')).toBeInTheDocument();
+    expect(await screen.findByText('Task parent: parent-session')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('tab', { name: 'Learning' }));
     fireEvent.click(screen.getByText('Actual response'));
     expect(onInsertPrompt).toHaveBeenCalledWith('reviewable prompt');
@@ -80,16 +87,16 @@ describe('WorkspaceToolsButton', () => {
     expect(trigger).toHaveFocus();
   });
 
-  it('retains an unsent task draft while switching tools and exposes only the active panel', () => {
+  it('retains an unsent task draft while switching tools and exposes only the active panel', async () => {
     render(<WorkspaceToolsButton workspacePath="/project" />);
     fireEvent.click(screen.getByRole('button', { name: 'Workspace tools' }));
     fireEvent.click(screen.getByRole('tab', { name: 'Tasks & schedules' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Task prompt' }), { target: { value: 'Keep this unsent task' } });
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Task prompt' }), { target: { value: 'Keep this unsent task' } });
     fireEvent.click(screen.getByRole('tab', { name: 'History' }));
     expect(screen.queryByRole('textbox', { name: 'Task prompt' })).not.toBeInTheDocument();
     expect(screen.getAllByRole('tabpanel')).toHaveLength(1);
     fireEvent.click(screen.getByRole('tab', { name: 'Tasks & schedules' }));
-    expect(screen.getByRole('textbox', { name: 'Task prompt' })).toHaveValue('Keep this unsent task');
+    expect(await screen.findByRole('textbox', { name: 'Task prompt' })).toHaveValue('Keep this unsent task');
     expect(screen.getByRole('tabpanel')).toHaveAccessibleName('Tasks & schedules');
   });
 
@@ -147,16 +154,16 @@ describe('WorkspaceToolsButton direct mobile tools', () => {
     expect(trigger).toHaveFocus();
   });
 
-  it('retains a task draft after navigating back to the index from a direct tool', () => {
+  it('retains a task draft after navigating back to the index from a direct tool', async () => {
     render(<WorkspaceToolsButton workspacePath="/project" initialTool="tasks" label="Project tasks" currentSessionId="parent-session" />);
     fireEvent.click(screen.getByRole('button', { name: 'Project tasks' }));
-    expect(screen.getByText('Task parent: parent-session')).toBeInTheDocument();
-    fireEvent.change(screen.getByRole('textbox', { name: 'Task prompt' }), { target: { value: 'Keep mobile draft' } });
+    expect(await screen.findByText('Task parent: parent-session')).toBeInTheDocument();
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Task prompt' }), { target: { value: 'Keep mobile draft' } });
     fireEvent.click(screen.getByRole('button', { name: 'All tools' }));
     fireEvent.click(screen.getByRole('tab', { name: 'History' }));
     fireEvent.click(screen.getByRole('button', { name: 'All tools' }));
     fireEvent.click(screen.getByRole('tab', { name: 'Tasks & schedules' }));
-    expect(screen.getByRole('textbox', { name: 'Task prompt' })).toHaveValue('Keep mobile draft');
+    expect(await screen.findByRole('textbox', { name: 'Task prompt' })).toHaveValue('Keep mobile draft');
   });
 
   it('falls back to the grouped index when the requested initial tool is unavailable', () => {
@@ -200,4 +207,102 @@ it('shows grouped tool navigation and restores focus when returning to the index
   expect(screen.getByRole('tab', { name: 'History' })).toHaveFocus();
   window.visualViewport.width = originalVisualWidth;
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth });
+});
+
+describe('Project tools beside the conversation', () => {
+  it('opens in the app side panel on desktop with segmented Changes/Files/Project navigation instead of a full-screen window', async () => {
+    const { registerWorkspaceToolsHost, useWorkspaceToolsRequest } = await import('../utils/workspaceToolsPanel');
+    const { WorkspaceToolsPanel } = await import('./WorkspaceToolsButton');
+    function Shell() {
+      const request = useWorkspaceToolsRequest();
+      return <>
+        <WorkspaceToolsButton iconOnly label="Project tools" workspacePath="/repo/app" initialTool="history" />
+        {request && <aside aria-label="Side panel"><WorkspaceToolsPanel request={request} /></aside>}
+      </>;
+    }
+    const unregister = registerWorkspaceToolsHost();
+    try {
+      render(<Shell />);
+      fireEvent.click(screen.getByRole('button', { name: 'Project tools' }));
+      const panel = screen.getByRole('complementary', { name: 'Side panel' });
+      const sectionList = within(panel).getByRole('tablist', { name: 'Inspector sections' });
+      const sections = within(sectionList).getAllByRole('tab').map(tab => [tab.textContent, tab.getAttribute('aria-selected')]);
+      const projectList = within(panel).getByRole('tablist', { name: 'Project tools' });
+      const projectTabs = within(projectList).getAllByRole('tab').map(tab => [tab.textContent, tab.getAttribute('aria-selected')]);
+      const modal = screen.queryByRole('dialog');
+      expect(within(panel).queryByRole('button', { name: 'Open Browser' })).toBeNull();
+      fireEvent.click(within(panel).getByRole('button', { name: 'Close tools' }));
+      expect([
+        modal,
+        sections,
+        projectTabs.find(([, selected]) => selected === 'true')?.[0],
+        projectTabs.map(([label]) => label),
+        screen.queryByRole('complementary', { name: 'Side panel' }),
+      ]).toEqual([
+        null,
+        [['Changes', 'false'], ['Files', 'false'], ['Project', 'true']],
+        'History',
+        ['Knowledge', 'Tasks', 'Rewind', 'History', 'Skills', 'Learning', 'Transfers', 'Share', 'Replays'],
+        null,
+      ]);
+    } finally { unregister(); }
+  });
+
+  it('mounts embedded FileManager for Files, supports initialTool routing, optional Browser action, and keyboard section switching', async () => {
+    const { WorkspaceToolsPanel } = await import('./WorkspaceToolsButton');
+    const onNavigateTerminal = vi.fn();
+    const onOpenBrowser = vi.fn();
+    const onClose = vi.fn();
+    const view = render(
+      <WorkspaceToolsPanel
+        onClose={onClose}
+        request={{
+          key: 1,
+          workspacePath: '/repo/app',
+          currentSessionId: 'session-42',
+          initialTool: 'files',
+          onNavigateTerminal,
+          onOpenBrowser,
+        }}
+      />
+    );
+
+    const sections = screen.getByRole('tablist', { name: 'Inspector sections' });
+    const filesTab = within(sections).getByRole('tab', { name: 'Files' });
+    expect(filesTab).toHaveAttribute('aria-selected', 'true');
+    const fm = await screen.findByTestId('embedded-file-manager');
+    expect(fm).toHaveAttribute('data-embedded', 'true');
+    expect(fm).toHaveAttribute('data-open', 'true');
+    expect(fm).toHaveAttribute('data-path', '/repo/app');
+    expect(fm).toHaveAttribute('data-session', 'session-42');
+    fireEvent.click(screen.getByRole('button', { name: 'Navigate terminal to folder' }));
+    expect(onNavigateTerminal).toHaveBeenCalledWith('/repo/app/src');
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Browser' }));
+    expect(onOpenBrowser).toHaveBeenCalledOnce();
+
+    fireEvent.keyDown(filesTab, { key: 'ArrowLeft' });
+    const changesTab = within(sections).getByRole('tab', { name: 'Changes' });
+    expect(changesTab).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByRole('button', { name: 'Open managed task' })).toBeInTheDocument();
+
+    view.rerender(
+      <WorkspaceToolsPanel
+        onClose={onClose}
+        request={{
+          key: 2,
+          workspacePath: '/repo/app',
+          currentSessionId: 'session-42',
+          initialTool: 'rewind',
+          onNavigateTerminal,
+          onOpenBrowser,
+        }}
+      />
+    );
+    expect(within(sections).getByRole('tab', { name: 'Project' })).toHaveAttribute('aria-selected', 'true');
+    const projectTabs = screen.getByRole('tablist', { name: 'Project tools' });
+    expect(within(projectTabs).getByRole('tab', { name: 'Rewind' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('Rewind workspace')).toBeInTheDocument();
+  });
 });
