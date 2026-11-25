@@ -33,7 +33,7 @@ const descriptions = {
   share: 'Share a conversation or a live terminal',
 };
 const TOOL_SECTIONS = {
-  git: [['changes', 'Changes'], ['rewind', 'Restore']],
+  git: [['changes', 'Git'], ['rewind', 'Restore']],
   history: [['conversations', 'Conversations'], ['replays', 'Replays']],
   memory: [['knowledge', 'Knowledge'], ['learning', 'Suggestions'], ['skills', 'Skills']],
 };

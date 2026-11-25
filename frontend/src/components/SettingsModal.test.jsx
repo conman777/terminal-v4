@@ -148,20 +148,18 @@ describe('SettingsModal', () => {
     expect(screen.getByText('Account knowledge test settings panel')).not.toBeVisible();
     expect(screen.getByText('Agent browser test settings panel')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Providers' }));
-    expect(screen.getByText('Provider connection test settings panel')).toBeVisible();
+    expect(screen.getByText('Providers test panel')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Close settings' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Done', exact: true })).not.toBeInTheDocument();
   });
 
-  it('shows API keys and model connections together on one Providers page, mounted on first open', () => {
+  it('has one Providers page (connections live in its Local Servers tab), mounted on first open', () => {
     render(<SettingsModal {...buildProps()} />);
     expect(screen.queryByText('Providers test panel')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Provider connections' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Providers' }));
     expect(screen.getByText('Providers test panel')).toBeVisible();
-    expect(screen.getByText('Provider connection test settings panel')).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'MCP servers' }));
-    expect(screen.getByText('Provider connection test settings panel')).not.toBeVisible();
+    expect(screen.queryByText('Provider connection test settings panel')).not.toBeInTheDocument();
   });
 
   it('forwards provider terminal launches and unsaved state from Providers', () => {

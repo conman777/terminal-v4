@@ -13,7 +13,6 @@ import { FolderBrowserModal } from './FolderBrowserModal';
 import { McpSettingsPanel } from './McpSettingsPanel';
 import { AccountKnowledgePanel } from './AccountKnowledgePanel';
 import { AgentBrowserSettingsPanel } from './AgentBrowserSettingsPanel';
-import { ProviderConnectionsPanel } from './ProviderConnectionsPanel';
 import { ProvidersPanel } from './ProvidersPanel';
 import { MountOnFirstOpen } from './MountOnFirstOpen';
 import { apiFetch } from '../utils/api';
@@ -65,7 +64,7 @@ const SETTINGS_NAV_GROUPS = [
   },
 ];
 
-const OWN_SAVE_SECTIONS = ['mcp', 'browser', 'knowledge', 'connections', 'providers'];
+const OWN_SAVE_SECTIONS = ['mcp', 'browser', 'knowledge', 'providers'];
 const INSTANT_SAVE_SECTIONS = new Set(['terminal', 'interface', 'notifications', 'shortcuts', 'messaging']);
 
 function filterSettingsNavGroups(groups, rawQuery) {
@@ -134,7 +133,7 @@ export function SettingsModal({
   const dirtyHandlers = useMemo(() => Object.fromEntries(OWN_SAVE_SECTIONS.map(section => [section, dirty => {
     setDirtySections(previous => previous[section] === dirty ? previous : { ...previous, [section]: dirty });
   }])), []);
-  const unsavedLabels = [['mcp', 'MCP servers'], ['browser', 'Agent browser'], ['knowledge', 'Account knowledge'], ['connections', 'Provider connections'], ['providers', 'Providers']]
+  const unsavedLabels = [['mcp', 'MCP servers'], ['browser', 'Agent browser'], ['knowledge', 'Account knowledge'], ['providers', 'Providers']]
     .filter(([section]) => dirtySections[section]).map(([, label]) => label);
   const [saveError, setSaveError] = useState('');
   const [downloadError, setDownloadError] = useState('');
@@ -702,10 +701,7 @@ export function SettingsModal({
           <section className="session-settings-section" hidden={activeSection !== 'mcp'}><MountOnFirstOpen isOpen={activeSection === 'mcp'}><McpSettingsPanel isActive={activeSection === 'mcp'} onDirtyChange={dirtyHandlers.mcp} /></MountOnFirstOpen></section>
           <section className="session-settings-section" hidden={activeSection !== 'browser'}><MountOnFirstOpen isOpen={activeSection === 'browser'}><AgentBrowserSettingsPanel onDirtyChange={dirtyHandlers.browser} /></MountOnFirstOpen></section>
           <section className="session-settings-section" hidden={activeSection !== 'knowledge'}><MountOnFirstOpen isOpen={activeSection === 'knowledge'}><AccountKnowledgePanel onDirtyChange={dirtyHandlers.knowledge} /></MountOnFirstOpen></section>
-          <section className="session-settings-section" hidden={activeSection !== 'providers'}><MountOnFirstOpen isOpen={activeSection === 'providers'}>
-            <ProvidersPanel onDirtyChange={dirtyHandlers.providers} onLaunchProviderTerminal={onLaunchProviderTerminal} />
-            <ProviderConnectionsPanel onDirtyChange={dirtyHandlers.connections} />
-          </MountOnFirstOpen></section>
+          <section className="session-settings-section" hidden={activeSection !== 'providers'}><MountOnFirstOpen isOpen={activeSection === 'providers'}><ProvidersPanel onDirtyChange={dirtyHandlers.providers} onLaunchProviderTerminal={onLaunchProviderTerminal} /></MountOnFirstOpen></section>
 
           <section className="session-settings-section" hidden={activeSection !== 'voice' && activeSection !== 'processes'}>
             <div className="session-settings-section-heading">
