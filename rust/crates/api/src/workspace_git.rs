@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 mod history;
 mod selective_commit;
+mod text_generation;
 
 const PATCH_LIMIT: usize = 200_000;
 const LIST_LIMIT: usize = 2_000_000;
@@ -176,6 +177,10 @@ pub fn routes() -> Router<AppState> {
             axum::routing::post(commit_route),
         )
         .route("/api/workspace/git/push", axum::routing::post(push_route))
+        .route(
+            "/api/workspace/git/generate",
+            axum::routing::post(text_generation::generate_route),
+        )
         .route(
             "/api/workspace/git/commits",
             axum::routing::get(commits_route),
