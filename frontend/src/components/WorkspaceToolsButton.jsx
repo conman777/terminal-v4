@@ -35,7 +35,7 @@ const descriptions = {
 const TOOL_SECTIONS = {
   git: [['changes', 'Git'], ['rewind', 'Restore']],
   history: [['conversations', 'Conversations'], ['replays', 'Replays']],
-  memory: [['knowledge', 'Knowledge'], ['learning', 'Suggestions'], ['skills', 'Skills']],
+  memory: [['knowledge', 'Knowledge'], ['learning', 'Suggestions'], ['skills', 'Installed skills']],
 };
 const DEFAULT_SECTIONS = Object.fromEntries(Object.entries(TOOL_SECTIONS).map(([id, list]) => [id, list[0][0]]));
 // Tool ids from before the tabs were merged still open the matching tab and section.

@@ -65,7 +65,7 @@ Support files must be text without binary control characters. JSON encoding adds
 overhead; encoded proposal and record limits can therefore be reached before a
 text-only budget.
 
-**Tools > Memory > Skills** remains a read-only discovery and instruction picker
+**Tools > Memory > Installed skills** remains a read-only discovery and instruction picker
 for external host/project skill Markdown. It does not import or execute linked
 supporting files, change external packages, or convert them into V4-owned code.
 

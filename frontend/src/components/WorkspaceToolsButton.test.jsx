@@ -10,7 +10,7 @@ vi.mock('./WorkspaceTasksPanel', () => ({ WorkspaceTasksPanel: ({ currentSession
   return <><p>Task parent: {currentSessionId}</p><label>Task prompt<textarea value={draft} onChange={event => setDraft(event.target.value)} /></label></>;
 } }));
 vi.mock('./WorkspaceProposalsPanel', () => ({ WorkspaceProposalsPanel: ({ latestAssistantText, onRequestSuggestions }) => <button onClick={() => onRequestSuggestions('reviewable prompt')}>{latestAssistantText || 'No assistant response'}</button> }));
-vi.mock('./WorkspaceSkillsPanel', () => ({ WorkspaceSkillsPanel: () => <p>Installed skills</p> }));
+vi.mock('./WorkspaceSkillsPanel', () => ({ WorkspaceSkillsPanel: () => <p>Installed skills list</p> }));
 vi.mock('./WorkspaceProfileButton', () => ({ WorkspaceProfileEditor: () => <p>Project knowledge editor</p> }));
 
 vi.mock('./CollaborationPanel',()=>({CollaborationPanel:({sessionId})=><p>Share session: {sessionId}</p>}));
@@ -199,7 +199,7 @@ it('offers five project tools and opens Share and session replay with the curren
 it.each([
  ['learning','Memory','Suggestions','No assistant response'],
  ['knowledge','Memory','Knowledge','Project knowledge editor'],
- ['skills','Memory','Skills','Installed skills'],
+ ['skills','Memory','Installed skills','Installed skills list'],
  ['rewind','Git & worktrees','Restore','Rewind workspace'],
  ['replays','History','Replays','Replay session: s1'],
  ['collaboration','Share',null,'Share session: s1'],

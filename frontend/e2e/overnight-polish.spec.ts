@@ -789,7 +789,7 @@ for (const profile of [
           if (tab === 'Memory') {
             await tools.getByRole('button', { name: 'Suggestions', exact: true }).click();
             await expect(tools.getByText('No pending suggestions.', { exact: true })).toBeVisible();
-            await tools.getByRole('button', { name: 'Skills', exact: true }).click();
+            await tools.getByRole('button', { name: 'Installed skills', exact: true }).click();
             await expect(tools.getByText('No compatible skill files found in the configured roots.', { exact: true })).toBeVisible();
           }
           if (tab === 'Share') await expect(tools.getByText('No invitations for this workspace.', { exact: true })).toBeVisible();
