@@ -100,7 +100,7 @@ it('preserves a Claude composer message conflict instead of sending it as raw in
   await waitFor(()=>expect(result.current.loadingSessions).toBe(false));
   await expect(result.current.sendToSession(snapshot.id,'composer draft')).rejects.toThrow('409');
   const writes=apiFetch.mock.calls.filter(([url])=>url===`/api/structured/sessions/${snapshot.id}/input`);
-  expect(writes.map(([,options])=>options.body)).toEqual([{text:'composer draft',fallbackToMessage:true}]);
+  expect(writes.map(([,options])=>options.body)).toEqual([{text:'composer draft',fallbackToMessage:true,requestId:expect.stringMatching(/^[0-9a-f-]{36}$/)}]);
  }finally{consoleError.mockRestore()}
 });
 it.each(['timeout','partial','network'])('marks legacy %s input as possibly delivered without resending',async(outcome)=>{
