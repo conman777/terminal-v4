@@ -127,11 +127,30 @@ fn read_marker(
     }
     let id = Uuid::from_slice(&value[8..24])
         .map_err(|_| "Authentication admission marker is invalid")?;
-    if value != marker(root, lock_file, id)? {
+    if !marker_matches(&value, &marker(root, lock_file, id)?) {
         return Err("Authentication admission identity changed".into());
     }
     same_with_link_limit(path, &file, false, true, limit)?;
     Ok((file, value))
+}
+
+// macOS can give a volume a new device number after a restart or update, so a stored identity
+// still matches when the same root directory and lock file (same inodes, one shared device)
+// carry an older device number. Replaced or copied files have new inodes and still fail.
+fn marker_matches(stored: &[u8; LEN], current: &[u8; LEN]) -> bool {
+    if stored == current {
+        return true;
+    }
+    let number = |value: &[u8; LEN], at: usize| -> u64 {
+        u64::from_be_bytes(value[at..at + 8].try_into().expect("eight bytes"))
+    };
+    let digest = Sha256::digest(&stored[..56]);
+    stored[..24] == current[..24]
+        && stored[56..] == digest[..]
+        && number(stored, 24) == number(stored, 40)
+        && number(current, 24) == number(current, 40)
+        && number(stored, 32) == number(current, 32)
+        && number(stored, 48) == number(current, 48)
 }
 
 fn lock(file: &File) -> Result<(), String> {
@@ -433,6 +452,47 @@ mod tests {
             .is_err());
         std::fs::remove_file(root.path().join(MARKER)).unwrap();
         assert!(state.logout_user("owner").is_err());
+    }
+
+    // Rewrites the stored identity as if the volume had been given another device number.
+    fn renumber_device(root: &Path, device: u64) {
+        let path = root.join(MARKER);
+        let mut value = std::fs::read(&path).unwrap();
+        for at in [24, 40] {
+            value[at..at + 8].copy_from_slice(&device.to_be_bytes());
+        }
+        let digest = Sha256::digest(&value[..56]);
+        value[56..].copy_from_slice(&digest);
+        std::fs::write(&path, &value).unwrap();
+        Connection::open(root.join("terminal.db"))
+            .unwrap()
+            .execute(
+                "UPDATE auth_admission_identity SET identity=?1 WHERE id=1",
+                params![value],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn reopen_survives_a_new_device_number_for_the_same_files() {
+        let root = tempfile::tempdir().unwrap();
+        let first = AppState::new(config(root.path())).unwrap();
+        first.logout_user("owner").unwrap();
+        drop(first);
+        renumber_device(root.path(), 7);
+        let reopened = AppState::new(config(root.path())).unwrap();
+        assert!(reopened.validate_auth_generation("owner", 1).is_ok());
+        assert!(reopened.logout_user("owner").is_ok());
+    }
+
+    #[test]
+    fn a_new_device_number_does_not_excuse_replaced_files() {
+        let root = tempfile::tempdir().unwrap();
+        drop(AppState::new(config(root.path())).unwrap());
+        renumber_device(root.path(), 7);
+        std::fs::rename(root.path().join(LOCK), root.path().join("old.lock")).unwrap();
+        std::fs::copy(root.path().join("old.lock"), root.path().join(LOCK)).unwrap();
+        assert!(AppState::new(config(root.path())).is_err());
     }
 
     #[test]
