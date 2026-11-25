@@ -60,6 +60,7 @@ import './ProTerminalEmpty.css';
 import './ProUI.css';
 import { WorkspacePanel } from './components/WorkspacePanel';
 import { WorkspaceToolsPanel } from './components/WorkspaceToolsButton';
+import { DiffPane } from './components/DiffPane';
 import { closeWorkspaceToolsPanel, openWorkspaceToolsPanel, registerWorkspaceToolsHost, useWorkspaceToolsRequest } from './utils/workspaceToolsPanel';
 import './AppSurface.css';
 import { apiFetch } from './utils/api';
@@ -2178,8 +2179,10 @@ function AppContent({ serverControl }) {
                   )}
                 </div>
 
-                {toolsRequest && !showBrowser && !fullscreenPaneId && <WorkspacePanel kind="tools" label="Workspace inspector" covered={showSystemResources} onClose={closeWorkspaceToolsPanel} onResize={requestMainTerminalFit}>
-                  <ErrorBoundary name="tools"><WorkspaceToolsPanel key={toolsRequest.workspacePath} request={{ ...toolsRequest, onNavigateTerminal: handleNavigateToPath, onOpenBrowser: toggleBrowser }} /></ErrorBoundary>
+                {toolsRequest && !showBrowser && !fullscreenPaneId && <WorkspacePanel kind="tools" label={toolsRequest.view === 'diff' ? 'Diff' : 'Workspace inspector'} covered={showSystemResources} onClose={closeWorkspaceToolsPanel} onResize={requestMainTerminalFit}>
+                  {toolsRequest.view === 'diff'
+                    ? <ErrorBoundary name="diff"><DiffPane key={toolsRequest.key} workspacePath={toolsRequest.workspacePath} turnRange={toolsRequest.turnRange} initialFile={toolsRequest.initialFile} onComment={toolsRequest.onComment} onClose={closeWorkspaceToolsPanel} /></ErrorBoundary>
+                    : <ErrorBoundary name="tools"><WorkspaceToolsPanel key={toolsRequest.workspacePath} request={{ ...toolsRequest, onNavigateTerminal: handleNavigateToPath, onOpenBrowser: toggleBrowser }} /></ErrorBoundary>}
                 </WorkspacePanel>}
                 {showBrowser && !fullscreenPaneId && <WorkspacePanel kind="tools" expanded={browserExpanded} covered={showSystemResources} onClose={closeBrowser} onResize={requestMainTerminalFit}>
                   <ErrorBoundary name="browser"><Suspense fallback={<p>Loading browser…</p>}>

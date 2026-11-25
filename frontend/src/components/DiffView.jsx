@@ -77,9 +77,10 @@ export function DiffView({ patch, file, onComment, truncated = false, layout: co
       {truncated && <p role="note" className="diff-view-truncated">This diff is too large to show in full; only the start is shown.</p>}
       {virtual
         ? <List className="diff-view-scroll diff-virtual-list" tabIndex={0} aria-label={`Diff for ${file}`} rowComponent={VirtualRow} rowCount={rows.length} rowHeight={ROW_HEIGHT} overscanCount={12}
-          rowProps={{ rows, layout, language, commentButton }} style={fill ? { height: '100%' } : { height: 460 }} />
+          rowProps={{ rows, layout, language, commentButton }} style={fill ? undefined : { height: 460 }} />
         : <div className="diff-view-scroll" tabIndex={0} aria-label={`Diff for ${file}`}>
           <table>
+            {layout === 'split' && <colgroup><col style={{ width: gutter }} /><col /><col style={{ width: gutter }} /><col /><col style={{ width: onComment ? 34 : 0 }} /></colgroup>}
             <tbody>
               {rows.map((row, index) => row.left?.kind === 'hunk'
                 ? <tr key={index} className="diff-hunk-row"><td colSpan={layout === 'split' ? 5 : 3}>{row.left.text}</td></tr>

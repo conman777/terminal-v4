@@ -23,6 +23,11 @@
 .turn-changes-list { border-top: 1px solid var(--border-subtle); }
 .turn-changes-collapse { display: block; margin: 8px 14px; }
 .turn-changes-files, .turn-changes-nested { margin: 0; padding: 0 0 6px; list-style: none; }
+.turn-changes-head + .turn-changes-files { border-top: 1px solid var(--border-subtle); padding-top: 4px; }
+.turn-changes-file:disabled { cursor: default; }
+.turn-changes-more { padding: 4px 14px 2px; color: var(--text-secondary); font-size: 12px; }
+.turn-changes-open { border-color: transparent; background: var(--accent-fill); color: var(--accent-fill-foreground); }
+.turn-changes-open:hover { background: var(--accent-fill-hover, var(--accent-fill)); border-color: transparent; }
 .turn-changes-nested { padding: 0 0 0 12px; }
 .turn-changes-tree-help { margin: 6px 14px; color: var(--text-secondary); font-size: 12px; }
 .turn-changes-virtual { border-top: 1px solid var(--border-subtle); }
