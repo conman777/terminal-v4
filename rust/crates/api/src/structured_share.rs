@@ -2166,7 +2166,21 @@ mod tests {
         );
         pending.abort();
         assert!(pending.await.unwrap_err().is_cancelled());
-        assert_eq!(redeem(&f, &issued).await.0, StatusCode::UNAUTHORIZED);
+        // The cancelled exchange releases its claim in the background; until then the
+        // link reads as temporarily unavailable, and it must never become usable again.
+        let status = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let status = redeem(&f, &issued).await.0;
+                assert_ne!(status, StatusCode::OK);
+                if status != StatusCode::SERVICE_UNAVAILABLE {
+                    break status;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("cancelled exchange did not release its claim");
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
         let revoked: Option<i64> = db(&f.state)
             .unwrap()
             .query_row(
