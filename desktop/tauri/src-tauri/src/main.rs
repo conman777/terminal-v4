@@ -139,20 +139,37 @@ fn desktop_health_host() -> &'static str {
     DESKTOP_LOOPBACK_HOST
 }
 
-fn desktop_jwt_secret(share_mode: &str, backend_env: &[(String, String)]) -> Option<String> {
-    let configured = env_value_from_sources("JWT_SECRET", backend_env)
-        .or_else(|| {
-            env_value_from_sources("JWT_SECRET_FILE", backend_env)
-                .and_then(|path| std::fs::read_to_string(path).ok())
-        })
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
+/// A named `JWT_SECRET_FILE` that cannot be read (or is empty) stops the server start, so a
+/// broken setting never falls back to another signing key and signs everyone out silently.
+fn desktop_jwt_secret(
+    share_mode: &str,
+    backend_env: &[(String, String)],
+) -> Result<Option<String>> {
+    let configured = match env_value_from_sources("JWT_SECRET", backend_env)
+        .filter(|value| !value.trim().is_empty())
+    {
+        Some(secret) => Some(secret),
+        None => match env_value_from_sources("JWT_SECRET_FILE", backend_env) {
+            Some(path) => {
+                let secret = std::fs::read_to_string(&path).map_err(|error| {
+                    io_error(format!("Cannot read JWT_SECRET_FILE at {path}: {error}"))
+                })?;
+                if secret.trim().is_empty() {
+                    return Err(io_error(format!("JWT_SECRET_FILE at {path} is empty")));
+                }
+                Some(secret)
+            }
+            None => None,
+        },
+    }
+    .map(|value| value.trim().to_string())
+    .filter(|value| !value.is_empty());
 
     if configured.is_some() || share_mode != "lan" {
-        return configured;
+        return Ok(configured);
     }
 
-    lan_fallback_jwt_secret()
+    Ok(lan_fallback_jwt_secret())
 }
 
 /// Random per app process, so it stays the same when the supervisor restarts the backend.
@@ -189,7 +206,7 @@ fn spawn_backend<R: tauri::Runtime>(app_handle: &AppHandle<R>) -> Result<Child> 
     let data_dir = resolve_data_dir(app_handle, &backend_env)?;
     let share_mode = desktop_share_mode(&backend_env);
     let backend_host = desktop_backend_host(&share_mode);
-    let jwt_secret = desktop_jwt_secret(&share_mode, &backend_env);
+    let jwt_secret = desktop_jwt_secret(&share_mode, &backend_env)?;
 
     std::fs::create_dir_all(&data_dir)
         .map_err(|err| io_error(format!("Failed to create desktop data directory: {err}")))?;
@@ -1134,10 +1151,38 @@ mod tests {
             path.to_string_lossy().into_owned(),
         )];
 
-        let secret = desktop_jwt_secret("off", &backend_env);
+        let secret = desktop_jwt_secret("off", &backend_env).unwrap();
         let _ = std::fs::remove_file(&path);
 
         assert_eq!(secret, Some("saved-secret".to_string()));
+    }
+
+    #[test]
+    fn an_unreadable_or_empty_jwt_secret_file_stops_the_server_start() {
+        if std::env::var_os("JWT_SECRET").is_some() || std::env::var_os("JWT_SECRET_FILE").is_some()
+        {
+            return;
+        }
+        let missing =
+            std::env::temp_dir().join(format!("v4-desktop-missing-{}", std::process::id()));
+        let empty = std::env::temp_dir().join(format!("v4-desktop-empty-{}", std::process::id()));
+        std::fs::write(&empty, " \n").unwrap();
+        let settings = |path: &Path| {
+            vec![(
+                "JWT_SECRET_FILE".to_string(),
+                path.to_string_lossy().into_owned(),
+            )]
+        };
+
+        let missing_result = desktop_jwt_secret("off", &settings(&missing));
+        let empty_result = desktop_jwt_secret("lan", &settings(&empty));
+        let _ = std::fs::remove_file(&empty);
+
+        let missing_error = missing_result.unwrap_err().to_string();
+        let empty_error = empty_result.unwrap_err().to_string();
+        assert!(missing_error.contains("JWT_SECRET_FILE"), "{missing_error}");
+        assert!(missing_error.contains(&missing.display().to_string()));
+        assert!(empty_error.contains("empty"), "{empty_error}");
     }
 
     #[test]
@@ -1211,14 +1256,14 @@ mod tests {
         {
             return;
         }
-        let first = desktop_jwt_secret("lan", &[]).unwrap();
-        let second = desktop_jwt_secret("lan", &[]).unwrap();
+        let first = desktop_jwt_secret("lan", &[]).unwrap().unwrap();
+        let second = desktop_jwt_secret("lan", &[]).unwrap().unwrap();
 
         assert_eq!(first, second);
         assert_eq!(first, lan_fallback_jwt_secret().unwrap());
         assert_eq!(first.len(), 64);
         assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        assert_eq!(desktop_jwt_secret("off", &[]), None);
+        assert_eq!(desktop_jwt_secret("off", &[]).unwrap(), None);
     }
 
     #[cfg(unix)]
