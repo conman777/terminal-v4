@@ -181,25 +181,35 @@ export function buildPlanIdeasPrompt(selectedTasks) {
   return `${heading}\n${lines.join('\n')}`;
 }
 
+const isAssistantRole = role => role === undefined || role === null || role === 'assistant';
+
+/** Completed assistant replies, newest first (plan steps, reasoning and tool output are skipped). */
+export function extractAssistantReplyTexts(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return [];
+  const replies = [];
+  const collect = (items, isReply) => {
+    if (!Array.isArray(items)) return;
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      const item = items[index];
+      if (isReply(item) && typeof item.content === 'string' && item.content.trim()) replies.push(item.content);
+    }
+  };
+  collect(snapshot.events, event => event?.type === 'message_completed' && isAssistantRole(event.role));
+  if (!replies.length) collect(snapshot.messages, message => message?.role === 'assistant');
+  return replies;
+}
+
 export function extractAssistantReplyText(snapshot) {
-  if (!snapshot || typeof snapshot !== 'object') return '';
-  if (Array.isArray(snapshot.events)) {
-    for (let index = snapshot.events.length - 1; index >= 0; index -= 1) {
-      const event = snapshot.events[index];
-      if (event?.type === 'message_completed' && typeof event.content === 'string' && event.content.trim()) {
-        return event.content;
-      }
-    }
+  return extractAssistantReplyTexts(snapshot)[0] || '';
+}
+
+/** Tasks from the newest assistant reply that contains a parseable ideas block. */
+export function parseIdeasFromSnapshot(snapshot, sourceThoughts = []) {
+  for (const reply of extractAssistantReplyTexts(snapshot)) {
+    const tasks = parseIdeasBreakdownReply(reply, sourceThoughts);
+    if (tasks.length) return tasks;
   }
-  if (Array.isArray(snapshot.messages)) {
-    for (let index = snapshot.messages.length - 1; index >= 0; index -= 1) {
-      const message = snapshot.messages[index];
-      if (message?.role === 'assistant' && typeof message.content === 'string' && message.content.trim()) {
-        return message.content;
-      }
-    }
-  }
-  return '';
+  return [];
 }
 
 export function buildBreakdownModelOptions(catalogAgents = [], currentSession = null) {

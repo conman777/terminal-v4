@@ -14,7 +14,7 @@ import {
   ideasContentEqual,
   ideasLimitMessage,
   mergeIdeas,
-  parseIdeasBreakdownReply,
+  parseIdeasFromSnapshot,
 } from '../utils/orchestraIdeas';
 
 export const BREAKDOWN_POLL_DELAYS_MS = Object.freeze({ first: 1000, factor: 1.5, max: 5000 });
@@ -444,7 +444,7 @@ export function useOrchestraIdeas({ workspacePath, sessionId, currentSession, en
         });
         if (!pollRes.ok) continue;
         const snapshot = await pollRes.json().catch(() => null);
-        parsedTasks = parseIdeasBreakdownReply(extractAssistantReplyText(snapshot), unused);
+        parsedTasks = parseIdeasFromSnapshot(snapshot, unused);
         const status = String(snapshot?.status || '').toLowerCase();
         const finished = TERMINAL_SESSION_STATUSES.has(status);
         if (finished) settled = true;

@@ -28,7 +28,7 @@ function createIdeasServer(initial = { thoughts: [], tasks: [] }) {
     puts: [],
     loadResponses: [],
     sessions: { replies: [], created: [], messages: [], patches: [], deletes: [], interrupts: [] },
-    session: { runtime: 'claude', reply: '' },
+    session: { runtime: 'claude', reply: '', events: null },
   };
   apiFetch.mockImplementation(async (url, options = {}) => {
     const method = options.method || 'GET';
@@ -70,7 +70,7 @@ function createIdeasServer(initial = { thoughts: [], tasks: [] }) {
     if (url === '/api/structured/sessions/tmp-1') {
       return jsonResponse(200, {
         status: 'idle',
-        events: [{ type: 'message_completed', content: server.session.reply }],
+        events: server.session.events || [{ type: 'message_completed', content: server.session.reply }],
       });
     }
     throw new Error(`Unexpected request ${method} ${url}`);
@@ -208,6 +208,24 @@ describe('useOrchestraIdeas', () => {
       true,
       [],
     ]);
+  });
+
+  it('uses the newest parseable reply, skipping later plan steps and chatter', async () => {
+    const server = createIdeasServer({ thoughts: [thought('t1', 'Bigger diff font')], tasks: [] });
+    server.doc.revision = 'r0';
+    server.session.events = [
+      { type: 'message_completed', role: 'assistant', content: '```orchestra\n{"type":"ideas","tasks":[{"title":"Raise diff font size","size":"s","from":[1]}]}\n```' },
+      { type: 'message_completed', role: 'plan', content: '{"explanation":null,"steps":[{"step":"Done","status":"completed"}]}' },
+      { type: 'message_completed', role: 'assistant', content: 'That is everything.' },
+    ];
+    const { result } = renderIdeas();
+    await loaded(result);
+
+    let ok;
+    await act(async () => { ok = await result.current.breakDownThoughts(); });
+
+    expect([ok, result.current.breakdownError, result.current.tasks.map(task => task.title)])
+      .toEqual([true, '', ['Raise diff font size']]);
   });
 });
 
