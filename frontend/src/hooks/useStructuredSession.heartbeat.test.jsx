@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setActiveEnvironment } from '../utils/remoteEnvironments';
 vi.mock('../utils/api', () => ({ apiFetch: vi.fn() }));
 vi.mock('../utils/auth', () => ({ getAccessToken: () => 'fixture-token', isAccessTokenExpired: () => false, refreshTokens: vi.fn() }));
-vi.mock('../utils/windowActivity', () => ({ isWindowActive: () => true, subscribeWindowActivity: () => () => {} }));
+const windowState = { active: true, listener: null };
+vi.mock('../utils/windowActivity', () => ({
+  isWindowActive: () => windowState.active,
+  subscribeWindowActivity: listener => { windowState.listener = listener; return () => { windowState.listener = null; }; },
+}));
 import { useStructuredSession } from './useStructuredSession';
 
 class Socket {
@@ -21,6 +25,7 @@ describe('structured conversation heartbeat', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
     setActiveEnvironment(null); Socket.instances = []; globalThis.WebSocket = Socket;
+    windowState.active = true;
   });
   afterEach(() => { vi.useRealTimers(); globalThis.WebSocket = originalSocket; });
 
@@ -53,6 +58,19 @@ describe('structured conversation heartbeat', () => {
     event(Socket.instances[0], 1);
     await act(async () => { vi.advanceTimersByTime(180_000); await Promise.resolve(); });
     expect(Socket.instances.length).toBe(1);
+  });
+
+  it('replaces a stale socket as soon as a hidden page becomes visible again', async () => {
+    renderHook(() => useStructuredSession({ sessionId: 'ss-heartbeat-hidden', active: true, runtime: 'codex' }));
+    await act(async () => { await Promise.resolve(); });
+    const first = Socket.instances[0];
+    heartbeat(first);
+    event(first, 7);
+    await act(async () => { windowState.active = false; windowState.listener?.(false); });
+    vi.setSystemTime(Date.now() + 120_000);
+    // The visibility handlers run before React re-renders with the new activity state.
+    await act(async () => { windowState.active = true; windowState.listener?.(true); document.dispatchEvent(new Event('visibilitychange')); await Promise.resolve(); });
+    expect({ sockets: Socket.instances.length, firstClosed: first.closed, resumeFrom: lastSeq(Socket.instances.at(-1)) }).toEqual({ sockets: 2, firstClosed: true, resumeFrom: '7' });
   });
 
   it.each(['visibilitychange', 'pageshow', 'online'])('checks a stale socket immediately on %s', async name => {

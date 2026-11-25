@@ -495,7 +495,8 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
     let watchdog = null;
     const stopWatchdog = () => { if (watchdog) clearInterval(watchdog); watchdog = null; };
     const checkLiveness = () => {
-      if (disposed || environmentSignal.aborted || historyOnlyRef.current === controlScope || !windowActiveRef.current) return;
+      // Read visibility directly: during a visibilitychange the activity ref updates only after the next render.
+      if (disposed || environmentSignal.aborted || historyOnlyRef.current === controlScope || !isWindowActive()) return;
       const socket = wsRef.current;
       if (!socket) { void connect(); return; }
       if (liveness?.ws !== socket || !liveness.heartbeat || Date.now() - liveness.lastFrameAt <= HEARTBEAT_STALE_MS) return;
