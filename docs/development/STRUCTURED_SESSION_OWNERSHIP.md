@@ -238,11 +238,11 @@ checks. Tests: `structured::session_read_auth_tests`.
 
 Use actual separate processes, not just manager instances. Cover same request and conflicting payload races, same owner/session exclusion, independent owners/sessions, alias paths, historical ID spellings, absent and unsafe roots, lock replacement and restart. Exercise recovery racing an active turn; delete versus submit, callback, queue admission and child delivery; stop and graceful shutdown; process exit with surviving children; failure before/after durable acceptance and queue reconciliation; retained manual/restart holds; stale cached manager; malformed, foreign, or deleted identities. Confirm no duplicate provider start and preservation of the exact durable receipt across restart. Keep native queue endpoints disabled until these integration checks pass. Validate Unix and Windows semantics separately and report unsupported configurations.
 
-## Native Claude/Codex server-owned queue: blockers (no implementation enabled)
+## Native Claude/Codex server-owned queue: blockers (historical)
 
-No native queue dispatch is implemented or enabled. Wiring one now would create
-a queue that cannot prove acceptance versus absence after a crash, or be held
-by Stop, logout, delete and settlement. Verified in source:
+These were the blockers before the native queue existed. Items 2-6 are resolved
+by the work in "Native Claude/Codex queue" below, which is now on by default;
+the list is kept for its reasoning. Original text:
 
 1. ~~No receipt identity for Claude.~~ Resolved: the browser sends a saved
    UUID `requestId` with every Claude chat message, the input route returns the
@@ -322,15 +322,56 @@ Remaining limits:
 - Blockers 2, 3, 4 and 6 above (scope for native providers, idle boundary,
   signed-authority binding of queue items, approval fences) are untouched.
 
-## Native Codex queue preview (off by default)
+## Native Claude/Codex queue (on by default on Unix)
 
-Cargo feature `native-codex-queue-preview` (implies `queued-authority-preview`,
-Unix only) plus a runtime opt-in (`TERMINAL_V4_NATIVE_CODEX_QUEUE=1`) enable a
-server-owned queue for native Codex sessions. Without both, behavior is
-unchanged: `queue::scope` still rejects native providers and no queue file is
-created. Implementation: `structured/native_queue.rs` (gate, idle boundary,
-authority), `structured/queue.rs` (`scope`, `hold_*`, drain), tests in
-`structured/native_queue_tests.rs`.
+`native_queue::enabled_for` is true for every native Codex and Claude
+conversation that has a durable session incarnation, in every Unix build (the
+`native-codex-queue-preview` Cargo feature is no longer needed; it still turns
+on `queued-authority-preview`). Conversations without an incarnation (legacy
+checkpoints) report no server queue (409), so the browser's tab queue keeps
+serving them; they never accept a queue item they could not send. Non-Unix
+builds keep it off. Kill switches: `TERMINAL_V4_NATIVE_QUEUE=0` for both
+providers, `TERMINAL_V4_NATIVE_CODEX_QUEUE=0` or
+`TERMINAL_V4_NATIVE_CLAUDE_QUEUE=0` for one. Implementation:
+`structured/native_queue.rs` (gate, idle boundary, authority),
+`structured/queue.rs` (`scope`, `hold_*`, drain), tests in
+`structured/native_queue_tests.rs` (now compiled in every Unix test build) and
+`tests/native_queue_default_build.rs`.
+
+Default builds (no `queued-authority-preview`) dispatch the way V4 queues do in
+those builds: an item whose authority was captured (an edit by a signed-in
+owner) goes through `submit_queued` and its signed proof; an unproven item
+(plain enqueue, including one written by a paired device) is sent through the
+ordinary owner `submit` path with its durable `input_request_id`, after the
+same admission and reconcile checks. `tests/native_queue_default_build.rs`
+covers both: it runs the real router (no `cfg(test)`) with a fake `claude`
+executable (`CLAUDE_BIN`), queues three items mid-turn, edits and removes from
+a second sign-in of the same user, and checks the edited item and the plain one
+each start exactly one turn, in order, with no browser involved. It fails when
+the queue is switched off.
+
+Gate status for this exposure ("Verification gates before exposure" above):
+
+- Tested in process: request dedupe and conflicting payloads, session lease
+  exclusion between managers, Stop, logout cleanup, delete, graceful shutdown
+  then restart (restart hold, nothing dispatched), crash reconcile (accepted vs
+  absent, held for review), approval and workspace fences with rescheduling,
+  signed and unsigned dispatch, foreign incarnation, router read/enqueue/edit/
+  remove for a Claude session from two sign-ins.
+- Not tested, accepted for now: separate server processes on one data
+  directory (unsupported; the desktop app runs one server and the live owner
+  lease is the boundary); provider processes that outlive the server; alias
+  paths and lock replacement specifically for native scopes (covered only by
+  the shared queue-store tests); Windows (off); a real Claude or Codex CLI;
+  Codex through the default-build path (covered by the scripted provider in
+  `cfg(test)` builds only).
+- Behavior to know: a restart hold with items blocks direct sends until the
+  queue is reviewed (resume or remove in the Queue panel); unproven items are
+  sent as the owner in default builds (see above).
+
+History: this began as an opt-in preview (`native-codex-queue-preview` plus
+`TERMINAL_V4_NATIVE_CODEX_QUEUE=1`/`TERMINAL_V4_NATIVE_CLAUDE_QUEUE=1`). The
+notes below describe what that work changed and still apply.
 
 What changed, by blocker:
 
@@ -377,8 +418,7 @@ fenced is therefore never drained. When the fence clears it calls the normal
 `drain`, which still reserves under the dispatch gate and never answers an
 approval. The retry task is not durable: after a crash the restart hold applies.
 
-Claude native queue (separate opt-in `TERMINAL_V4_NATIVE_CLAUDE_QUEUE=1` plus the
-same Cargo feature; only for non-V4 `claude` sessions):
+Claude native queue (only for non-V4 `claude` sessions):
 
 - Idle boundary: the Claude pump calls `native_queue::turn_finished` after
   `clear_generation`. A drain happens only when the last user message is followed
@@ -430,5 +470,12 @@ Remaining limits: concurrent managers on one data directory remain unsupported;
 no live-provider or separate-process verification of this path; the live owner
 guard is still not bound for ordinary loading; the retry task and dispatch
 permit are in-process only; the UI/routes were not exercised for native
-sessions beyond the existing queue routes. The feature stays opt-in: Cargo
-feature plus a runtime variable per provider, and no default build enables it.
+sessions beyond the existing queue routes and the default-build Claude test
+above.
+
+Browser side: when the host reports a queue, unsent tab-queue items (queued,
+waiting, restored) are moved into it once with their local ID as the item ID
+(`migrateLocalFollowups` in `frontend/src/utils/serverFollowupQueue.js`); held,
+sending and editing items may already have been delivered and stay in the tab
+for review. The queue probe polls only while the page is visible, and every
+30 s while the queue is empty.
