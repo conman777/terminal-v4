@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
@@ -61,9 +61,23 @@ fn parse_env_file(contents: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Settings for the packaged app's server, e.g. `TERMINAL_DATA_DIR`, `JWT_SECRET_FILE` and
+/// `TERMINAL_V4_API_BINARY`: `~/Library/Application Support/com.conor.terminalv4/server.env`.
+fn load_desktop_env_file<R: tauri::Runtime>(
+    app_handle: &AppHandle<R>,
+) -> Result<Vec<(String, String)>> {
+    match app_handle.path().app_config_dir() {
+        Ok(dir) => load_env_file(&dir.join("server.env")),
+        Err(_) => Ok(Vec::new()),
+    }
+}
+
 fn load_backend_env_file(repo_root: &Path) -> Result<Vec<(String, String)>> {
-    let env_path = repo_root.join("backend").join(".env");
-    match std::fs::read_to_string(&env_path) {
+    load_env_file(&repo_root.join("backend").join(".env"))
+}
+
+fn load_env_file(env_path: &Path) -> Result<Vec<(String, String)>> {
+    match std::fs::read_to_string(env_path) {
         Ok(contents) => Ok(parse_env_file(&contents)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(io_error(format!(
@@ -99,12 +113,18 @@ fn desktop_backend_mode(value: Option<&str>) -> Result<bool> {
     }
 }
 
-fn desktop_share_mode() -> String {
-    env::var("TERMINAL_V4_SHARE_MODE")
-        .ok()
+fn normalize_share_mode(value: Option<String>) -> String {
+    value
         .map(|value| value.trim().to_ascii_lowercase())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "off".to_string())
+}
+
+fn desktop_share_mode(backend_env: &[(String, String)]) -> String {
+    normalize_share_mode(env_value_from_sources(
+        "TERMINAL_V4_SHARE_MODE",
+        backend_env,
+    ))
 }
 
 fn desktop_backend_host(share_mode: &str) -> &'static str {
@@ -121,6 +141,10 @@ fn desktop_health_host() -> &'static str {
 
 fn desktop_jwt_secret(share_mode: &str, backend_env: &[(String, String)]) -> Option<String> {
     let configured = env_value_from_sources("JWT_SECRET", backend_env)
+        .or_else(|| {
+            env_value_from_sources("JWT_SECRET_FILE", backend_env)
+                .and_then(|path| std::fs::read_to_string(path).ok())
+        })
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
 
@@ -128,15 +152,23 @@ fn desktop_jwt_secret(share_mode: &str, backend_env: &[(String, String)]) -> Opt
         return configured;
     }
 
-    let seed = format!(
-        "desktop-lan-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|value| value.as_nanos())
-            .unwrap_or_default()
-    );
-    Some(seed)
+    lan_fallback_jwt_secret()
+}
+
+/// Random per app process, so it stays the same when the supervisor restarts the backend.
+fn lan_fallback_jwt_secret() -> Option<String> {
+    static SECRET: OnceLock<String> = OnceLock::new();
+    if let Some(secret) = SECRET.get() {
+        return Some(secret.clone());
+    }
+    let generated = random_hex_secret()?;
+    Some(SECRET.get_or_init(|| generated).clone())
+}
+
+fn random_hex_secret() -> Option<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).ok()?;
+    Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 fn spawn_backend<R: tauri::Runtime>(app_handle: &AppHandle<R>) -> Result<Child> {
@@ -146,15 +178,16 @@ fn spawn_backend<R: tauri::Runtime>(app_handle: &AppHandle<R>) -> Result<Child> 
     let backend_env = if cfg!(debug_assertions) {
         load_backend_env_file(&repo_root)?
     } else {
-        Vec::new()
+        load_desktop_env_file(app_handle)?
     };
-    let rust_bin = find_rust_binary(app_handle, &repo_root).ok_or_else(|| {
+    let configured = |key: &str| env_value_from_sources(key, &backend_env).is_some();
+    let rust_bin = find_rust_binary(app_handle, &repo_root, &backend_env).ok_or_else(|| {
     io_error(
       "Rust backend binary not found. Build it with `cargo build -p terminal-v4-api --manifest-path rust/Cargo.toml` before launching the desktop app.",
     )
   })?;
     let data_dir = resolve_data_dir(app_handle, &backend_env)?;
-    let share_mode = desktop_share_mode();
+    let share_mode = desktop_share_mode(&backend_env);
     let backend_host = desktop_backend_host(&share_mode);
     let jwt_secret = desktop_jwt_secret(&share_mode, &backend_env);
 
@@ -188,16 +221,21 @@ fn spawn_backend<R: tauri::Runtime>(app_handle: &AppHandle<R>) -> Result<Child> 
     }
     // Prefer the checkout's build so a rebuilt frontend shows without rebuilding the app.
     let checkout_frontend = repo_root.join("frontend").join("dist");
-    if checkout_frontend.join("index.html").is_file() {
+    let frontend_configured = configured("TERMINAL_V4_FRONTEND_DIR");
+    if checkout_frontend.join("index.html").is_file() && !frontend_configured {
         command.env("TERMINAL_V4_FRONTEND_DIR", &checkout_frontend);
     }
     if let Ok(resources) = app_handle.path().resource_dir() {
         let frontend = resources.join("frontend").join("dist");
-        if frontend.join("index.html").is_file() && !checkout_frontend.join("index.html").is_file()
+        if frontend.join("index.html").is_file()
+            && !checkout_frontend.join("index.html").is_file()
+            && !frontend_configured
         {
             command.env("TERMINAL_V4_FRONTEND_DIR", frontend);
         }
-        if resources.join("scripts").is_dir() || resources.join("browser-runtime").is_dir() {
+        if (resources.join("scripts").is_dir() || resources.join("browser-runtime").is_dir())
+            && !configured("TERMINAL_V4_RUNTIME_ROOT")
+        {
             command.env("TERMINAL_V4_RUNTIME_ROOT", &resources);
         }
     }
@@ -371,6 +409,7 @@ fn repository_binary_candidates(
 fn find_rust_binary<R: tauri::Runtime>(
     app_handle: &AppHandle<R>,
     repo_root: &Path,
+    backend_env: &[(String, String)],
 ) -> Option<PathBuf> {
     let binary_name = if cfg!(windows) {
         "terminal-v4-api.exe"
@@ -380,7 +419,7 @@ fn find_rust_binary<R: tauri::Runtime>(
 
     let mut candidates = Vec::new();
 
-    if let Some(path) = std::env::var_os("TERMINAL_V4_API_BINARY") {
+    if let Some(path) = env_value_from_sources("TERMINAL_V4_API_BINARY", backend_env) {
         candidates.push(PathBuf::from(path));
     }
 
@@ -447,6 +486,25 @@ fn backend_is_healthy() -> bool {
     response.starts_with("HTTP/1.1 200") && response.contains("\"status\":\"ok\"")
 }
 
+fn gateway_is_healthy_on(port: u16) -> bool {
+    let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(500)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    if stream
+        .write_all(b"GET /api/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut response = String::new();
+    stream.read_to_string(&mut response).is_ok()
+        && response.starts_with("HTTP/1.1 403")
+        && response.contains("Forbidden\n")
+}
+
 fn assert_backend_port_available() -> Result<()> {
     let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), DESKTOP_PORT);
     if TcpStream::connect_timeout(&address, Duration::from_millis(250)).is_ok() {
@@ -485,6 +543,29 @@ fn stop_backend(state: &BackendProcess) {
         if let Some(mut child) = slot.lock().ok().and_then(|mut guard| guard.take()) {
             stop_backend_child(&mut child);
         }
+    }
+}
+
+/// Checks `stopping` while holding the slot lock, so a child started during shutdown is stopped
+/// here instead of being stored after `stop_backend` has already emptied the slot.
+fn store_child_unless_stopping(
+    stopping: &AtomicBool,
+    slot: &Mutex<Option<Child>>,
+    child: Child,
+) -> bool {
+    let rejected = match slot.lock() {
+        Ok(mut guard) if !stopping.load(Ordering::SeqCst) => {
+            *guard = Some(child);
+            None
+        }
+        _ => Some(child),
+    };
+    match rejected {
+        Some(mut child) => {
+            stop_backend_child(&mut child);
+            false
+        }
+        None => true,
     }
 }
 
@@ -533,9 +614,7 @@ fn keep_running<R: tauri::Runtime>(
             }
             match start(&app) {
                 Ok(child) => {
-                    if let Ok(mut guard) = slot(&state).lock() {
-                        *guard = Some(child);
-                    }
+                    store_child_unless_stopping(&state.stopping, slot(&state), child);
                 }
                 Err(error) => eprintln!("[tauri] {name} could not restart: {error}"),
             }
@@ -605,6 +684,17 @@ fn tailscale_json(args: &[&str]) -> Option<serde_json::Value> {
         .flatten()
 }
 
+const GATEWAY_SCRIPT: &str = "tailscale-local-proxy.mjs";
+
+/// The bundled script in packaged builds, the checkout's in dev builds.
+fn select_gateway_script(resources: Option<&Path>, repo_root: &Path) -> Option<PathBuf> {
+    resources
+        .map(|resources| resources.join("scripts").join(GATEWAY_SCRIPT))
+        .into_iter()
+        .chain([repo_root.join("scripts").join(GATEWAY_SCRIPT)])
+        .find(|script| script.is_file())
+}
+
 fn spawn_gateway<R: tauri::Runtime>(app_handle: &AppHandle<R>) -> Result<Child> {
     let settings = gateway_settings(
         &tailscale_json(&["status", "--json"])
@@ -615,7 +705,8 @@ fn spawn_gateway<R: tauri::Runtime>(app_handle: &AppHandle<R>) -> Result<Child> 
     )
     .ok_or_else(|| io_error("Tailscale Serve does not forward to the app gateway"))?;
     let repo_root = resolve_repo_root()?;
-    let script = repo_root.join("scripts").join("tailscale-local-proxy.mjs");
+    let script =
+        select_gateway_script(app_handle.path().resource_dir().ok().as_deref(), &repo_root);
     let node = [
         Some(repo_root.join(".runtime").join("browser")),
         app_handle
@@ -629,9 +720,7 @@ fn spawn_gateway<R: tauri::Runtime>(app_handle: &AppHandle<R>) -> Result<Child> 
     .map(|root| browser_node(&root))
     .find(|node| node.is_file())
     .ok_or_else(|| io_error("Bundled Node runtime not found for the Tailscale gateway"))?;
-    if !script.is_file() {
-        return Err(io_error("Tailscale gateway script not found"));
-    }
+    let script = script.ok_or_else(|| io_error("Tailscale gateway script not found"))?;
     eprintln!("[tauri] Starting Tailscale gateway for {}", settings.origin);
     Command::new(node)
         .arg(script)
@@ -685,25 +774,23 @@ fn main() {
                 eprintln!("[tauri] Attached to existing backend; desktop exit leaves it running");
                 return Ok(());
             }
-            let mut child = spawn_backend(&app_handle)?;
-
-            if let Err(err) = wait_for_backend() {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(err.into());
-            }
-
             let state = app.state::<BackendProcess>();
-            *state
-                .server
-                .lock()
-                .map_err(|_| io_error("Failed to lock backend process state"))? = Some(child);
-            keep_running(
-                app_handle.clone(),
-                "server",
-                |state| &state.server,
-                spawn_backend,
-            );
+            if backend_is_healthy() {
+                eprintln!("[tauri] A server is already running on port {DESKTOP_PORT}; using it without supervising it.");
+            } else {
+                let mut child = spawn_backend(&app_handle)?;
+                if let Err(err) = wait_for_backend() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(err.into());
+                }
+                *state.server.lock().map_err(|_| io_error("Failed to lock backend process state"))? = Some(child);
+                keep_running(app_handle.clone(), "server", |state| &state.server, spawn_backend);
+            }
+            if gateway_is_healthy_on(GATEWAY_PORT) {
+                eprintln!("[tauri] Using the existing Tailscale gateway");
+                return Ok(());
+            }
 
             match spawn_gateway(&app_handle) {
                 Ok(gateway) => {
@@ -750,10 +837,33 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        desktop_backend_mode, desktop_runtime_path, parse_env_file, resolve_data_dir_override,
+        desktop_backend_mode, desktop_jwt_secret, desktop_runtime_path, parse_env_file,
+        resolve_data_dir_override,
+    };
+    use super::{
+        desktop_share_mode, lan_fallback_jwt_secret, normalize_share_mode, select_gateway_script,
+        store_child_unless_stopping,
     };
     use super::{gateway_settings, restart_delay, shared_data_dir, GatewaySettings};
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Mutex;
+
+    #[test]
+    fn recognizes_an_existing_gateway_without_starting_a_child() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 1024];
+            stream.read(&mut request).unwrap();
+            stream.write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 10\r\n\r\nForbidden\n").unwrap();
+        });
+        assert!(super::gateway_is_healthy_on(port));
+        server.join().unwrap();
+        assert!(!super::gateway_is_healthy_on(port));
+    }
 
     #[test]
     fn restarts_back_off_up_to_thirty_seconds() {
@@ -1016,6 +1126,21 @@ mod tests {
     }
 
     #[test]
+    fn jwt_secret_can_come_from_a_file_named_in_the_settings() {
+        let path = std::env::temp_dir().join(format!("v4-desktop-jwt-{}", std::process::id()));
+        std::fs::write(&path, "saved-secret\n").unwrap();
+        let backend_env = vec![(
+            "JWT_SECRET_FILE".to_string(),
+            path.to_string_lossy().into_owned(),
+        )];
+
+        let secret = desktop_jwt_secret("off", &backend_env);
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(secret, Some("saved-secret".to_string()));
+    }
+
+    #[test]
     fn resolve_data_dir_override_uses_backend_env_when_process_env_missing() {
         let backend_env = vec![(
             "TERMINAL_DATA_DIR".to_string(),
@@ -1027,6 +1152,104 @@ mod tests {
         assert_eq!(
             resolved,
             Some(OsString::from(r"C:\Users\conor\AppData\Local\terminal-v4"))
+        );
+    }
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("v4-desktop-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn gateway_script_prefers_the_bundled_copy_and_falls_back_to_the_checkout() {
+        let resources = scratch_dir("gateway-resources");
+        let repo = scratch_dir("gateway-repo");
+        let script = "tailscale-local-proxy.mjs";
+        std::fs::write(repo.join("scripts").join(script), "").unwrap();
+        let checkout_only = select_gateway_script(Some(&resources), &repo);
+        std::fs::write(resources.join("scripts").join(script), "").unwrap();
+        let bundled = select_gateway_script(Some(&resources), &repo);
+        let no_resources = select_gateway_script(None, &repo);
+        std::fs::remove_file(repo.join("scripts").join(script)).unwrap();
+        let missing = select_gateway_script(Some(&repo), &repo);
+        let _ = std::fs::remove_dir_all(&resources);
+        let _ = std::fs::remove_dir_all(&repo);
+
+        assert_eq!(
+            (checkout_only, bundled, no_resources, missing),
+            (
+                Some(repo.join("scripts").join(script)),
+                Some(resources.join("scripts").join(script)),
+                Some(repo.join("scripts").join(script)),
+                None
+            )
+        );
+    }
+
+    #[test]
+    fn share_mode_comes_from_the_settings_and_defaults_to_off() {
+        assert_eq!(
+            (
+                normalize_share_mode(Some(" LAN\n".to_string())),
+                normalize_share_mode(Some("  ".to_string())),
+                normalize_share_mode(None),
+            ),
+            ("lan".to_string(), "off".to_string(), "off".to_string())
+        );
+        if std::env::var_os("TERMINAL_V4_SHARE_MODE").is_none() {
+            let backend_env = vec![("TERMINAL_V4_SHARE_MODE".to_string(), "lan".to_string())];
+            assert_eq!(desktop_share_mode(&backend_env), "lan");
+            assert_eq!(desktop_share_mode(&[]), "off");
+        }
+    }
+
+    #[test]
+    fn lan_mode_without_a_configured_secret_gets_a_stable_random_one() {
+        if std::env::var_os("JWT_SECRET").is_some() || std::env::var_os("JWT_SECRET_FILE").is_some()
+        {
+            return;
+        }
+        let first = desktop_jwt_secret("lan", &[]).unwrap();
+        let second = desktop_jwt_secret("lan", &[]).unwrap();
+
+        assert_eq!(first, second);
+        assert_eq!(first, lan_fallback_jwt_secret().unwrap());
+        assert_eq!(first.len(), 64);
+        assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(desktop_jwt_secret("off", &[]), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_started_during_shutdown_is_stopped_instead_of_stored() {
+        use std::process::{Command, Stdio};
+        let spawn = || {
+            Command::new("sleep")
+                .arg("30")
+                .stdin(Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let running_slot = Mutex::new(None);
+        let stopped_slot = Mutex::new(None);
+
+        let stored = store_child_unless_stopping(&AtomicBool::new(false), &running_slot, spawn());
+        let rejected = store_child_unless_stopping(&AtomicBool::new(true), &stopped_slot, spawn());
+        let mut kept = running_slot.lock().unwrap().take().unwrap();
+        let still_running = matches!(kept.try_wait(), Ok(None));
+        let _ = kept.kill();
+        let _ = kept.wait();
+
+        assert_eq!(
+            (
+                stored,
+                still_running,
+                rejected,
+                stopped_slot.lock().unwrap().is_none()
+            ),
+            (true, true, false, true)
         );
     }
 }

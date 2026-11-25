@@ -32,6 +32,7 @@
     "resources": {
       "../../../frontend/dist/": "frontend/dist/",
       "../../../scripts/provider-rewind-claude.mjs": "scripts/provider-rewind-claude.mjs",
+      "../../../scripts/tailscale-local-proxy.mjs": "scripts/tailscale-local-proxy.mjs",
       "../../../node_modules/": "node_modules/",
       "../../../.runtime/browser/": "browser-runtime/"
     }
