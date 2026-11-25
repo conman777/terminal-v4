@@ -31,3 +31,16 @@ it('keeps no-store when Vite later assigns its default HTML cache policy', () =>
   middleware({ url: '/webcontainer' }, response, () => response.setHeader('Cache-Control', 'no-cache'));
   expect(headers['Cache-Control']).toBe('no-store');
 });
+
+describe('dev server host', () => {
+  it('listens on loopback by default and on TERMINAL_V4_FRONTEND_HOST when set', async () => {
+    vi.stubEnv('TERMINAL_V4_FRONTEND_HOST', '');
+    vi.resetModules();
+    const { default: loopback } = await import('./vite.config');
+    vi.stubEnv('TERMINAL_V4_FRONTEND_HOST', '0.0.0.0');
+    vi.resetModules();
+    const { default: shared } = await import('./vite.config');
+    vi.unstubAllEnvs();
+    expect([loopback.server.host, shared.server.host]).toEqual(['127.0.0.1', '0.0.0.0']);
+  });
+});

@@ -1,11 +1,12 @@
 use crate::{state::AppState, ApiError};
 use axum::{
-    extract::State,
+    extract::{ConnectInfo, State},
     http::{header, HeaderMap, StatusCode},
-    Json,
+    Extension, Json,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::net::SocketAddr;
 
 pub(crate) const PASSWORD_MARKER: &str = "!terminal-v4-local-testing!";
 pub(crate) const ACCOUNT_PREFIX: &str = "local-testing-";
@@ -28,6 +29,7 @@ pub(crate) struct UsernameInput {
 
 pub(crate) async fn enter(
     State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Json(input): Json<UsernameInput>,
 ) -> Result<Json<terminal_v4_core::AuthResult>, ApiError> {
@@ -35,6 +37,14 @@ pub(crate) async fn enter(
         return Err(ApiError {
             status: StatusCode::NOT_FOUND,
             message: "Local testing is disabled".into(),
+        });
+    }
+    // The Host header is client-controlled; only the socket peer proves the caller is on this
+    // machine (the browser itself, the Vite dev proxy or the Tailscale gateway).
+    if !peer.is_some_and(|Extension(ConnectInfo(peer))| peer.ip().to_canonical().is_loopback()) {
+        return Err(ApiError {
+            status: StatusCode::FORBIDDEN,
+            message: "Local testing requires a connection from this computer".into(),
         });
     }
     let host = headers
@@ -108,14 +118,29 @@ mod tests {
     use tower::ServiceExt;
 
     async fn login(state: &AppState, username: &str, origin: &str) -> (StatusCode, Value) {
+        login_from(state, username, origin, Some("127.0.0.1:52000")).await
+    }
+
+    async fn login_from(
+        state: &AppState,
+        username: &str,
+        origin: &str,
+        peer: Option<&str>,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/api/auth/local-testing")
+            .header(header::HOST, "127.0.0.1:3030")
+            .header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(peer) = peer {
+            request = request.extension(axum::extract::ConnectInfo(
+                peer.parse::<std::net::SocketAddr>().unwrap(),
+            ));
+        }
         let response = crate::app(state.clone())
             .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/auth/local-testing")
-                    .header(header::HOST, "127.0.0.1:3030")
-                    .header(header::ORIGIN, origin)
-                    .header(header::CONTENT_TYPE, "application/json")
+                request
                     .body(Body::from(json!({"username":username}).to_string()))
                     .unwrap(),
             )
@@ -124,6 +149,38 @@ mod tests {
         let status = response.status();
         let body = response.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn local_testing_requires_a_loopback_peer_whatever_the_host_header_says() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = AppState::new(AppConfig {
+            data_dir: directory.path().into(),
+            local_testing_login: true,
+            ..AppConfig::default()
+        })
+        .unwrap();
+        let origin = "http://127.0.0.1:3030";
+        let mut statuses = Vec::new();
+        for peer in [
+            Some("192.168.1.20:50000"),
+            Some("100.64.0.7:50000"),
+            None,
+            Some("127.0.0.1:50000"),
+            Some("[::1]:50000"),
+        ] {
+            statuses.push(login_from(&state, "tester", origin, peer).await.0);
+        }
+        assert_eq!(
+            statuses,
+            [
+                StatusCode::FORBIDDEN,
+                StatusCode::FORBIDDEN,
+                StatusCode::FORBIDDEN,
+                StatusCode::OK,
+                StatusCode::OK
+            ]
+        );
     }
 
     #[tokio::test]

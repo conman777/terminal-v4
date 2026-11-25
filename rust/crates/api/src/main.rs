@@ -58,12 +58,15 @@ async fn serve(config: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(address = %config.bind_addr(), "Rust API listening");
 
     let shutdown_state = state.clone();
-    axum::serve(listener, app(state))
-        .with_graceful_shutdown(async move {
-            shutdown_signal().await;
-            terminal_v4_api::shutdown_services(&shutdown_state).await;
-        })
-        .await?;
+    axum::serve(
+        listener,
+        app(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        terminal_v4_api::shutdown_services(&shutdown_state).await;
+    })
+    .await?;
 
     Ok(())
 }
