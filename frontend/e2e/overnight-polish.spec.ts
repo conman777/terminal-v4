@@ -587,7 +587,7 @@ for (const profile of [
             await page.getByRole('button', { name: 'Rename thread', exact: true }).click();
           } else {
             await page.getByRole('button', { name: 'Thread actions for Responsive workspace review', exact: true }).click();
-            await page.getByRole('menuitem', { name: 'Rename session', exact: true }).click();
+            await page.getByRole('menuitem', { name: 'Rename thread', exact: true }).click();
           }
           const form = profile.phone ? page.getByRole('dialog', { name: 'Rename thread', exact: true }) : page.locator('.threads-session-item').filter({ has: page.getByRole('textbox', { name: 'Thread title', exact: true }) });
           const input = form.getByRole('textbox', { name: 'Thread title', exact: true });

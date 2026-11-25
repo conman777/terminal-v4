@@ -50,13 +50,18 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 393, height: 684 }
       await expect(composerShell.getByRole('button', { name: 'Workspace knowledge', exact: true })).toHaveCount(0);
       await expect(page.locator('.status-composer-footer-row')).toHaveCount(0);
       if (mobile) await composerShell.getByLabel('More composer actions', { exact: true }).click();
-      const context = composerShell.getByRole('button', { name: 'Session context', exact: true });
-      await context.click();
-      const contextPanel = page.getByRole('dialog', { name: 'Session context', exact: true });
-      await expect(contextPanel).toBeInViewport({ ratio: 1 });
-      await expect(contextPanel.getByText(session.cwd, { exact: true })).toBeVisible();
-      await page.keyboard.press('Escape');
-      await expect(context).toBeFocused();
+      if (mobile) {
+        const context = composerShell.getByRole('button', { name: 'Session context', exact: true });
+        await context.click();
+        const contextPanel = page.getByRole('dialog', { name: 'Session context', exact: true });
+        await expect(contextPanel).toBeInViewport({ ratio: 1 });
+        await expect(contextPanel.getByText(session.cwd, { exact: true })).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(context).toBeFocused();
+      } else {
+        await expect(composerShell.getByRole('button', { name: 'Session context', exact: true })).toHaveCount(0);
+        await expect(composerShell.getByRole('button', { name: /^Codex model Fixture model/ })).toBeInViewport({ ratio: 1 });
+      }
       await page.screenshot({ path: testInfo.outputPath('placements.png') });
 
       if (mobile) {
