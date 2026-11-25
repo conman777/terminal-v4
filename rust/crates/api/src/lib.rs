@@ -70,6 +70,7 @@ pub mod v4_agent;
 pub mod vault;
 #[cfg(unix)]
 mod vault_admission;
+mod web_push;
 pub mod webcontainer;
 mod workspace;
 mod workspace_activity;
@@ -289,6 +290,7 @@ pub fn app(state: AppState) -> Router {
         .merge(workspace_ideas::routes())
         .merge(workspace_scripts::routes())
         .merge(telegram_gateway::routes())
+        .merge(web_push::routes())
         .merge(file_transfers::routes())
         .merge(session_recordings::routes())
         .merge(remote_tunnels::routes())
@@ -679,6 +681,16 @@ pub fn app(state: AppState) -> Router {
                         .unwrap());
                 }
 
+                // Installable-app files must fail visibly; an HTML document would break
+                // service worker registration and the manifest instead.
+                if is_installable_app_file(path) || path.starts_with("/icons/") {
+                    return Ok(axum::response::Response::builder()
+                        .status(StatusCode::NOT_FOUND)
+                        .header("content-type", "text/plain")
+                        .body(axum::body::Body::from("Not found"))
+                        .unwrap());
+                }
+
                 // SPA fallback: serve index.html with no-cache headers
                 match tokio::fs::read(fd.join("index.html")).await {
                     Ok(contents) => Ok(axum::response::Response::builder()
@@ -723,6 +735,11 @@ pub fn app(state: AppState) -> Router {
                 );
                 headers.insert("pragma", "no-cache".parse().unwrap());
                 headers.insert("expires", "0".parse().unwrap());
+            } else if is_installable_app_file(&path) && response.status().is_success() {
+                // Unhashed names: revalidate so a deploy reaches installed apps immediately.
+                response
+                    .headers_mut()
+                    .insert("cache-control", "no-cache".parse().unwrap());
             } else if response.status().is_success() {
                 // JS/CSS/assets with hashes: cache for 1 year
                 let headers = response.headers_mut();
@@ -762,6 +779,10 @@ pub fn app(state: AppState) -> Router {
             preview_host_middleware,
         ))
         .layer(cors)
+}
+
+fn is_installable_app_file(path: &str) -> bool {
+    matches!(path, "/sw.js" | "/manifest.webmanifest")
 }
 
 async fn remote_workspace_cache_policy(

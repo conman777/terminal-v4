@@ -6827,6 +6827,14 @@ impl StructuredSessionManager {
                 state.active_cli_session_id = Some(session_id.clone());
             }
         }
+        crate::web_push::observe(
+            &self.inner.config.data_dir,
+            user_id,
+            id,
+            &state.title,
+            state.access_mode.as_deref(),
+            &event,
+        );
         let _ = session.broadcaster.send(event);
         Ok(())
     }
@@ -10831,6 +10839,71 @@ mod finalization_regressions {
         .await
         .unwrap();
     }
+    #[tokio::test]
+    async fn approvals_recorded_on_a_thread_push_once_to_the_owners_devices() {
+        let data = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let recorder = std::sync::Arc::new(crate::web_push::tests::Recorder::default());
+        crate::web_push::install_transport_for_test(data.path(), recorder.clone());
+        let phone = crate::web_push::tests::Device::new("structured-phone");
+        crate::web_push::tests::subscribe_for_test(data.path(), "owner", &phone);
+        let manager = StructuredSessionManager::new(AppConfig {
+            data_dir: data.path().into(),
+            ..Default::default()
+        });
+        let id = manager
+            .create_session(
+                "owner",
+                workspace.path().to_str().unwrap(),
+                Some("deepseek"),
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .id;
+        let approval = StructuredSessionEvent::ApprovalRequired {
+            expires_at: None,
+            approval_id: Some("push-approval".into()),
+            turn_id: Some("turn".into()),
+            tool_call_id: None,
+            ts: 1,
+            seq: 0,
+            tool_name: "bash".into(),
+            tool_input: serde_json::json!({"command": "private"}),
+            description: "private".into(),
+        };
+        for _ in 0..2 {
+            manager
+                .record_event("owner", &id, approval.clone())
+                .await
+                .unwrap();
+        }
+        for _ in 0..50 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let sent: Vec<_> = recorder
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(endpoint, _, body)| (endpoint.clone(), phone.read(body)))
+            .collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            (
+                sent[0].0.as_str(),
+                sent[0].1["kind"].clone(),
+                sent[0].1["sessionId"].clone()
+            ),
+            (
+                phone.endpoint.as_str(),
+                serde_json::json!("approval"),
+                serde_json::json!(id)
+            )
+        );
+    }
+
     #[tokio::test]
     async fn repeated_provider_tool_ids_are_distinct_across_turns_and_exact_retries_are_idempotent()
     {

@@ -339,3 +339,68 @@ async fn runner_public_shell_preserves_api_auth_preview_ticket_scope_and_private
     );
     assert_no_runner_policy(&headers);
 }
+
+#[tokio::test]
+async fn installable_app_files_are_served_with_their_types_and_are_never_pinned_in_cache() {
+    let fixture = Fixture::new();
+    let bundle = fixture.root.path().join("frontend/dist");
+    std::fs::write(
+        bundle.join("sw.js"),
+        "self.addEventListener('push', () => {});",
+    )
+    .unwrap();
+    std::fs::write(bundle.join("manifest.webmanifest"), r#"{"name":"V4"}"#).unwrap();
+    let mut observed = Vec::new();
+    for path in ["/sw.js", "/manifest.webmanifest"] {
+        let (status, headers, bytes) = fixture.request("GET", path, None, Value::Null).await;
+        observed.push((
+            path,
+            status,
+            header(&headers, "content-type").map(str::to_owned),
+            header(&headers, "cache-control").map(str::to_owned),
+            bytes.starts_with(b"<!doctype"),
+        ));
+    }
+    assert_eq!(
+        observed,
+        vec![
+            (
+                "/sw.js",
+                StatusCode::OK,
+                Some("text/javascript".into()),
+                Some("no-cache".into()),
+                false
+            ),
+            (
+                "/manifest.webmanifest",
+                StatusCode::OK,
+                Some("application/manifest+json".into()),
+                Some("no-cache".into()),
+                false
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn missing_installable_app_files_are_not_replaced_by_the_app_document() {
+    let fixture = Fixture::new();
+    let mut observed = Vec::new();
+    for path in ["/sw.js", "/manifest.webmanifest", "/icons/icon-192.png"] {
+        let (status, headers, bytes) = fixture.request("GET", path, None, Value::Null).await;
+        observed.push((
+            path,
+            status,
+            header(&headers, "content-type").is_some_and(|value| value.starts_with("text/html")),
+            bytes == APP_HTML.as_bytes(),
+        ));
+    }
+    assert_eq!(
+        observed,
+        vec![
+            ("/sw.js", StatusCode::NOT_FOUND, false, false),
+            ("/manifest.webmanifest", StatusCode::NOT_FOUND, false, false),
+            ("/icons/icon-192.png", StatusCode::NOT_FOUND, false, false),
+        ]
+    );
+}
