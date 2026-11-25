@@ -338,6 +338,12 @@ export async function openUtility(page: Page, name: string) {
       await page.keyboard.press('Escape');
     }
   }
+  // Desktop manages command bookmarks from the command palette; phones keep them in the menu.
+  if (name === 'Bookmarks' && !(await page.getByRole('button', { name: 'Menu', exact: true }).isVisible())) {
+    await page.keyboard.press('ControlOrMeta+k');
+    await page.getByRole('option', { name: /Open Bookmarks/ }).click();
+    return;
+  }
   const direct = page.getByRole('button', { name, exact: true }).filter({ visible: true });
   if (await direct.count()) { await direct.first().click(); return; }
   if (name === 'Files') {

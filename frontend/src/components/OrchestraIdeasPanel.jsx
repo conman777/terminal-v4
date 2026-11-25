@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { buildPlanIdeasPrompt, formatIdeaTime, ideaSizeLabel } from '../utils/orchestraIdeas';
 import { projectNameFromPath } from '../utils/projectBadge';
+import { IdeasNotesImport } from './IdeasNotesImport';
 import './OrchestraIdeasPanel.css';
 
 export function IdeasBulbIcon({ size = 14 }) {
@@ -398,6 +399,8 @@ export function OrchestraIdeasPanel({
                   </button>
                 </div>
               </div>
+
+              {ideas.importThoughts && <IdeasNotesImport ideas={ideas} projectLabel={projectLabel} />}
 
               {loading && !thoughts.length ? (
                 <div className="orc-ideas-empty">Loading project ideas…</div>

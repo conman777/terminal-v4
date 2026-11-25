@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 test.skip(process.env.E2E_LOCAL_TESTING !== '1', 'Requires an isolated username-only local testing server with synthetic data.');
 test.use({ launchOptions: { executablePath: process.env.E2E_LOCAL_BROWSER } });
 
-test('notes, bookmark edits, vault and resources preserve their real API contracts', async ({ page, context }, testInfo) => {
+test('bookmark edits, vault and resources preserve their real API contracts', async ({ page, context }, testInfo) => {
   test.setTimeout(90000);
   const pageErrors: string[] = [];
   page.on('pageerror', error => pageErrors.push(error.message));
@@ -24,55 +24,8 @@ test('notes, bookmark edits, vault and resources preserve their real API contrac
     return response.json();
   }, path);
 
-  await page.getByRole('button', { name: 'Notes', exact: true }).click();
-  const notes = page.locator('.notes-v2');
-  const createNote = async (title: string, content: string) => {
-    await notes.getByTitle('New note (⌘N)').click();
-    await notes.getByPlaceholder('Untitled', { exact: true }).fill(title);
-    await notes.getByPlaceholder('Write something... (Markdown supported)').fill(content);
-    await notes.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(notes.locator('.notes-v2-item-title', { hasText: title })).toBeVisible();
-  };
-  await createNote('Alpha note', 'Alpha original');
-  await createNote('Beta note', 'Beta original');
-  await notes.locator('.notes-v2-item').filter({ hasText: 'Alpha note' }).click();
-  await notes.getByPlaceholder('Write something... (Markdown supported)').fill('Alpha saved before switching');
-  await notes.locator('.notes-v2-item').filter({ hasText: 'Beta note' }).click();
-  await expect(notes.getByPlaceholder('Untitled', { exact: true })).toHaveValue('Beta note');
-  await notes.locator('.notes-v2-item').filter({ hasText: 'Alpha note' }).click();
-  await expect(notes.getByPlaceholder('Write something... (Markdown supported)')).toHaveValue('Alpha saved before switching');
-  const storedNotes = await apiGet('/api/notes');
-  expect(storedNotes.notes.find((note: {title: string}) => note.title === 'Alpha note').content).toBe('Alpha saved before switching');
-  await screenshot('notes-switched-with-pending-autosave');
-
-  await page.route('**/api/notes/*', route => route.request().method() === 'PUT'
-    ? route.fulfill({ status: 500, json: { error: 'Synthetic note save failure' } }) : route.continue());
-  await notes.getByPlaceholder('Write something... (Markdown supported)').fill('Alpha retained after failed save');
-  await expect(notes.getByRole('alert')).toContainText('Could not save note');
-  await expect(notes.getByPlaceholder('Write something... (Markdown supported)')).toHaveValue('Alpha retained after failed save');
-  await expect(notes.locator('.notes-v2-save-status')).not.toHaveText('Saved');
-  await screenshot('notes-failure-retains-edits');
-  await page.unroute('**/api/notes/*');
-  await notes.getByRole('button', { name: 'Retry', exact: true }).click();
-  await expect(notes.locator('.notes-v2-save-status')).toHaveText('Saved');
-
-  await notes.getByTitle('New note (⌘N)').click();
-  await notes.getByPlaceholder('Untitled', { exact: true }).fill('Creation retained');
-  await notes.getByPlaceholder('Write something... (Markdown supported)').fill('Unsaved synthetic creation');
-  await page.route('**/api/notes', route => route.request().method() === 'POST'
-    ? route.fulfill({ status: 500, json: { error: 'Synthetic note create failure' } }) : route.continue());
-  await notes.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(notes.getByRole('alert')).toContainText('Could not save note');
-  await expect(notes.getByPlaceholder('Untitled', { exact: true })).toHaveValue('Creation retained');
-  await expect(notes.getByPlaceholder('Write something... (Markdown supported)')).toHaveValue('Unsaved synthetic creation');
-  await screenshot('notes-failed-create-retains-draft');
-  await page.unroute('**/api/notes');
-  await notes.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(notes.locator('.notes-v2-item-title', { hasText: 'Creation retained' })).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(notes).toHaveCount(0);
-
-  await page.getByRole('button', { name: 'Bookmarks', exact: true }).click();
+  await page.keyboard.press('ControlOrMeta+k');
+  await page.getByRole('option', { name: /Open Bookmarks/ }).click();
   const bookmarks = page.locator('.bookmark-modal');
   const createBookmark = async (name: string, command: string) => {
     await bookmarks.getByTitle('Add bookmark').click();

@@ -393,26 +393,20 @@ for (const profile of [
       } finally { await fixture.finish(); }
     });
 
-    test('Notes and Bookmarks distinguish read failures from empty lists, retry visibly and retain unsaved drafts', async ({ page }, testInfo) => {
+    test('Bookmarks distinguish read failures from empty lists and retry visibly', async ({ page }, testInfo) => {
       test.setTimeout(60_000);
       const fixture = await installFixture(page, testInfo);
-      let notesRecover = false, bookmarksRecover = false;
-      let releaseNotes = () => {}, releaseBookmarks = () => {};
-      const notesGate = new Promise<void>(resolve => { releaseNotes = resolve; });
+      let bookmarksRecover = false;
+      let releaseBookmarks = () => {};
       const bookmarksGate = new Promise<void>(resolve => { releaseBookmarks = resolve; });
       const writes: string[] = [];
       page.on('request', request => {
         const pathname = new URL(request.url()).pathname;
-        if ((pathname.startsWith('/api/notes') || pathname.startsWith('/api/bookmarks')) && !['GET', 'HEAD', 'OPTIONS'].includes(request.method())) writes.push(`${request.method()} ${pathname}`);
+        if (pathname.startsWith('/api/bookmarks') && !['GET', 'HEAD', 'OPTIONS'].includes(request.method())) writes.push(`${request.method()} ${pathname}`);
       });
       await page.route('**/api/**', async route => {
         const request = route.request(), pathname = new URL(request.url()).pathname;
         if (request.method() !== 'GET') return route.fallback();
-        if (pathname === '/api/notes') {
-          if (!notesRecover) return route.fulfill({ status: 503, json: { error: 'Synthetic notes read unavailable.' } });
-          await notesGate;
-          return route.fulfill({ json: { notes: [{ id: 'ui-note', title: 'Recovered layout note', content: 'Synthetic saved note.', category: '', createdAt: '2026-10-25T12:00:00Z', updatedAt: '2026-10-25T12:00:00Z' }] } });
-        }
         if (pathname === '/api/bookmarks') {
           if (!bookmarksRecover) return route.fulfill({ status: 503, json: { error: 'Synthetic bookmarks read unavailable.' } });
           await bookmarksGate;
@@ -423,28 +417,6 @@ for (const profile of [
       try {
         await conversation(page, fixture);
         const retainedComposer = await page.getByRole('textbox', { name: 'Command composer', exact: true }).elementHandle();
-        await openUtility(page, 'Notes');
-        const notes = page.getByRole('dialog', { name: 'Notes', exact: true });
-        await expect(notes.getByRole('alert')).toContainText('Could not load notes');
-        await expect(notes.getByText('No notes yet', { exact: true })).toHaveCount(0);
-        await fixture.screenshot('notes-read-error-not-confirmed-empty');
-        await notes.getByRole('button', { name: 'New note', exact: true }).click();
-        await notes.getByRole('textbox', { name: 'Note title', exact: true }).fill('Retained unsaved note');
-        await notes.getByRole('textbox', { name: 'Note content', exact: true }).fill('Keep this unsaved note through a list retry.');
-        notesRecover = true;
-        await notes.getByRole('button', { name: 'Retry loading notes', exact: true }).click();
-        await expect(notes.getByText('Loading notes…', { exact: true })).toBeVisible();
-        await expect(notes.getByRole('textbox', { name: 'Note content', exact: true })).toHaveValue('Keep this unsaved note through a list retry.');
-        releaseNotes();
-        await expect(notes.getByText('Recovered layout note', { exact: true })).toHaveCount(1);
-        await expect(notes.getByRole('alert')).toHaveCount(0);
-        await expect(notes.getByRole('textbox', { name: 'Note title', exact: true })).toHaveValue('Retained unsaved note');
-        await expect(notes.getByRole('textbox', { name: 'Note content', exact: true })).toHaveValue('Keep this unsaved note through a list retry.');
-        await fixture.screenshot('notes-read-retry-recovered-draft-retained');
-        await notes.getByRole('button', { name: 'Cancel', exact: true }).click();
-        await expect(notes.getByText('Recovered layout note', { exact: true })).toBeVisible();
-        await notes.getByRole('button', { name: 'Close', exact: true }).click();
-
         await openUtility(page, 'Bookmarks');
         const bookmarks = page.locator('.bookmark-modal');
         await expect(bookmarks.getByRole('alert')).toContainText('Could not load bookmarks');
@@ -469,7 +441,7 @@ for (const profile of [
         expect(await retainedComposer!.evaluate(node => (node as HTMLTextAreaElement).value)).toBe(fixtureDraft);
         expect(writes).toEqual([]);
         expect(fixture.blocked).toEqual([]); expect(fixture.pageErrors).toEqual([]); fixture.passed();
-      } finally { releaseNotes(); releaseBookmarks(); await fixture.finish(); }
+      } finally { releaseBookmarks(); await fixture.finish(); }
     });
 
     if (!profile.phone) test('Console objects use native keyboard controls and appending logs preserves older reading until Jump to latest', async ({ page }, testInfo) => {

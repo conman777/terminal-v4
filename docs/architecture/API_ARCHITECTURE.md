@@ -257,6 +257,8 @@ references: [Apple exclusive rename capability](https://developer.apple.com/docu
 
 ## Notes
 
+The app no longer has a Notes editor. These routes stay so existing notes can be moved into a project's Ideas pad once (`/api/workspace/ideas`); a moved note is updated to the category `moved-to-ideas` rather than deleted.
+
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
 | GET | `/api/notes` | Yes | List notes |

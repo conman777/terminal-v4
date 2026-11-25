@@ -38,7 +38,6 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { TerminalSessionProvider, useTerminalSession } from './contexts/TerminalSessionContext';
 import { FolderProvider, useFolders } from './contexts/FolderContext';
 import { BookmarkProvider, useBookmarks } from './contexts/BookmarkContext';
-import { NotesProvider, useNotes } from './contexts/NotesContext';
 import { PaneLayoutProvider, usePaneLayout } from './contexts/PaneLayoutContext';
 import { PreviewProvider, usePreview } from './contexts/PreviewContext';
 import { ThemeProvider, useTheme } from './contexts/ThemeContext';
@@ -123,11 +122,6 @@ const BookmarkModal = lazyWithChunkRecovery(
   () => import('./components/BookmarkModal'),
   'BookmarkModal',
   (module) => module.BookmarkModal
-);
-const NotesModal = lazyWithChunkRecovery(
-  () => import('./components/NotesModal'),
-  'NotesModal',
-  (module) => module.NotesModal
 );
 const ApiSettingsModal = lazyWithChunkRecovery(
   () => import('./components/ApiSettingsModal'),
@@ -295,11 +289,6 @@ function AppContent({ serverControl }) {
   } = useBookmarks();
 
   const {
-    notes, addNote, updateNote, deleteNote,
-    notesLoadStatus, notesLoadError, reloadNotes, notesScopeKey,
-  } = useNotes();
-
-  const {
     paneLayout,
     legacyLayout,
     fullscreenPaneId,
@@ -371,7 +360,6 @@ function AppContent({ serverControl }) {
     showApiSettings, setShowApiSettings,
     showBrowserSettings, setShowBrowserSettings,
     showBookmarks, setShowBookmarks,
-    showNotes, setShowNotes,
     showProcessManager, setShowProcessManager,
     showFileManager, setShowFileManager,
     showSystemResources, setShowSystemResources,
@@ -1964,20 +1952,6 @@ function AppContent({ serverControl }) {
               onExecute={executeBookmark}
             />
           </MountOnFirstOpen>
-          <MountOnFirstOpen isOpen={showNotes}>
-            <NotesModal
-              isOpen={showNotes}
-              onClose={() => setShowNotes(false)}
-              notes={notes}
-              loadStatus={notesLoadStatus}
-              loadError={notesLoadError}
-              onRetryLoad={reloadNotes}
-              scopeKey={notesScopeKey}
-              onAdd={addNote}
-              onUpdate={updateNote}
-              onDelete={deleteNote}
-            />
-          </MountOnFirstOpen>
           <MountOnFirstOpen isOpen={showApiSettings}>
             <ApiSettingsModal
               isOpen={showApiSettings}
@@ -2494,7 +2468,6 @@ function AuthenticatedApp() {
     <div className="environment-workspace" key={environment?.id || "home"}>
     <ThemeProvider>
       <AutocorrectProvider>
-      <NotesProvider>
         <FolderProvider>
           <TerminalSessionProvider>
             <BookmarkProvider>
@@ -2506,7 +2479,6 @@ function AuthenticatedApp() {
             </BookmarkProvider>
           </TerminalSessionProvider>
         </FolderProvider>
-      </NotesProvider>
       </AutocorrectProvider>
     </ThemeProvider>
     </div>

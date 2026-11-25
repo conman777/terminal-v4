@@ -13,7 +13,6 @@ These shortcuts work from anywhere in the application:
 | `Ctrl+Alt+P` | Preview Panel | Toggle preview panel |
 | `Ctrl+Alt+F` | File Manager | Open file manager |
 | `Ctrl+Alt+B` | Bookmarks | Open bookmarks modal |
-| `Ctrl+Alt+T` | Notes | Open notes modal |
 | `Ctrl+Alt+S` | Settings | Open settings modal |
 | `Ctrl+Alt+M` | Process Manager | Open process manager |
 | `Ctrl+Alt+1` through `9` | Switch Session | Switch to terminal session 1-9 |

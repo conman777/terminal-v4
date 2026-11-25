@@ -5,7 +5,6 @@ export function useModalState() {
   const [showApiSettings, setShowApiSettings] = useState(false);
   const [showBrowserSettings, setShowBrowserSettings] = useState(false);
   const [showBookmarks, setShowBookmarks] = useState(false);
-  const [showNotes, setShowNotes] = useState(false);
   const [showProcessManager, setShowProcessManager] = useState(false);
   const [showFileManager, setShowFileManager] = useState(false);
   const [showSystemResources, setShowSystemResources] = useState(false);
@@ -16,7 +15,6 @@ export function useModalState() {
     showApiSettings, setShowApiSettings,
     showBrowserSettings, setShowBrowserSettings,
     showBookmarks, setShowBookmarks,
-    showNotes, setShowNotes,
     showProcessManager, setShowProcessManager,
     showFileManager, setShowFileManager,
     showSystemResources, setShowSystemResources,
