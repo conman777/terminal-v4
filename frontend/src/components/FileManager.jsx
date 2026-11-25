@@ -1,3 +1,4 @@
+import { FileTransferPanel } from './FileTransferPanel';
 import { resolveApiUrl } from '../utils/apiBase';
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
@@ -69,7 +70,8 @@ async function checkOperationResponse(response, fallback) {
   throw new Error(message);
 }
 
-export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath = '~', sessionId = null, projectTarget = null, embedded = false }) {
+export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath = '~', sessionId = null, projectTarget = null, embedded = false, workspacePath = '' }) {
+  const [showTransfers, setShowTransfers] = useState(false);
   const environment = useSyncExternalStore(subscribeEnvironment, getActiveEnvironment);
   const [searchScope, setSearchScope] = useState(null);
   const currentSearchScope = searchScope?.sessionId === sessionId && isRequestScopeCurrent(searchScope.auth, searchScope.environment) ? searchScope : null;
@@ -835,6 +837,7 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
           <FileIcon name="path" />
         </button>}
         {!isScoped && <button type="button" className="file-content-toggle" onClick={() => { cancelContentSearch(); setContentResults(null); setContentError(''); setContentLoading(false); setSelectedContentMatch(null); setContentMode(value => !value); }} aria-pressed={contentMode} aria-label="Search project contents">Content</button>}
+        {!isScoped && workspacePath && <button type="button" className="file-content-toggle" onClick={() => setShowTransfers(value => !value)} aria-pressed={showTransfers} title="Send files to and receive files from this project">Send / receive</button>}
         {currentSearchScope && !selectedContentMatch && <button type="button" className="file-content-toggle" onClick={returnToContentResults} aria-label="Back to search results">Results</button>}
         <input
           type="search"
@@ -860,6 +863,10 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
           onChange={handleFolderSelect}
         />
       </div>
+
+      {showTransfers && !isScoped && workspacePath && <section className="file-manager-transfers" aria-label="Send and receive files">
+        <FileTransferPanel workspacePath={workspacePath} />
+      </section>}
 
       {contentMode && <section className="file-manager-content-search" aria-label="Project content search">
         {!sessionId ? <p role="status">Select a thread to search its project.</p> : !canReadContents ? <p role="status">File transfer permission is required to search contents on this server.</p> : <>

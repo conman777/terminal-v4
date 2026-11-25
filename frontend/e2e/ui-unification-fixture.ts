@@ -16,7 +16,7 @@ const catalog = { agents: [
   { id: 'claude', label: 'Claude Code', runtime: 'claude', available: true, status: 'ready', capabilities: { structured: true }, models: [{ id: 'sonnet', label: 'Sonnet', default: true }], reasoningLevels: ['low', 'high'] },
 ] };
 
-export const toolTabs = ['Git & worktrees', 'History', 'Rewind', 'Tasks & schedules', 'Learning', 'Installed skills', 'File transfers', 'Share workspace', 'Session replay'];
+export const toolTabs = ['Git & worktrees', 'History', 'Tasks & schedules', 'Memory', 'Share'];
 export const settingsSections = ['Workspace', 'Terminal', 'Interface', 'Providers', 'MCP servers', 'Agent browser', 'Account knowledge', 'Voice', 'Processes'];
 
 /** Every real write is allowlisted here. Structured sessions never reach a server. */

@@ -213,7 +213,6 @@ for (const profile of [
             await expect(tools.getByText('Synthetic responsive layout review', { exact: true })).toBeVisible();
           }
           if (tab === 'Tasks & schedules') await expect(tools.getByRole('button', { name: 'Queue task', exact: true })).toBeDisabled();
-          if (tab === 'File transfers') await expect(tools.getByRole('button', { name: 'Upload file', exact: true })).toBeDisabled();
           await fixture.screenshot(`tools-${tab.toLowerCase().replace(/[^a-z]+/g, '-')}`);
         }
         await tools.getByRole('button', { name: 'Close workspace tools', exact: true }).click();

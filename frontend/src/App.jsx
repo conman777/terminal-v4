@@ -2254,6 +2254,7 @@ function AppContent({ serverControl }) {
                 initialPath={filesInitialPath}
                 sessionId={navigationSession?.id || null}
                 projectTarget={fileTargetIsCurrent ? filePaneTarget.projectTarget : null}
+                workspacePath={navigationWorkspacePath || ''}
                 isOpen={showFileManager}
                 onClose={() => setShowFileManager(false)}
                 onNavigateTerminal={handleNavigateToPath}
@@ -2444,6 +2445,7 @@ function AppContent({ serverControl }) {
               initialPath={filesInitialPath}
               sessionId={navigationSession?.id || null}
               projectTarget={fileTargetIsCurrent ? filePaneTarget.projectTarget : null}
+              workspacePath={navigationWorkspacePath || ''}
               isOpen={showFileManager}
               onClose={() => setShowFileManager(false)}
               onNavigateTerminal={handleNavigateToPath}

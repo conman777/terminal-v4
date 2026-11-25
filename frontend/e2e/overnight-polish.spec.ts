@@ -810,11 +810,21 @@ for (const profile of [
             await tools.getByTitle('src/layout.css', { exact: true }).click();
             await expect(tools.getByRole('region', { name: 'Git review and isolated tasks' }).getByLabel('Diff for src/layout.css')).toContainText('+.workspace { min-width: 0; }');
           }
-          if (tab === 'Rewind') await expect(tools.getByRole('note')).toContainText('Create an isolated worktree');
-          if (tab === 'Learning') await expect(tools.getByText('No pending suggestions.', { exact: true })).toBeVisible();
-          if (tab === 'Installed skills') await expect(tools.getByText('No compatible skill files found in the configured roots.', { exact: true })).toBeVisible();
-          if (tab === 'Share workspace') await expect(tools.getByText('No invitations for this workspace.', { exact: true })).toBeVisible();
-          if (tab === 'Session replay') await expect(tools.getByText('No recordings in this workspace.', { exact: true })).toBeVisible();
+          if (tab === 'Git & worktrees') {
+            await tools.getByRole('button', { name: 'Restore', exact: true }).click();
+            await expect(tools.getByRole('note')).toContainText('Create an isolated worktree');
+          }
+          if (tab === 'Memory') {
+            await tools.getByRole('button', { name: 'Suggestions', exact: true }).click();
+            await expect(tools.getByText('No pending suggestions.', { exact: true })).toBeVisible();
+            await tools.getByRole('button', { name: 'Skills', exact: true }).click();
+            await expect(tools.getByText('No compatible skill files found in the configured roots.', { exact: true })).toBeVisible();
+          }
+          if (tab === 'Share') await expect(tools.getByText('No invitations for this workspace.', { exact: true })).toBeVisible();
+          if (tab === 'History') {
+            await tools.getByRole('button', { name: 'Replays', exact: true }).click();
+            await expect(tools.getByText('No recordings in this workspace.', { exact: true })).toBeVisible();
+          }
           if (tab === 'Tasks & schedules') {
             await tools.getByRole('textbox', { name: 'Task prompt', exact: true }).fill(prompt);
             await tools.getByRole('button', { name: 'Queue task', exact: true }).click();
