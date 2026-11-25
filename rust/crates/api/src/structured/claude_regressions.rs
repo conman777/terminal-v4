@@ -1891,3 +1891,144 @@ async fn bounded_line_reader_skips_oversized_lines_without_buffering_them() {
         ]
     );
 }
+
+struct StartedThenKilledProvider;
+impl StructuredProvider for StartedThenKilledProvider {
+    fn provider_id(&self) -> &'static str {
+        "claude"
+    }
+    fn spawn(&self, _: StructuredSpawnOptions) -> Result<SpawnedStructuredProcess, String> {
+        let (tx, events) = mpsc::unbounded_channel();
+        let _ = tx.send(StructuredSessionEvent::SessionStarted {
+            ts: now_ts(),
+            seq: 0,
+            session_id: "claude-thread".into(),
+            provider: "claude".into(),
+        });
+        // The process never reports an end, as after a hard kill of the server.
+        tokio::spawn(async move {
+            let _tx = tx;
+            std::future::pending::<()>().await;
+        });
+        Ok(SpawnedStructuredProcess {
+            controller: Arc::new(HeldController),
+            events: events.into(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_restart_ends_an_interrupted_claude_turn_and_resolves_its_open_approval() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let config = AppConfig {
+        data_dir: data.path().into(),
+        ..Default::default()
+    };
+    let killed = StructuredSessionManager::new_with_providers(
+        config.clone(),
+        vec![Arc::new(StartedThenKilledProvider)],
+    );
+    let id = killed
+        .create_session(
+            "owner",
+            workspace.path().to_str().unwrap(),
+            Some("claude"),
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .id;
+    killed
+        .submit("owner", &id, "Inspect", Some(&Uuid::new_v4().to_string()))
+        .await
+        .unwrap();
+    let asking = tokio::spawn({
+        let killed = killed.clone();
+        let id = id.clone();
+        async move {
+            killed
+                .request_claude_permission("owner", &id, "Bash", json!({"command": "ls"}))
+                .await
+        }
+    });
+    let approval_id = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let events = killed
+                .get_session("owner", &id)
+                .await
+                .unwrap()
+                .unwrap()
+                .events;
+            let started = events
+                .iter()
+                .any(|event| matches!(event, StructuredSessionEvent::SessionStarted { .. }));
+            if let Some(approval) = events.iter().find_map(|event| match event {
+                StructuredSessionEvent::ApprovalRequired {
+                    approval_id: Some(approval),
+                    ..
+                } => Some(approval.clone()),
+                _ => None,
+            }) {
+                if started {
+                    return approval;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    asking.abort();
+    let _ = asking.await;
+
+    let restarted = StructuredSessionManager::new_with_providers(
+        config.clone(),
+        vec![Arc::new(StartedThenKilledProvider)],
+    );
+    let recovered = restarted
+        .get_session("owner", &id)
+        .await
+        .unwrap()
+        .unwrap()
+        .events;
+    let tail: Vec<_> = recovered
+        .iter()
+        .rev()
+        .take(2)
+        .rev()
+        .map(|event| match event {
+            StructuredSessionEvent::ApprovalResolved {
+                approval_id,
+                approved,
+                reason,
+                ..
+            } => json!({"resolved": approval_id, "approved": approved, "reason": reason}),
+            StructuredSessionEvent::SessionEnded {
+                session_id, reason, ..
+            } => json!({"ended": session_id, "reason": reason}),
+            other => json!({"unexpected": format!("{other:?}")}),
+        })
+        .collect();
+    let again = StructuredSessionManager::new_with_providers(
+        config,
+        vec![Arc::new(StartedThenKilledProvider)],
+    )
+    .get_session("owner", &id)
+    .await
+    .unwrap()
+    .unwrap()
+    .events
+    .len();
+    assert_eq!(
+        (tail, again),
+        (
+            vec![
+                json!({"resolved": approval_id, "approved": false, "reason": "Session restarted"}),
+                json!({"ended": "claude-thread", "reason": "interrupted"}),
+            ],
+            recovered.len()
+        )
+    );
+}

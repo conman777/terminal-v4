@@ -7202,6 +7202,8 @@ impl StructuredSessionManager {
                         || matches!(event, StructuredSessionEvent::ApprovalDecisionReserved { approval_id: id, .. } | StructuredSessionEvent::ApprovalDecisionStarted { approval_id: id, .. } | StructuredSessionEvent::ApprovalDecisionReviewed { approval_id: id, .. } if id == &approval_id));
                     if !uncertain && !snapshot.events.iter().any(|event|matches!(event,StructuredSessionEvent::ApprovalResolved{approval_id:id,..} if id==&approval_id)){let seq=next_session_seq(&snapshot.events)?;snapshot.events.push(StructuredSessionEvent::ApprovalResolved {ts:now_ts(),seq,approval_id,turn_id,approved:false,reason:Some("Session restarted".into())});}
                 }
+            } else if snapshot.provider == "claude" {
+                recover_interrupted_claude_turn(&mut snapshot.events)?;
             }
             snapshot.status = Some(status_from_events(&snapshot.events));
             storage::encode_checkpoint(user_id, &snapshot, session_incarnation)?;
@@ -7852,6 +7854,59 @@ fn receipt_from_events(
         },
         content,
     ))
+}
+
+/// A Claude process does not survive its server. After a hard kill its last
+/// turn has no end and its approval cards are still open, so the history is
+/// closed here: approvals resolve as restarted and the turn ends interrupted.
+fn recover_interrupted_claude_turn(events: &mut Vec<StructuredSessionEvent>) -> Result<(), String> {
+    let open_turn = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            StructuredSessionEvent::SessionStarted { session_id, .. } => {
+                Some(Some(session_id.clone()))
+            }
+            StructuredSessionEvent::SessionEnded { .. } => Some(None),
+            _ => None,
+        })
+        .flatten();
+    let open_approvals: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            StructuredSessionEvent::ApprovalRequired {
+                approval_id: Some(approval_id),
+                ..
+            } if !events.iter().any(|resolved| {
+                matches!(resolved, StructuredSessionEvent::ApprovalResolved { approval_id: id, .. } if id == approval_id)
+            }) =>
+            {
+                Some(approval_id.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    for approval_id in open_approvals {
+        let seq = next_session_seq(events)?;
+        events.push(StructuredSessionEvent::ApprovalResolved {
+            ts: now_ts(),
+            seq,
+            approval_id,
+            turn_id: String::new(),
+            approved: false,
+            reason: Some("Session restarted".into()),
+        });
+    }
+    if let Some(session_id) = open_turn {
+        let seq = next_session_seq(events)?;
+        events.push(StructuredSessionEvent::SessionEnded {
+            ts: now_ts(),
+            seq,
+            session_id,
+            reason: "interrupted".into(),
+        });
+    }
+    Ok(())
 }
 
 fn status_from_events(events: &[StructuredSessionEvent]) -> String {
