@@ -2,6 +2,8 @@ import { defineConfig } from 'vite';
 import { browserTestFiles } from './vitest.browserTests.js';
 
 const apiProxyTarget = process.env.TERMINAL_V4_API_PROXY_TARGET || 'http://127.0.0.1:3020';
+// Loopback by default: the API trusts loopback peers for username sign-in, and this proxy is one.
+const devServerHost = process.env.TERMINAL_V4_FRONTEND_HOST || '127.0.0.1';
 
 if (process.env.VITEST) {
   // Keep React in test/dev mode even if shell exports NODE_ENV=production.
@@ -64,7 +66,7 @@ export default defineConfig({
     exclude: ['e2e/**', 'node_modules/**', 'dist/**', ...browserTestFiles]
   },
   server: {
-    host: '0.0.0.0',
+    host: devServerHost,
     port: 5173,
     preTransformRequests: false,
     allowedHosts: [

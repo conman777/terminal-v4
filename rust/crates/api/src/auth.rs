@@ -300,7 +300,7 @@ pub(crate) fn authenticate_local_with_authority(
     )
     .and_then(|user| {
         let claims = decode_claims(&state.config().jwt_secret, token)?;
-        state.validate_auth_generation(&user.user_id, claims.generation)?;
+        state.validate_account_generation(&user.user_id, claims.generation)?;
         let user = runtime_identity(state, user)?;
         let authority = LocalAuthority {
             owner: user.user_id.clone(),
@@ -477,8 +477,26 @@ fn auth_error(status: StatusCode, message: &str) -> Response<Body> {
     (status, axum::Json(json!({ "error": message }))).into_response()
 }
 
+/// Accounts minted by [`issue_access_token`] in unit tests, as (signing secret, user id).
+/// They count as existing so fixtures need no user rows; production has no such list.
+#[cfg(test)]
+static TEST_ACCOUNTS: std::sync::Mutex<std::collections::BTreeSet<(String, String)>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+#[cfg(test)]
+pub(crate) fn is_test_account(secret: &str, user_id: &str) -> bool {
+    TEST_ACCOUNTS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .contains(&(secret.to_string(), user_id.to_string()))
+}
+
 #[cfg(test)]
 pub fn issue_access_token(secret: &str, user_id: &str, username: &str) -> String {
+    TEST_ACCOUNTS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert((secret.to_string(), user_id.to_string()));
     issue_access_token_for_generation(secret, user_id, username, 0)
 }
 
@@ -652,6 +670,33 @@ mod revocation_tests {
         assert_eq!(authority.generation_for(&user.user_id), Some(0));
         assert_eq!(fresh_authority.generation_for(&user.user_id), Some(1));
         assert!(authenticate_local_with_authority(&state, "tv4pair.invalid").is_err());
+    }
+
+    #[tokio::test]
+    async fn signed_tokens_for_accounts_that_do_not_exist_are_rejected() {
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new(terminal_v4_core::AppConfig {
+            data_dir: data.path().into(),
+            jwt_secret: "unknown-account-fixture".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let known = state
+            .create_local_user_for_test("fixture", "fixture-password")
+            .unwrap();
+        let secret = &state.config().jwt_secret;
+        let results = [
+            issue_access_token_for_generation(secret, &known.id, "fixture", 0),
+            issue_access_token_for_generation(secret, "never-created", "fixture", 0),
+            issue_access_token_for_generation(secret, "", "fixture", 0),
+        ]
+        .map(|token| {
+            (
+                authenticate_local_token(&state, &token).is_ok(),
+                authenticate_runtime_request(&state, &token, "GET", "/api/state").is_ok(),
+            )
+        });
+        assert_eq!(results, [(true, true), (false, false), (false, false)]);
     }
 
     #[tokio::test]

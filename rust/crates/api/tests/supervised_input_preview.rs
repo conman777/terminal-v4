@@ -23,6 +23,10 @@ async fn production_runtime_keeps_supervised_input_unavailable_by_default() {
         .method("POST")
         .uri("/api/auth/local-testing")
         .header("host", "127.0.0.1:3020")
+        .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            52000,
+        ))))
         .header("content-type", "application/json")
         .body(Body::from(
             json!({"username":"preview-fixture"}).to_string(),
@@ -118,7 +122,12 @@ async fn real_preview_http_fixture() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        axum::serve(listener, app(state)).await.unwrap();
+        axum::serve(
+            listener,
+            app(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
     });
     let client = reqwest::Client::new();
     let base = format!("http://{address}");

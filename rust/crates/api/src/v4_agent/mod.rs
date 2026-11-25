@@ -2154,6 +2154,7 @@ pub(crate) fn owner_task_command(
         .env("TERMINAL_DATA_DIR", data)
         .current_dir(cwd)
         .kill_on_drop(true);
+    crate::server_secrets::pass_vault_key(&mut command);
     Ok(command)
 }
 

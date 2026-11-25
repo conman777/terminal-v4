@@ -738,7 +738,7 @@ fn host_secret(state: &AppState) -> Result<String, String> {
 pub(crate) fn start(state: &AppState) {
     let rt = runtime(state);
     rt.stopping.store(false, Ordering::Release);
-    if let Ok(key) = std::env::var("TERMINAL_V4_RELAY_SERVER_KEY") {
+    if let Ok(key) = crate::server_secrets::var("TERMINAL_V4_RELAY_SERVER_KEY") {
         if key.len() >= 32 && key.len() <= 256 {
             *rt.server_key.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
         } else {
@@ -751,7 +751,7 @@ pub(crate) fn start(state: &AppState) {
     };
     let settings = (|| {
         let origin = relay_origin(&origin)?;
-        let key = std::env::var("TERMINAL_V4_RELAY_KEY")
+        let key = crate::server_secrets::var("TERMINAL_V4_RELAY_KEY")
             .map_err(|_| "Relay host key missing".to_string())?;
         if key.len() < 32 || key.len() > 256 {
             return Err("Relay host key must contain 32 to 256 characters".into());

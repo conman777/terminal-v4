@@ -226,7 +226,7 @@ See [Agent browser](features/V4_AGENT_BROWSER.md) for runtime packaging, approva
 - **WebSocket Support**: Real-time bidirectional communication
 - **SSE Streaming**: Server-sent events for long-running operations
 - **Multi-Format Support**: JSON, binary, streaming, and multipart
-- **CORS Support**: Cross-origin resource sharing enabled
+- **CORS**: same origin, the desktop webview and origins listed in `TERMINAL_V4_ALLOWED_ORIGINS`
 - **Cloudflare Tunnel**: Built-in tunnel routing support
 
 ## Performance & Optimization

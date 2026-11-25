@@ -6,6 +6,7 @@ mod agent_runtime;
 mod auth;
 mod browser_runtime;
 mod collaboration;
+mod cors;
 mod device_relay;
 mod external_auth;
 mod file_transfers;
@@ -31,6 +32,7 @@ mod remote_desktop;
 mod remote_permissions;
 mod remote_tunnels;
 pub mod screenshots;
+pub mod server_secrets;
 mod system_doctor;
 mod telegram_gateway;
 mod workspace_files;
@@ -111,7 +113,6 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::io::ReaderStream;
 use tower::ServiceExt as _;
-use tower_http::cors::{Any, CorsLayer};
 use uuid::Uuid;
 use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
@@ -209,10 +210,7 @@ impl IntoResponse for ApiError {
 }
 
 pub fn app(state: AppState) -> Router {
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
+    let cors = cors::layer();
 
     #[cfg(unix)]
     let ownership_recovery_routes = structured::ownership_recovery::routes();
@@ -3645,13 +3643,6 @@ async fn delete_vault_key(
             message: "Key not found".to_string(),
         })
     }
-}
-
-// Compatibility only for paired_environments' existing vault-key + JWT derivation.
-// Vault and provider credentials must use VaultCipher with their runtime data directory.
-fn vault_encryption_key() -> String {
-    std::env::var("VAULT_ENCRYPTION_KEY")
-        .unwrap_or_else(|_| "dev-vault-key-change-in-production".to_string())
 }
 
 fn iso_timestamp() -> String {
@@ -11868,8 +11859,9 @@ exit 1
         let connection = tokio_tungstenite::connect_async(request).await;
         task.abort();
         upstream_task.abort();
+        // Observers are refused by the pairing permissions before the preview proxy runs.
         assert!(
-            matches!(connection,Err(tungstenite::Error::Http(response)) if response.status()==StatusCode::FORBIDDEN)
+            matches!(connection,Err(tungstenite::Error::Http(response)) if response.status()==StatusCode::UNAUTHORIZED)
         );
     }
 
