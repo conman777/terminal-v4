@@ -37,9 +37,11 @@ Release builds: `cargo build --release -p terminal-v4-api --manifest-path rust/C
 
 ### Restarting the Server
 
-- **macOS (this machine):** the V4 Mac app (`~/Developer/V4.app`, built from `desktop/tauri`) hosts everything, like T3 Code's desktop app. It runs the server on 3030 with the shared data folder (`~/Library/Application Support/terminal-v4`) and username sign-in, restarts it if it exits, keeps running when its window is closed (quit with ⌘Q), and starts the Tailscale phone gateway (3040, served at `http://conors-macbook-pro.tail98a634.ts.net:8080`).
+- **macOS (this machine):** the V4 Mac app (`~/Developer/V4.app`, built from `desktop/tauri`) hosts everything, like T3 Code's desktop app. It runs the server on 3030 with username sign-in, restarts it if it exits, keeps running when its window is closed (quit with ⌘Q), and starts the Tailscale phone gateway (3040, served at `http://conors-macbook-pro.tail98a634.ts.net:8080`).
+  - Settings: `~/Library/Application Support/com.conor.terminalv4/server.env` (read by release builds) points the app at the live store in `~/Library/Application Support/terminal-v4-tailnet` in place: `TERMINAL_DATA_DIR`, `JWT_SECRET_FILE`, `TERMINAL_V4_API_BINARY`, `TERMINAL_V4_RUNTIME_ROOT`. Without it the app uses `~/Library/Application Support/terminal-v4`. Never copy or move the tailnet `data/` folder (its auth and outbox identities are tied to the files).
+  - If a server is already healthy on 3030 when V4 opens, the app uses it instead of starting its own (and does not supervise that server). It still starts and supervises the Tailscale phone gateway unless a healthy gateway is already on 3040.
   - Frontend change: `npm --prefix frontend run build`, then reload the page (the app serves the checkout's `frontend/dist`).
-  - Backend change: `cargo build --release -p terminal-v4-api --manifest-path rust/Cargo.toml` (add `CARGO_PROFILE_RELEASE_STRIP=false` on this Mac), then stop the server process on 3030; the app restarts it with the new binary within seconds.
+  - Backend change: `cargo build --release -p terminal-v4-api --manifest-path rust/Cargo.toml` (add `CARGO_PROFILE_RELEASE_STRIP=false` on this Mac), then stop the server process on 3030; the app restarts it within seconds. While `server.env` sets `TERMINAL_V4_API_BINARY`, the app runs that binary, so replace it (or remove the setting) to pick up a new build.
   - Mac app change (`desktop/tauri`): `npm --prefix desktop/tauri run tauri build -- --bundles app`, copy `target/release/bundle/macos/V4.app` to `~/Developer/`, quit and reopen V4.
 - **Linux host:** `restart.sh` restarts the systemd service.
 
