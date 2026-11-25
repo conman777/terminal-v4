@@ -6,6 +6,7 @@ mod agent_runtime;
 mod auth;
 mod browser_runtime;
 mod collaboration;
+mod cors;
 mod device_relay;
 mod external_auth;
 mod file_transfers;
@@ -110,7 +111,6 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::io::ReaderStream;
 use tower::ServiceExt as _;
-use tower_http::cors::{Any, CorsLayer};
 use uuid::Uuid;
 use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
@@ -208,10 +208,7 @@ impl IntoResponse for ApiError {
 }
 
 pub fn app(state: AppState) -> Router {
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
+    let cors = cors::layer();
 
     #[cfg(unix)]
     let ownership_recovery_routes = structured::ownership_recovery::routes();
