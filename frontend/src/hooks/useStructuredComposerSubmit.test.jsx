@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildComposerPayload, COMPOSER_NOTICES, useStructuredComposerSubmit } from './useStructuredComposerSubmit';
 
 const enqueueServerFollowup = vi.hoisted(() => vi.fn());
-vi.mock('../utils/serverFollowupQueue', () => ({ enqueueServerFollowup }));
+const migrateLocalFollowups = vi.hoisted(() => vi.fn());
+vi.mock('../utils/serverFollowupQueue', () => ({ enqueueServerFollowup, migrateLocalFollowups, MIGRATABLE_FOLLOWUPS: new Set(['queued', 'waiting', 'recovered']) }));
 
 function makeQueue(initial = []) {
   let items = initial;
@@ -34,7 +35,7 @@ function build(overrides = {}) {
 }
 const submit = async (hook, text) => { await act(async () => { await hook.result.current.handleComposerSubmit(text); }); };
 
-beforeEach(() => enqueueServerFollowup.mockReset());
+beforeEach(() => { enqueueServerFollowup.mockReset(); migrateLocalFollowups.mockReset(); migrateLocalFollowups.mockResolvedValue([]); });
 
 describe('buildComposerPayload', () => {
   const base = { text: '  hello  ', attachmentPaths: [], isV4Session: false, hasUserImages: false, isStructuredSession: true, planMode: false, isClaudeOrCodex: true, orchestra: null };
@@ -169,5 +170,29 @@ describe('useStructuredComposerSubmit', () => {
       outcomes.push([options.structured.sendMessage.mock.calls.length, queue.items.map(item => item.status)]);
     }
     expect(outcomes).toEqual([[0, ['queued']], [0, ['queued']], [0, ['queued']]]);
+  });
+
+  it('moves unsent tab-queue items into the server queue once and keeps uncertain ones for review', async () => {
+    const items = [{ id: 'a', text: 'later', status: 'recovered' }, { id: 'b', text: 'maybe sent', status: 'held' }];
+    migrateLocalFollowups.mockResolvedValue(['a']);
+    const queue = makeQueue(items);
+    const { options } = build({ nativeQueue: queue, queuedMessages: queue.items, serverQueue: { status: 'available', snapshot: { order: [] }, refresh: vi.fn() } });
+    const hook = renderHook(() => useStructuredComposerSubmit(options));
+    await act(async () => {});
+    hook.rerender();
+    await act(async () => {});
+    expect({ calls: migrateLocalFollowups.mock.calls, left: queue.items, refreshed: options.serverQueue.refresh.mock.calls.length, sent: options.structured.sendMessage.mock.calls.length })
+      .toEqual({ calls: [['ss-1', [items[0]]]], left: [items[1]], refreshed: 1, sent: 0 });
+  });
+
+  it('does not move tab-queue items while the server queue is unknown or absent', async () => {
+    for (const status of ['unknown', 'unavailable']) {
+      const queue = makeQueue([{ id: 'a', text: 'later', status: 'queued' }]);
+      const { options } = build({ nativeQueue: queue, queuedMessages: queue.items, serverQueue: { status, snapshot: null, refresh: vi.fn() } });
+      options.structured.isStreaming = true;
+      renderHook(() => useStructuredComposerSubmit(options));
+      await act(async () => {});
+    }
+    expect(migrateLocalFollowups).not.toHaveBeenCalled();
   });
 });

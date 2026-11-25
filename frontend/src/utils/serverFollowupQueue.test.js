@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { enqueueServerFollowup, probeServerFollowupQueue } from './serverFollowupQueue';
+import { enqueueServerFollowup, migrateLocalFollowups, probeServerFollowupQueue } from './serverFollowupQueue';
 
 const apiFetch = vi.hoisted(() => vi.fn());
 vi.mock('./api', () => ({ apiFetch }));
@@ -69,5 +69,43 @@ describe('enqueueServerFollowup', () => {
     apiFetch.mockRejectedValueOnce(new Error('socket closed'));
     apiFetch.mockResolvedValueOnce(response({}, 404));
     await expect(enqueueServerFollowup(SID, 'later')).rejects.toMatchObject({ uncertain: true });
+  });
+});
+
+describe('migrateLocalFollowups', () => {
+  const local = (id, status, text = `message ${id.slice(-1)}`) => ({ id, status, text });
+  const A = '00000000-0000-4000-8000-00000000000a', B = '00000000-0000-4000-8000-00000000000b', C = '00000000-0000-4000-8000-00000000000c';
+  function host() {
+    let queue = { ...empty, items: [], order: [] };
+    apiFetch.mockImplementation(async (url, options = {}) => {
+      if (typeof url !== 'string') return undefined; // the suite's beforeEach teardown calls the mock bare
+      if (url.includes('/operations/')) return response({}, 404);
+      if (options.method !== 'POST') return response(queue);
+      const { itemId, text } = options.body.operation;
+      queue = { ...queue, revision: queue.revision + 1, items: [...queue.items, { itemId, revision: 1, text, inputRequestId: itemId, state: 'pending' }], order: [...queue.order, itemId] };
+      return response({ operationId: options.body.operationId, queueRevision: queue.revision, itemId, itemRevision: 1 });
+    });
+    return () => queue;
+  }
+  it('moves only unsent items, in order, keeping their ids', async () => {
+    const queue = host();
+    const moved = await migrateLocalFollowups(SID, [local(A, 'queued'), local(B, 'held'), local(C, 'recovered')]);
+    expect({ moved, order: queue().order, texts: queue().items.map(item => item.text) })
+      .toEqual({ moved: [A, C], order: [A, C], texts: ['message a', 'message c'] });
+  });
+  it('never enqueues an item twice when an earlier attempt already reached the host', async () => {
+    const queue = host();
+    await migrateLocalFollowups(SID, [local(A, 'queued')]);
+    const moved = await migrateLocalFollowups(SID, [local(A, 'queued')]);
+    expect({ moved, order: queue().order }).toEqual({ moved: [A], order: [A] });
+  });
+  it('stops at the first unconfirmed item and reports only what moved', async () => {
+    host();
+    const base = apiFetch.getMockImplementation();
+    apiFetch.mockImplementation(async (url, options = {}) => {
+      if (options.method === 'POST' && options.body.operation.itemId === B) throw new Error('socket closed');
+      return base(url, options);
+    });
+    expect(await migrateLocalFollowups(SID, [local(A, 'queued'), local(B, 'waiting'), local(C, 'queued')])).toEqual([A]);
   });
 });
