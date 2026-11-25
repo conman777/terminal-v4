@@ -37,8 +37,8 @@ function mergeUserMessage(messages, message, insertAt = messages.length) {
   return insertMessage(messages, { ts: Date.now(), ...message }, insertAt);
 }
 
-function isAcceptedReceipt(receipt, requestId) {
-  return receipt?.requestId === requestId && typeof receipt.turnId === 'string' && Boolean(receipt.turnId)
+function isAcceptedReceipt(receipt, requestId, turnless = false) {
+  return receipt?.requestId === requestId && (turnless ? receipt.turnId === undefined : typeof receipt.turnId === 'string' && Boolean(receipt.turnId))
     && typeof receipt.messageId === 'string' && Boolean(receipt.messageId)
     && Number.isSafeInteger(receipt.acceptedSeq) && receipt.acceptedSeq > 0
     && ['accepted', 'running', 'completed', 'failed', 'cancelled', 'interrupted', 'cleanup_required', 'reconciliation_required'].includes(receipt.status);
@@ -48,6 +48,11 @@ function isAcceptedReceipt(receipt, requestId) {
  * Recognizes server states requiring explicit cleanup recovery.
  */
 function cleanupRequired(status) { return ['cleanup_required', 'reconciliation_required'].includes(status); }
+
+// The server sends a heartbeat about every 15s. A silent socket is treated as
+// dead after three missed beats; the check itself runs rarely to keep idle cost low.
+const HEARTBEAT_STALE_MS = 45_000;
+const HEARTBEAT_CHECK_MS = 15_000;
 
 const CONTROL_FIELDS = {
   command_accepted: ['requestId', 'turnId', 'command', 'input'],
@@ -87,9 +92,12 @@ function appendControl(previous, scope, event) {
   return { ...next, latestSeq: event.seq, entries, bytes, truncated };
 }
 
-export function useStructuredSession({ sessionId, active = true, runtime, status, statusSeq = 0, aiType, model }) {
+export function useStructuredSession({ sessionId, active = true, runtime, status, statusSeq = 0, aiType, model, provider }) {
   const isV4 = runtime === 'v4';
   const hasReceipts = isV4 || runtime === 'codex';
+  // Claude chats keep the legacy turn lifecycle but deduplicate sends by request ID.
+  const claudeReceipts = !hasReceipts && provider === 'claude';
+  const sendReceipts = hasReceipts || claudeReceipts;
   const environmentSignal = useSyncExternalStore(subscribeEnvironment, getEnvironmentSignal);
   const controlGenerationRef = useRef(0);
   const controlScope = useMemo(() => ({ sessionId, runtime, signal: environmentSignal, generation: ++controlGenerationRef.current }), [sessionId, runtime, environmentSignal]);
@@ -113,7 +121,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
     return { sessionId, generation: current.generation, latestSeq: current.latestSeq,
       events: current.entries.map(entry => entry.event), truncated: current.truncated };
   }, [sessionId, isV4, controlProjection, controlScope, environmentSignal]);
-  const { store: composerStore, isSending: sharedIsSending } = useComposerDraft(hasReceipts ? sessionId : null);
+  const { store: composerStore, isSending: sharedIsSending } = useComposerDraft(sendReceipts ? sessionId : null);
   const [contextUsage, setContextUsage] = useState(null);
   const [messages, setMessages] = useState([]);
   const [currentToolCalls, setCurrentToolCalls] = useState([]);
@@ -426,6 +434,12 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
           try { void approvalStore().clear(event.approvalId).catch(() => setApprovalError('Approval recovery could not be cleared. Reopen the conversation to check it.')); }
           catch { setApprovalError('Approval recovery could not be cleared. Reopen the conversation to check it.'); }
         }
+        if (event.type === 'approval_resolved' && event.approved === false && event.reason === 'Approval expired') {
+          // An unanswered request timed out; say so rather than letting it read as a refusal.
+          const toolName = pendingApprovalRef.current?.approvalId === event.approvalId ? pendingApprovalRef.current.toolName : '';
+          const content = `The ${toolName ? `${toolName} ` : ''}approval expired before anyone answered it. Ask again if it is still needed.`;
+          setMessages(previous => insertMessage(previous, { role: 'error', content, ts: event.ts, ...messageIdentity }));
+        }
         if (event.approvalId && pendingApprovalRef.current?.approvalId === event.approvalId) {
           pendingApprovalRef.current = null; setPendingApproval(null); setApprovalError('');
         }
@@ -476,6 +490,21 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
 
     const controller = createTerminalReconnectController(() => { void connect(); });
     reconnectControllerRef.current = controller;
+    // Liveness is armed only after a heartbeat, so hosts and relays without one never time out.
+    let liveness = null;
+    let watchdog = null;
+    const stopWatchdog = () => { if (watchdog) clearInterval(watchdog); watchdog = null; };
+    const checkLiveness = () => {
+      // Read visibility directly: during a visibilitychange the activity ref updates only after the next render.
+      if (disposed || environmentSignal.aborted || historyOnlyRef.current === controlScope || !isWindowActive()) return;
+      const socket = wsRef.current;
+      if (!socket) { void connect(); return; }
+      if (liveness?.ws !== socket || !liveness.heartbeat || Date.now() - liveness.lastFrameAt <= HEARTBEAT_STALE_MS) return;
+      // A half-open socket may never fire onclose, so replace it now and resume from last_seq.
+      stopWatchdog(); liveness = null;
+      setConnectionState('connecting');
+      setReconnectRevision(revision => revision + 1);
+    };
     const stop = () => {
       historyRecovery?.abort();
       controller.stop();
@@ -601,8 +630,14 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
       };
       ws.onmessage = event => {
         if (!current()) return;
+        if (liveness?.ws !== ws) liveness = { ws, heartbeat: false, lastFrameAt: 0 };
+        liveness.lastFrameAt = Date.now();
         try {
           const data = JSON.parse(event.data);
+          if (data.__terminal_meta && data.type === 'heartbeat') {
+            if (!liveness.heartbeat) { liveness.heartbeat = true; stopWatchdog(); watchdog = setInterval(checkLiveness, HEARTBEAT_CHECK_MS); }
+            return;
+          }
           if (data.__terminal_meta && data.type === 'events_lost') {
             resetModel();
             ws.close();
@@ -625,6 +660,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
       };
       ws.onclose = (event = {}) => {
         if (!current()) return;
+        stopWatchdog(); liveness = null;
         wsRef.current = null;
         isConnectingRef.current = false;
         if (event.code === 1009) {
@@ -643,15 +679,23 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
     }
 
     const offline = () => { wsRef.current?.close(); };
+    const resume = () => { if (typeof document === 'undefined' || document.visibilityState !== 'hidden') checkLiveness(); };
     window.addEventListener('offline', offline);
+    window.addEventListener('online', resume);
+    window.addEventListener('pageshow', resume);
+    document.addEventListener('visibilitychange', resume);
     connectRef.current = connect;
     void connect();
 
     return () => {
       disposed = true;
+      stopWatchdog();
       historyRecovery?.abort();
       environmentSignal.removeEventListener('abort', stop);
       window.removeEventListener('offline', offline);
+      window.removeEventListener('online', resume);
+      window.removeEventListener('pageshow', resume);
+      document.removeEventListener('visibilitychange', resume);
       controller.dispose();
       if (reconnectControllerRef.current === controller) reconnectControllerRef.current = null;
       connectRef.current = null;
@@ -717,9 +761,9 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
         const failure = 'Cleanup is not confirmed. Retry cancellation before sending. Your draft was kept.';
         setSendError(failure); throw new Error(failure);
       }
-      const lease = hasReceipts ? composerStore.claimSend() : null;
-      if (hasReceipts && !lease) return { accepted: false, pending: true };
-      const request = { controller: new AbortController(), generation: actionGenerationRef.current, store: hasReceipts ? composerStore : null, lease };
+      const lease = sendReceipts ? composerStore.claimSend() : null;
+      if (sendReceipts && !lease) return { accepted: false, pending: true };
+      const request = { controller: new AbortController(), generation: actionGenerationRef.current, store: sendReceipts ? composerStore : null, lease };
       sendRequestRef.current = request;
       const current = () => controlScopeRef.current === controlScope && actionGenerationRef.current === request.generation && !controlScope.signal.aborted;
       const message = text.trim();
@@ -727,15 +771,15 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
       let requestId = null;
       let checkingStoredReceipt = false;
       const signal = AbortSignal.any([request.controller.signal, environmentSignalRef.current]);
-      const acceptedReceipt = receipt => isAcceptedReceipt(receipt, requestId);
-      const accept = async receipt => {
-        if (hasReceipts) await composerStore.confirmIntent(requestId);
+      const acceptedReceipt = receipt => isAcceptedReceipt(receipt, requestId, claudeReceipts);
+      const accept = async (receipt, legacy = !sendReceipts) => {
+        if (sendReceipts) await composerStore.confirmIntent(requestId);
         if (!current()) return { accepted: false, stale: true };
         if (runtime === 'codex' && ['accepted', 'running'].includes(receipt?.status) && !completedTurnsRef.current.has(receipt.turnId)) { activeTurnRef.current = receipt.turnId; setIsStreaming(true); }
         setMessages(previous => {
-          if (!hasReceipts && previous.slice(insertAt).some(existing => existing.role === 'user' && existing.content === message && existing.messageId)) return previous;
+          if (legacy && previous.slice(insertAt).some(existing => existing.role === 'user' && existing.content === message && existing.messageId)) return previous;
           return mergeUserMessage(previous, {
-          role: 'user', content: message, ...(!hasReceipts ? { legacyPending: true } : {}),
+          role: 'user', content: message, ...(legacy ? { legacyPending: true } : {}),
           ...(receipt ? { requestId: receipt.requestId, messageId: receipt.messageId, turnId: receipt.turnId, seq: receipt.acceptedSeq } : {}),
         }, insertAt);
         });
@@ -743,7 +787,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
       };
       setIsSending(true); setSendError('');
       try {
-        if (hasReceipts) {
+        if (sendReceipts) {
           const preparation = composerStore.prepareIntent(message);
           const intent = preparation && typeof preparation.then === 'function' ? await preparation : preparation;
           if (!current()) return { accepted: false, stale: true };
@@ -770,15 +814,21 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
         if (!response.ok) {
           const payload = await response.json().catch(() => null);
           const error = new Error(payload?.error || `Message was not accepted (${response.status}).`);
-          error.rejected = !(response.status >= 500); throw error;
+          error.rejected = !(response.status >= 500);
+          // A rejected Claude send (busy, or a launch that failed after the message was
+          // saved) is retried as a new send, never answered from the saved receipt.
+          if (claudeReceipts && error.rejected) await composerStore.confirmIntent(requestId);
+          throw error;
         }
-        const receipt = hasReceipts ? await response.json() : null;
+        const receipt = sendReceipts ? await response.json() : null;
         if (!current()) return { accepted: false, stale: true };
-        if (hasReceipts && !acceptedReceipt(receipt)) throw new Error('Invalid message receipt or image manifest');
+        // An older host accepts Claude messages without returning a receipt.
+        if (claudeReceipts && receipt?.status === 'accepted' && receipt.requestId === undefined) return await accept(null, true);
+        if (sendReceipts && !acceptedReceipt(receipt)) throw new Error('Invalid message receipt or image manifest');
         return await accept(receipt);
       } catch (error) {
         if (!current()) return { accepted: false, stale: true };
-        if (hasReceipts && requestId && !error.rejected && !checkingStoredReceipt) {
+        if (sendReceipts && requestId && !error.rejected && !checkingStoredReceipt) {
           try {
             const lookup = await apiFetch(`/api/structured/sessions/${sessionId}/requests/${requestId}`, { signal });
             const receipt = lookup.ok ? await lookup.json() : null;
@@ -787,7 +837,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
           } catch { /* An uncertain receipt must retain the draft and the same retry identity. */ }
         }
         if (!current()) return { accepted: false, stale: true };
-        const failure = !requestId && hasReceipts ? error.message : error.rejected ? error.message : hasReceipts
+        const failure = !requestId && sendReceipts ? error.message : error.rejected ? error.message : sendReceipts
           ? 'Send could not be confirmed. Your draft was kept. Retry this draft to check the same request without sending it twice.'
           : 'Send could not be confirmed. Your draft was kept. Check the conversation before retrying to avoid sending twice.';
         setSendError(failure); throw new Error(failure);
@@ -798,7 +848,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
           if (current()) setIsSending(false);
         }
       }
-    }, [sessionId, hasReceipts, runtime, requiresCleanup, composerStore, controlScope, nativeMessage]
+    }, [sessionId, hasReceipts, sendReceipts, claudeReceipts, runtime, requiresCleanup, composerStore, controlScope, nativeMessage]
   );
 
   const interrupt = useCallback(async () => {
@@ -984,7 +1034,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
     turnStatus: turnState?.scope === controlScope ? turnState.status : status,
     turnStatusSeq: turnState?.scope === controlScope ? turnState.seq : statusSeq,
     isHistoryOnly: historyOnlyScope === controlScope,
-    isSending: hasReceipts ? sharedIsSending : isSending, isApproving, isInterrupting, actionError: [sendError, approvalError, controlError, transportError].filter(Boolean).join('\n'),
+    isSending: sendReceipts ? sharedIsSending : isSending, isApproving, isInterrupting, actionError: [sendError, approvalError, controlError, transportError].filter(Boolean).join('\n'),
     sendMessage,
     reconnect,
     checkPendingMessage,

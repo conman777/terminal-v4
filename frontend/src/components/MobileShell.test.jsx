@@ -1144,6 +1144,20 @@ describe('MobileShell', () => {
     expect(lastBrowserReviewOptions.canDecide).toBe(false);
   });
 
+  it.each(['offline', 'connecting', 'unavailable'])('offers a manual reconnect while the conversation is %s', async connectionState => {
+    const reconnect = vi.fn();
+    mockUseStructuredSession.mockReturnValue({ ...createStructuredSessionState(), connectionState, reconnect });
+    renderMobileShell({ sessions: [{ id: 'ss-reconnect-chat', runtime: 'codex', cwd: '/tmp' }], activeSessionId: 'ss-reconnect-chat' });
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    expect(reconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides the manual reconnect while the conversation is online', () => {
+    mockUseStructuredSession.mockReturnValue({ ...createStructuredSessionState(), connectionState: 'online', reconnect: vi.fn() });
+    renderMobileShell({ sessions: [{ id: 'ss-online-chat', runtime: 'codex', cwd: '/tmp' }], activeSessionId: 'ss-online-chat' });
+    expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
+  });
+
   it.each([false, true])('explains persisted cancellation recovery without a session strip (stopping: %s)', async isInterrupting => {
     mockUseStructuredSession.mockReturnValue({ ...createStructuredSessionState(), requiresCleanup: true, isInterrupting, actionError: '' });
     renderMobileShell({ sessions: [{ id: 'ss-persisted-cleanup', runtime: 'codex', status: 'cleanup_required', cwd: '/tmp' }], activeSessionId: 'ss-persisted-cleanup', showSessionStrip: false });

@@ -301,7 +301,8 @@ fn shared_browser_keeps_native_permissions_and_adds_only_its_named_mcp_server() 
     assert_eq!(
         serde_json::from_str::<Value>(&config[1]).unwrap(),
         json!({"mcpServers": {"terminal_v4_browser": {
-            "type": "http", "url": browser.url, "headers": {"Authorization": format!("Bearer {}", browser.token)}
+            "type": "http", "url": browser.url, "headers": {"Authorization": format!("Bearer {}", browser.token)},
+            "timeout": CLAUDE_BROWSER_MCP_TIMEOUT_MS
         }}})
     );
     assert!(args
@@ -1703,6 +1704,103 @@ async fn claude_tools_allowed_for_the_session_are_not_asked_about_again() {
     assert_eq!((first, again, asked), (true, true, 1));
 }
 
+#[tokio::test]
+async fn an_unanswered_claude_approval_expires_visibly_instead_of_being_declined() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let manager = StructuredSessionManager::new(AppConfig {
+        data_dir: data.path().into(),
+        ..Default::default()
+    });
+    let session = manager
+        .create_session(
+            "owner",
+            workspace.path().to_str().unwrap(),
+            Some("claude"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let mut asking = tokio::spawn({
+        let manager = manager.clone();
+        let id = session.id.clone();
+        async move {
+            manager
+                .request_claude_permission_within(
+                    "owner",
+                    &id,
+                    "Bash",
+                    json!({"command": "ls"}),
+                    std::time::Duration::from_millis(300),
+                )
+                .await
+        }
+    });
+    let early = tokio::time::timeout(std::time::Duration::from_millis(100), &mut asking).await;
+    let outcome = asking.await.unwrap();
+    let resolved: Vec<_> = manager
+        .get_session("owner", &session.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .events
+        .into_iter()
+        .filter_map(|event| match event {
+            StructuredSessionEvent::ApprovalResolved {
+                approved, reason, ..
+            } => Some((approved, reason)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        (early.is_err(), outcome, resolved),
+        (
+            true,
+            Err(CLAUDE_APPROVAL_EXPIRED.to_owned()),
+            vec![(false, Some("Approval expired".to_owned()))]
+        )
+    );
+    // The old ten-minute auto-deny must not fire while the user is away.
+    assert!(CLAUDE_APPROVAL_WINDOW >= std::time::Duration::from_secs(24 * 3600));
+}
+
+#[test]
+fn claude_browser_mcp_calls_outlast_the_approval_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let browser = crate::workspace_browser::agent_connection(
+        &AppConfig {
+            data_dir: dir.path().into(),
+            ..Default::default()
+        },
+        "owner",
+        "claude:fixture:turn",
+    )
+    .unwrap();
+    let options = StructuredSpawnOptions {
+        prompt: "Inspect".into(),
+        cwd: String::new(),
+        session_id: None,
+        model: None,
+        reasoning: None,
+        service_tier: None,
+        access_mode: Some("supervised".into()),
+        plan: false,
+        turn_id: None,
+        browser: Some(browser),
+    };
+    let args = ClaudeStructuredProvider::args(&options, false);
+    let config: Value = args
+        .iter()
+        .position(|arg| arg == "--mcp-config")
+        .map(|index| serde_json::from_str(&args[index + 1]).unwrap())
+        .unwrap();
+    let timeout = config["mcpServers"]["terminal_v4_browser"]["timeout"]
+        .as_u64()
+        .unwrap();
+    assert!(u128::from(timeout) > CLAUDE_APPROVAL_WINDOW.as_millis());
+}
+
 #[test]
 fn plan_turns_run_claude_in_its_read_only_plan_mode() {
     let options = StructuredSpawnOptions {
@@ -1791,5 +1889,146 @@ async fn bounded_line_reader_skips_oversized_lines_without_buffering_them() {
             Some("{\"b\":2}\n".to_string()),
             Some("{\"tail\":3}".to_string()),
         ]
+    );
+}
+
+struct StartedThenKilledProvider;
+impl StructuredProvider for StartedThenKilledProvider {
+    fn provider_id(&self) -> &'static str {
+        "claude"
+    }
+    fn spawn(&self, _: StructuredSpawnOptions) -> Result<SpawnedStructuredProcess, String> {
+        let (tx, events) = mpsc::unbounded_channel();
+        let _ = tx.send(StructuredSessionEvent::SessionStarted {
+            ts: now_ts(),
+            seq: 0,
+            session_id: "claude-thread".into(),
+            provider: "claude".into(),
+        });
+        // The process never reports an end, as after a hard kill of the server.
+        tokio::spawn(async move {
+            let _tx = tx;
+            std::future::pending::<()>().await;
+        });
+        Ok(SpawnedStructuredProcess {
+            controller: Arc::new(HeldController),
+            events: events.into(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_restart_ends_an_interrupted_claude_turn_and_resolves_its_open_approval() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let config = AppConfig {
+        data_dir: data.path().into(),
+        ..Default::default()
+    };
+    let killed = StructuredSessionManager::new_with_providers(
+        config.clone(),
+        vec![Arc::new(StartedThenKilledProvider)],
+    );
+    let id = killed
+        .create_session(
+            "owner",
+            workspace.path().to_str().unwrap(),
+            Some("claude"),
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .id;
+    killed
+        .submit("owner", &id, "Inspect", Some(&Uuid::new_v4().to_string()))
+        .await
+        .unwrap();
+    let asking = tokio::spawn({
+        let killed = killed.clone();
+        let id = id.clone();
+        async move {
+            killed
+                .request_claude_permission("owner", &id, "Bash", json!({"command": "ls"}))
+                .await
+        }
+    });
+    let approval_id = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let events = killed
+                .get_session("owner", &id)
+                .await
+                .unwrap()
+                .unwrap()
+                .events;
+            let started = events
+                .iter()
+                .any(|event| matches!(event, StructuredSessionEvent::SessionStarted { .. }));
+            if let Some(approval) = events.iter().find_map(|event| match event {
+                StructuredSessionEvent::ApprovalRequired {
+                    approval_id: Some(approval),
+                    ..
+                } => Some(approval.clone()),
+                _ => None,
+            }) {
+                if started {
+                    return approval;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    asking.abort();
+    let _ = asking.await;
+
+    let restarted = StructuredSessionManager::new_with_providers(
+        config.clone(),
+        vec![Arc::new(StartedThenKilledProvider)],
+    );
+    let recovered = restarted
+        .get_session("owner", &id)
+        .await
+        .unwrap()
+        .unwrap()
+        .events;
+    let tail: Vec<_> = recovered
+        .iter()
+        .rev()
+        .take(2)
+        .rev()
+        .map(|event| match event {
+            StructuredSessionEvent::ApprovalResolved {
+                approval_id,
+                approved,
+                reason,
+                ..
+            } => json!({"resolved": approval_id, "approved": approved, "reason": reason}),
+            StructuredSessionEvent::SessionEnded {
+                session_id, reason, ..
+            } => json!({"ended": session_id, "reason": reason}),
+            other => json!({"unexpected": format!("{other:?}")}),
+        })
+        .collect();
+    let again = StructuredSessionManager::new_with_providers(
+        config,
+        vec![Arc::new(StartedThenKilledProvider)],
+    )
+    .get_session("owner", &id)
+    .await
+    .unwrap()
+    .unwrap()
+    .events
+    .len();
+    assert_eq!(
+        (tail, again),
+        (
+            vec![
+                json!({"resolved": approval_id, "approved": false, "reason": "Session restarted"}),
+                json!({"ended": "claude-thread", "reason": "interrupted"}),
+            ],
+            recovered.len()
+        )
     );
 }

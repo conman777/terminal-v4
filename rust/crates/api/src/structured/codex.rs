@@ -99,6 +99,10 @@ impl Controller {
 
 #[async_trait]
 impl StructuredProcessController for Controller {
+    #[cfg(unix)]
+    fn process_group(&self) -> Option<u32> {
+        self.cleanup.tree.owned_group_id()
+    }
     fn is_blocked(&self) -> bool {
         self.cleanup.blocked.load(Ordering::SeqCst)
     }

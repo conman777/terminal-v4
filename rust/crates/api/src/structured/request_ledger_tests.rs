@@ -427,3 +427,171 @@ async fn raw_input_to_a_running_provider_is_fenced_by_the_session_lease() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn native_request_receipt_lookup_finds_an_accepted_claude_request() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let starts = Arc::new(AtomicUsize::new(0));
+    let manager = manager(data.path(), &starts);
+    let id = claude_session(&manager, workspace.path()).await;
+    let request = Uuid::new_v4().to_string();
+    let accepted = manager
+        .submit("owner", &id, "hello", Some(&request))
+        .await
+        .unwrap();
+    let found = manager
+        .request_receipt("owner", &id, &request)
+        .await
+        .unwrap();
+    let missing = manager
+        .request_receipt("owner", &id, &Uuid::new_v4().to_string())
+        .await
+        .unwrap();
+    assert_eq!((found, missing), (Some(accepted), None));
+}
+
+const ROUTE_JWT: &str = "structured-native-receipt-route-jwt";
+
+async fn route_fixture(
+    data: &Path,
+    starts: &Arc<AtomicUsize>,
+) -> (crate::state::AppState, String, String) {
+    let config = AppConfig {
+        data_dir: data.to_path_buf(),
+        jwt_secret: ROUTE_JWT.into(),
+        ..Default::default()
+    };
+    let manager = StructuredSessionManager::new_with_providers(
+        config.clone(),
+        vec![Arc::new(CountingClaude(starts.clone()))],
+    );
+    let state = crate::state::AppState::new_with_services(config, None, manager).unwrap();
+    state
+        .create_local_user_for_test("fixture", "fixture-password")
+        .unwrap();
+    let login = state
+        .login("fixture", "fixture-password")
+        .await
+        .unwrap()
+        .unwrap();
+    let (user, _) =
+        crate::auth::authenticate_local_with_authority(&state, &login.tokens.access_token).unwrap();
+    (state, user.user_id, login.tokens.access_token)
+}
+
+async fn route_json(
+    state: &crate::state::AppState,
+    token: &str,
+    method: &str,
+    uri: &str,
+    body: Option<serde_json::Value>,
+) -> (axum::http::StatusCode, serde_json::Value) {
+    use tower::ServiceExt;
+    let request = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(match body {
+            Some(body) => axum::body::Body::from(body.to_string()),
+            None => axum::body::Body::empty(),
+        })
+        .unwrap();
+    let response = crate::app(state.clone()).oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 65_536)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn claude_input_route_returns_the_receipt_and_dedupes_a_retried_request() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let starts = Arc::new(AtomicUsize::new(0));
+    let (state, owner, token) = route_fixture(data.path(), &starts).await;
+    let id = state
+        .structured_session_manager()
+        .create_session(
+            &owner,
+            workspace.path().to_str().unwrap(),
+            Some("claude"),
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .id;
+    let request = Uuid::new_v4().to_string();
+    let input = format!("/api/structured/sessions/{id}/input");
+    let body =
+        serde_json::json!({"text": "hello\n", "fallbackToMessage": true, "requestId": request});
+    let first = route_json(&state, &token, "POST", &input, Some(body.clone())).await;
+    // The provider is still running, so this is the retry a dropped response causes.
+    let retry = route_json(&state, &token, "POST", &input, Some(body)).await;
+    let lookup = route_json(
+        &state,
+        &token,
+        "GET",
+        &format!("/api/structured/sessions/{id}/requests/{request}"),
+        None,
+    )
+    .await;
+    let message_id = first.1["messageId"].as_str().unwrap_or_default().to_owned();
+    let expected = serde_json::json!({
+        "status": "accepted",
+        "requestId": request,
+        "messageId": message_id,
+        "acceptedSeq": first.1["acceptedSeq"],
+    });
+    assert!(!message_id.is_empty(), "receipt was {:?}", first);
+    assert_eq!(
+        (first, retry, lookup, starts.load(Ordering::SeqCst)),
+        (
+            (axum::http::StatusCode::ACCEPTED, expected.clone()),
+            (axum::http::StatusCode::ACCEPTED, expected.clone()),
+            (axum::http::StatusCode::OK, expected),
+            1
+        )
+    );
+}
+
+#[tokio::test]
+async fn claude_input_route_rejects_a_new_request_while_busy_with_the_reason() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let starts = Arc::new(AtomicUsize::new(0));
+    let (state, owner, token) = route_fixture(data.path(), &starts).await;
+    let id = state
+        .structured_session_manager()
+        .create_session(
+            &owner,
+            workspace.path().to_str().unwrap(),
+            Some("claude"),
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .id;
+    let input = format!("/api/structured/sessions/{id}/input");
+    let send = |text: &str| serde_json::json!({"text": text, "fallbackToMessage": true, "requestId": Uuid::new_v4().to_string()});
+    let first = route_json(&state, &token, "POST", &input, Some(send("hello\n"))).await;
+    let busy = route_json(&state, &token, "POST", &input, Some(send("again\n"))).await;
+    assert_eq!(
+        (first.0, busy, starts.load(Ordering::SeqCst)),
+        (
+            axum::http::StatusCode::ACCEPTED,
+            (
+                axum::http::StatusCode::CONFLICT,
+                serde_json::json!({"error": "Session is busy; interrupt the current turn before sending another message"})
+            ),
+            1
+        )
+    );
+}

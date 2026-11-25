@@ -1456,7 +1456,7 @@ async fn turn_with_interaction(
                                 tool_name: name.into(),
                                 tool_input: call["input"].clone(),
                                 description,
-                                expires_at: interaction::now_ms() + 300_000,
+                                expires_at: interaction::user_response_deadline(),
                             }))
                             .await?;
                         context.cancellation.check()?;

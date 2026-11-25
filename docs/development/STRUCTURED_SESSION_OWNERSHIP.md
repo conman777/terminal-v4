@@ -244,12 +244,15 @@ No native queue dispatch is implemented or enabled. Wiring one now would create
 a queue that cannot prove acceptance versus absence after a crash, or be held
 by Stop, logout, delete and settlement. Verified in source:
 
-1. No receipt identity for Claude. The native send path in `structured.rs`
-   returns `StructuredReceipt::legacy()` with no request ID, so a crash between
-   provider hand-off and durable record cannot be reconciled as accepted or
-   absent. Codex records `UserMessageAccepted` in its journal, so a Codex-first
-   design could reconcile by request ID, but only after the ownership boundary
-   below exists.
+1. ~~No receipt identity for Claude.~~ Resolved: the browser sends a saved
+   UUID `requestId` with every Claude chat message, the input route returns the
+   ledger receipt instead of dropping it, and `request_receipt` (the
+   `GET .../requests/:requestId` lookup) answers Claude requests from the native
+   request ledger described below. A retried send with the same ID returns the
+   original receipt without a second start, including while that turn is still
+   running. The paired path checks the ledger before its busy check (no test
+   covers that path yet). Codex records `UserMessageAccepted` in its
+   journal; both now reconcile by request ID.
 2. Queue adapter is V4-only. `structured/queue.rs::scope` rejects every
    provider for which `v4_agent::supports` is false. `hold_session`,
    `hold_generation`, `check_admission` and settlement queue checks therefore
@@ -270,8 +273,7 @@ by Stop, logout, delete and settlement. Verified in source:
 6. Codex approvals and workspace-activity fences must be consulted before each
    drain; the drain must not auto-answer or bypass a pending approval.
 
-Preconditions to start work: close item 5 (lease on all mutating paths), give
-Claude a durable request ID with a persisted acceptance record, extend `scope`
+Preconditions to start work: close item 5 (lease on all mutating paths), extend `scope`
 and the hold paths to native providers, then implement Codex first behind an
 off-by-default feature with on-disk queue state and crash/restart tests.
 
@@ -298,6 +300,9 @@ Implemented (no queue endpoint enabled):
   same receipt, no second start); intent without it means absent (a retry gets a
   new message ID and a newer intent). Same ID with different text is rejected.
   A missing or non-UUID `requestId` keeps the legacy receipt and writes nothing.
+  The browser always sends one for Claude chats, and the `/input` route returns
+  this receipt (it used to replace it with a bare `accepted`, and the server
+  generated a fresh random ID per request, so retries could not be matched).
   The ledger is capped (compacts 4096 to 2048 records, 2 MiB), ignores a torn
   final line and trims it before the next append.
 

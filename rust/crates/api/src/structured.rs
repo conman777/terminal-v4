@@ -1,5 +1,7 @@
 #[cfg(unix)]
 mod actor_admission;
+#[cfg(unix)]
+pub(crate) mod agent_processes;
 #[cfg(all(test, unix))]
 mod auth_integration_tests;
 #[cfg(all(test, unix))]
@@ -523,6 +525,15 @@ pub(crate) struct StructuredSpawnOptions {
 }
 
 const CLAUDE_EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+/// How long a Claude approval card waits for the user. It is only a memory
+/// bound: an unanswered request expires visibly instead of being declined.
+pub(crate) const CLAUDE_APPROVAL_WINDOW: std::time::Duration =
+    std::time::Duration::from_secs(24 * 3600);
+pub(crate) const CLAUDE_APPROVAL_EXPIRED: &str =
+    "The approval request expired before anyone answered it. Ask again if the action is still needed.";
+/// Claude Code's per-call timeout for the owned MCP server, so Claude never
+/// abandons a permission prompt before the server's approval window ends.
+const CLAUDE_BROWSER_MCP_TIMEOUT_MS: u64 = 25 * 3600 * 1000;
 pub(crate) const ACCESS_MODES: [&str; 3] = ["supervised", "auto-edit", "full"];
 /// Messages sent from the composer's Plan mode start with this marker.
 pub(crate) const PLAN_MARKER: &str = "[Plan] ";
@@ -655,6 +666,12 @@ pub(crate) trait StructuredProcessController: Send + Sync {
         check()
     }
     async fn send_input(&self, text: &str) -> Result<(), String>;
+    /// The agent's own process group, recorded so a later server can stop it
+    /// if this one is killed before cleanup.
+    #[cfg(unix)]
+    fn process_group(&self) -> Option<u32> {
+        None
+    }
     #[cfg(unix)]
     async fn send_input_before_expiry(
         &self,
@@ -2907,6 +2924,18 @@ impl StructuredSessionManager {
         tool_name: &str,
         input: Value,
     ) -> Result<bool, String> {
+        self.request_claude_permission_within(user_id, id, tool_name, input, CLAUDE_APPROVAL_WINDOW)
+            .await
+    }
+
+    async fn request_claude_permission_within(
+        &self,
+        user_id: &str,
+        id: &str,
+        tool_name: &str,
+        input: Value,
+        window: std::time::Duration,
+    ) -> Result<bool, String> {
         let session = self
             .owned_session(user_id, id)
             .await?
@@ -2973,13 +3002,12 @@ impl StructuredSessionManager {
                 },
             )
             .await;
-        let approved = match shown {
-            Ok(()) => tokio::time::timeout(std::time::Duration::from_secs(600), receive)
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or(false),
-            Err(_) => false,
+        let (approved, expired) = match shown {
+            Ok(()) => match tokio::time::timeout(window, receive).await {
+                Ok(decision) => (decision.unwrap_or(false), false),
+                Err(_) => (false, true),
+            },
+            Err(_) => (false, false),
         };
         if let Ok(mut pending) = self.inner.claude_permissions.lock() {
             pending.remove(&approval_id);
@@ -3002,10 +3030,13 @@ impl StructuredSessionManager {
                     approval_id,
                     turn_id: String::new(),
                     approved,
-                    reason: None,
+                    reason: expired.then(|| "Approval expired".to_owned()),
                 },
             )
             .await;
+        if expired {
+            return Err(CLAUDE_APPROVAL_EXPIRED.into());
+        }
         // The final hold read is serialized with logout by the auth fence. It
         // is the decision's admission point; an already admitted tool may run
         // after a later logout. Do not await between this check and returning.
@@ -3137,6 +3168,14 @@ impl StructuredSessionManager {
                 turn_id: turn_id.map(str::to_owned),
                 browser: Some(browser),
             })
+        })
+        .inspect(|spawned| {
+            #[cfg(unix)]
+            if let Some(group) = spawned.controller.process_group() {
+                agent_processes::track(&self.inner.config.data_dir, &state.provider, group);
+            }
+            #[cfg(not(unix))]
+            let _ = spawned;
         })
     }
 
@@ -4443,6 +4482,25 @@ impl StructuredSessionManager {
                 .ok_or_else(StructuredControlError::not_found)?;
             let mut snapshot = {
                 let current = session.state.lock().await;
+                // A retried Claude message that was already accepted gets its
+                // original receipt, even while that turn is still running.
+                if let Some(request) = request_id
+                    .filter(|_| current.provider == "claude")
+                    .and_then(|value| Uuid::parse_str(value).ok())
+                {
+                    if let Some(receipt) = self
+                        .native_request_receipt(
+                            user_id,
+                            id,
+                            &current,
+                            &request.to_string(),
+                            Some(text),
+                        )
+                        .map_err(StructuredControlError::internal)?
+                    {
+                        return Ok(receipt);
+                    }
+                }
                 if current.deleting || current.retiring || current.process.is_some() {
                     return Err(StructuredControlError::conflict(
                         "Session is busy; try again after the current turn",
@@ -5433,6 +5491,11 @@ impl StructuredSessionManager {
             .map_err(StructuredControlError::internal)?
             .ok_or_else(StructuredControlError::not_found)?;
         let state = session.state.lock().await;
+        if state.provider == "claude" {
+            return self
+                .native_request_receipt(user_id, id, &state, &request_id, None)
+                .map_err(StructuredControlError::internal);
+        }
         Ok(
             receipt_from_events(&state.events, &request_id).map(|(mut receipt, _)| {
                 if state.retiring {
@@ -5447,6 +5510,30 @@ impl StructuredSessionManager {
                 receipt
             }),
         )
+    }
+
+    /// The receipt of an accepted Claude message, from its durable request intent.
+    /// With `text`, a request reused for different text is not treated as accepted.
+    fn native_request_receipt(
+        &self,
+        user_id: &str,
+        id: &str,
+        state: &StructuredSessionState,
+        request_id: &str,
+        text: Option<&str>,
+    ) -> Result<Option<StructuredReceipt>, String> {
+        let Some(intent) =
+            request_ledger::find_intent(&self.inner.config, user_id, id, request_id)?
+        else {
+            return Ok(None);
+        };
+        if text.is_some_and(|text| {
+            intent.text_sha256
+                != request_ledger::text_digest(&normalize_structured_input_message(text))
+        }) {
+            return Ok(None);
+        }
+        Ok(request_ledger::accepted_receipt(&state.events, &intent))
     }
 
     pub async fn interrupt(&self, user_id: &str, id: &str) -> Result<(), String> {
@@ -7139,6 +7226,8 @@ impl StructuredSessionManager {
                         || matches!(event, StructuredSessionEvent::ApprovalDecisionReserved { approval_id: id, .. } | StructuredSessionEvent::ApprovalDecisionStarted { approval_id: id, .. } | StructuredSessionEvent::ApprovalDecisionReviewed { approval_id: id, .. } if id == &approval_id));
                     if !uncertain && !snapshot.events.iter().any(|event|matches!(event,StructuredSessionEvent::ApprovalResolved{approval_id:id,..} if id==&approval_id)){let seq=next_session_seq(&snapshot.events)?;snapshot.events.push(StructuredSessionEvent::ApprovalResolved {ts:now_ts(),seq,approval_id,turn_id,approved:false,reason:Some("Session restarted".into())});}
                 }
+            } else if snapshot.provider == "claude" {
+                recover_interrupted_claude_turn(&mut snapshot.events)?;
             }
             snapshot.status = Some(status_from_events(&snapshot.events));
             storage::encode_checkpoint(user_id, &snapshot, session_incarnation)?;
@@ -7789,6 +7878,59 @@ fn receipt_from_events(
         },
         content,
     ))
+}
+
+/// A Claude process does not survive its server. After a hard kill its last
+/// turn has no end and its approval cards are still open, so the history is
+/// closed here: approvals resolve as restarted and the turn ends interrupted.
+fn recover_interrupted_claude_turn(events: &mut Vec<StructuredSessionEvent>) -> Result<(), String> {
+    let open_turn = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            StructuredSessionEvent::SessionStarted { session_id, .. } => {
+                Some(Some(session_id.clone()))
+            }
+            StructuredSessionEvent::SessionEnded { .. } => Some(None),
+            _ => None,
+        })
+        .flatten();
+    let open_approvals: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            StructuredSessionEvent::ApprovalRequired {
+                approval_id: Some(approval_id),
+                ..
+            } if !events.iter().any(|resolved| {
+                matches!(resolved, StructuredSessionEvent::ApprovalResolved { approval_id: id, .. } if id == approval_id)
+            }) =>
+            {
+                Some(approval_id.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    for approval_id in open_approvals {
+        let seq = next_session_seq(events)?;
+        events.push(StructuredSessionEvent::ApprovalResolved {
+            ts: now_ts(),
+            seq,
+            approval_id,
+            turn_id: String::new(),
+            approved: false,
+            reason: Some("Session restarted".into()),
+        });
+    }
+    if let Some(session_id) = open_turn {
+        let seq = next_session_seq(events)?;
+        events.push(StructuredSessionEvent::SessionEnded {
+            ts: now_ts(),
+            seq,
+            session_id,
+            reason: "interrupted".into(),
+        });
+    }
+    Ok(())
 }
 
 fn status_from_events(events: &[StructuredSessionEvent]) -> String {
@@ -8609,7 +8751,8 @@ impl ClaudeStructuredProvider {
                 serde_json::json!({"mcpServers": {"terminal_v4_browser": {
                     "type": "http",
                     "url": browser.url,
-                    "headers": {"Authorization": format!("Bearer {}", browser.token)}
+                    "headers": {"Authorization": format!("Bearer {}", browser.token)},
+                    "timeout": CLAUDE_BROWSER_MCP_TIMEOUT_MS
                 }}})
                 .to_string(),
             );
@@ -8708,6 +8851,10 @@ impl ClaudeStructuredProcessController {
 
 #[async_trait]
 impl StructuredProcessController for ClaudeStructuredProcessController {
+    #[cfg(unix)]
+    fn process_group(&self) -> Option<u32> {
+        self.tree.owned_group_id()
+    }
     fn is_blocked(&self) -> bool {
         self.blocked.load(Ordering::SeqCst)
     }

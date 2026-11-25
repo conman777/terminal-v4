@@ -336,6 +336,7 @@ const TerminalPaneContent = function TerminalPaneContent({
     sessionId: isStructuredSession ? pane.sessionId : null,
     active: isStructuredSession,
     ...(isV4Session ? { aiType: currentSession.aiType, model: currentSession.model } : {}),
+    ...(isClaudeChat ? { provider: 'claude' } : {}),
     ...(currentSession?.runtime ? { runtime: currentSession.runtime } : {}),
     ...(currentSession?.status ? { status: currentSession.status, statusSeq: currentSession.statusSeq } : {}),
   });
