@@ -21,6 +21,8 @@ use std::{
 use tokio::io::{AsyncRead, AsyncReadExt};
 use uuid::Uuid;
 
+mod history;
+
 const PATCH_LIMIT: usize = 200_000;
 const LIST_LIMIT: usize = 2_000_000;
 const SETUP_SCRIPT: &str = ".v4/worktree-setup.sh";
@@ -110,6 +112,18 @@ struct GitQuery {
     checkpoint_id: Option<Uuid>,
     from: Option<String>,
     to: Option<String>,
+    commit: Option<String>,
+    limit: Option<usize>,
+}
+impl GitQuery {
+    /// The reference a review compares: the commit itself in commit mode, the base otherwise.
+    fn review_ref(&self) -> &str {
+        if self.mode == "commit" {
+            self.commit.as_deref().unwrap_or("")
+        } else {
+            &self.base
+        }
+    }
 }
 fn unstaged_mode() -> String {
     "unstaged".into()
@@ -161,6 +175,10 @@ pub fn routes() -> Router<AppState> {
             axum::routing::post(commit_route),
         )
         .route("/api/workspace/git/push", axum::routing::post(push_route))
+        .route(
+            "/api/workspace/git/commits",
+            axum::routing::get(commits_route),
+        )
         .route(
             "/api/workspace/git/pull-request",
             axum::routing::post(pull_request_route).get(pull_request_status_route),
@@ -603,6 +621,11 @@ async fn review_args(repo: &Path, mode: &str, base: &str) -> Result<Vec<String>,
     match mode {
         "unstaged" => {}
         "staged" => args.push("--cached".into()),
+        "uncommitted" => args.push(history::uncommitted_base(repo).await?),
+        "commit" => {
+            let (parent, commit) = history::commit_range(repo, base).await?;
+            args.extend([parent, commit]);
+        }
         "base" => {
             let base = resolve_ref(repo, base).await?;
             let head = resolve_ref(repo, "HEAD").await?;
@@ -671,10 +694,13 @@ async fn changed_files(
     files.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
     Ok((files, truncated))
 }
+fn includes_untracked(mode: &str) -> bool {
+    matches!(mode, "unstaged" | "uncommitted")
+}
 async fn review_status(path: &str, mode: &str, base: &str) -> Result<Value, ApiError> {
     let repo = repository(path).await?;
     let args = review_args(&repo, mode, base).await?;
-    let (files, truncated) = changed_files(&repo, &args, mode == "unstaged").await?;
+    let (files, truncated) = changed_files(&repo, &args, includes_untracked(mode)).await?;
     let branch = git_text(&repo, &["branch", "--show-current"], None).await?;
     Ok(json!({"branch":branch,"files":files,"truncated":truncated}))
 }
@@ -1058,7 +1084,7 @@ async fn review_diff(path: &str, mode: &str, base: &str, file: &str) -> Result<V
     validate_file(file)?;
     let repo = repository(path).await?;
     let args = review_args(&repo, mode, base).await?;
-    let (files, _) = changed_files(&repo, &args, mode == "unstaged").await?;
+    let (files, _) = changed_files(&repo, &args, includes_untracked(mode)).await?;
     let entry = files
         .iter()
         .find(|entry| entry["path"].as_str() == Some(file))
@@ -2081,7 +2107,7 @@ async fn status_route(
         let (files, truncated) = changed_files(&repo, &args, false).await?;
         json!({"branch":git_text(&repo,&["branch","--show-current"],None).await?,"files":files,"truncated":truncated})
     } else {
-        review_status(&query.path, &query.mode, &query.base).await?
+        review_status(&query.path, &query.mode, query.review_ref()).await?
     };
     value["managed"] =
         json!(managed_checkout(&state.config().data_dir, &user.user_id, &query.path).await?);
@@ -2104,6 +2130,7 @@ async fn diff_route(
     authorize_workspace_path(&state, &user, &query.path).await?;
     let file = query
         .file
+        .clone()
         .ok_or_else(|| ApiError::bad_request("Changed file is required"))?;
     let value = if query.mode == "turn" {
         let (repo, args) =
@@ -2134,11 +2161,28 @@ async fn diff_route(
         }
         file_patch(&repo, &args, &file, false).await?
     } else {
-        review_diff(&query.path, &query.mode, &query.base, &file).await?
+        review_diff(&query.path, &query.mode, query.review_ref(), &file).await?
     };
     Ok((
         [(axum::http::header::CACHE_CONTROL, "private, no-store")],
         Json(value),
+    ))
+}
+async fn commits_route(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    Query(query): Query<GitQuery>,
+) -> Result<
+    (
+        [(axum::http::header::HeaderName, &'static str); 1],
+        Json<Value>,
+    ),
+    ApiError,
+> {
+    authorize_workspace_path(&state, &user, &query.path).await?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        Json(history::recent_commits(&query.path, query.limit.unwrap_or(50)).await?),
     ))
 }
 async fn worktrees_route(
