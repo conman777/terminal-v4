@@ -69,3 +69,9 @@ DerivedData/
 *.tmp
 .cache/
 .vercel
+
+# Local dev data, retired builds and browser tool output
+.local/
+frontend/dist.*/
+.playwright-cli/
+.playwright-mcp/
