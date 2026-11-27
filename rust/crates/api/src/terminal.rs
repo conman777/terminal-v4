@@ -327,6 +327,7 @@ impl PtySessionIo {
     }
 
     async fn write(&self, data: String) -> Result<(), String> {
+        self.tree.note_activity();
         let writer = self.writer.clone();
         spawn_blocking_io(move || {
             let mut writer = lock_blocking(writer.as_ref(), "terminal writer")?;
@@ -369,6 +370,7 @@ impl PtySessionIo {
 #[cfg(windows)]
 impl PtySessionIo {
     async fn write(&self, data: String) -> Result<(), String> {
+        self.tree.note_activity();
         let writer = self.writer.clone();
         let data_len = data.len();
         tracing::debug!("PtySessionIo::write: {} bytes", data_len);
@@ -2469,6 +2471,7 @@ fn spawn_terminal_reader(
     tokio::spawn(async move {
         let mut queries = TerminalQueries::default();
         while let Some(text) = rx.recv().await {
+            session.io.tree.note_activity();
             let (text, responses) = queries.push(&text, false);
             for response in responses {
                 // A failed reply must not discard text from the same read.
@@ -2502,12 +2505,7 @@ fn wait_for_pty_child(
     tree: &ProcessTree,
     child: &mut dyn PtyChild,
 ) -> std::io::Result<portable_pty::ExitStatus> {
-    loop {
-        if let Some(status) = tree.try_wait_pty(child)? {
-            return Ok(status);
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    tree.wait_pty(child)
 }
 
 #[cfg(not(windows))]
@@ -2536,6 +2534,39 @@ fn spawn_terminal_exit_watcher(
     });
 }
 
+/// Sleeps until the conpty child exits. The wait uses its own synchronize handle
+/// so the process mutex stays free for resize and kill; polling is the fallback
+/// when that handle cannot be opened (the process is usually already gone).
+#[cfg(windows)]
+fn wait_for_conpty_exit(process: &Arc<StdMutex<conpty::Process>>) {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE},
+    };
+    let pid = match process.lock() {
+        Ok(process) => process.pid(),
+        Err(_) => return,
+    };
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if !handle.is_null() {
+        unsafe {
+            WaitForSingleObject(handle, INFINITE);
+            CloseHandle(handle);
+        }
+        return;
+    }
+    loop {
+        let alive = process
+            .lock()
+            .map(|process| process.is_alive())
+            .unwrap_or(false);
+        if !alive {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
 #[cfg(windows)]
 fn spawn_terminal_exit_watcher(
     manager: TerminalManager,
@@ -2544,17 +2575,7 @@ fn spawn_terminal_exit_watcher(
     process: Arc<StdMutex<conpty::Process>>,
 ) {
     tokio::spawn(async move {
-        let _ = tokio::task::spawn_blocking(move || loop {
-            let alive = {
-                let proc = process.lock().unwrap();
-                proc.is_alive()
-            };
-            if !alive {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(500));
-        })
-        .await;
+        let _ = tokio::task::spawn_blocking(move || wait_for_conpty_exit(&process)).await;
         if let Err(error) = stop_and_eventually_drain_exited_terminal(&session, &session_id).await {
             tracing::warn!(%session_id,%error,"Terminal exit output cleanup remains unconfirmed");
             return;
@@ -5982,6 +6003,39 @@ while True: time.sleep(1)
             );
             assert_eq!(stream.push("", true), (prefix.to_string(), Vec::new()));
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wait_for_pty_child_blocks_until_exit_and_reports_the_status() {
+        use std::{io::Read, time::Duration};
+        let folder = tempfile::tempdir().unwrap();
+        let (io, reader, mut child) = super::spawn_pty_process(
+            "/bin/sh",
+            &["-c".to_string(), "sleep 0.4; exit 3".to_string()],
+            folder.path().to_str().unwrap(),
+            80,
+            24,
+        )
+        .unwrap();
+        let started = std::time::Instant::now();
+        let tree = io.tree.clone();
+        let status =
+            tokio::task::spawn_blocking(move || super::wait_for_pty_child(&tree, child.as_mut()))
+                .await
+                .unwrap()
+                .unwrap();
+        let waited = started.elapsed();
+        let _ = tokio::task::spawn_blocking(move || {
+            let mut reader = reader;
+            let mut bytes = Vec::new();
+            let _ = reader.read_to_end(&mut bytes);
+        })
+        .await;
+        assert_eq!(
+            (status.exit_code(), waited >= Duration::from_millis(300)),
+            (3, true)
+        );
     }
 
     #[cfg(unix)]
