@@ -1085,3 +1085,60 @@ async fn the_routes_require_sign_in_and_scope_runs_to_the_caller() {
     }
     shutdown(&state).await;
 }
+
+#[tokio::test]
+async fn leftover_merged_worktrees_are_swept_but_unmerged_and_unsettled_ones_are_not() {
+    let data = tempfile::tempdir().unwrap();
+    let repo = repository();
+    let root = repo.path().canonicalize().unwrap();
+    let host = FakeHost::with_lead(&root, lead_events(default_tasks()));
+    let coordinator = Coordinator::new(data.path().into(), host.clone());
+    coordinator.start(OWNER, LEAD).await.ok().unwrap();
+    eventually("both builders", || {
+        (host.created().len() == 2).then_some(())
+    })
+    .await;
+    let conflicted = host.created()[1].cwd.clone();
+    for (worker, text) in [(0, "FILTERS"), (1, "EDITING")] {
+        std::fs::write(
+            Path::new(&host.created()[worker].cwd).join("app.js"),
+            format!("one\n{text}\nthree\n"),
+        )
+        .unwrap();
+    }
+    eventually("prompts", || {
+        (host.sent_to("ss-w2").len() == 1).then_some(())
+    })
+    .await;
+    host.finish("ss-w1", "Changed line two for filters.");
+    host.finish("ss-w2", "Changed line two for editing.");
+    until_status(&coordinator, "reported").await;
+    coordinator.shutdown().await;
+    let saved = std::fs::read_dir(data.path().join("orchestra-runs"))
+        .unwrap()
+        .flatten()
+        .flat_map(|owner| std::fs::read_dir(owner.path()).unwrap().flatten())
+        .map(|entry| entry.path())
+        .next()
+        .unwrap();
+    let edit = |status: &str, merge: &str| {
+        let mut run: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+        run["status"] = json!(status);
+        run["tasks"][1]["merge"] = json!(merge);
+        std::fs::write(&saved, run.to_string()).unwrap();
+    };
+
+    let unmerged = super::remove_merged_leftovers(data.path()).await;
+    edit("interrupted", "merged");
+    let unsettled = super::remove_merged_leftovers(data.path()).await;
+    let still_there = Path::new(&conflicted).exists();
+    edit("reported", "merged");
+    let swept = super::remove_merged_leftovers(data.path()).await;
+
+    assert_eq!(
+        (unmerged, unsettled, still_there, Path::new(&conflicted).exists()),
+        ((0, 0), (0, 0), true, false)
+    );
+    assert!(swept.0 == 1 && swept.1 > 0, "{swept:?}");
+    assert_eq!(git(&root, &["status", "--porcelain"]), "");
+}

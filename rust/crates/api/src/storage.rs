@@ -18,7 +18,8 @@ mod retention;
 mod usage;
 
 use retention::Removed;
-use usage::{tree_size, Category};
+pub(crate) use usage::tree_size;
+use usage::Category;
 
 const CACHE_FOR: Duration = Duration::from_secs(60);
 const FIRST_CLEANUP_AFTER: Duration = Duration::from_secs(120);
@@ -143,6 +144,16 @@ pub(crate) async fn clean_up(roots: &Roots) -> CleanupReport {
         )),
         Err(error) => tracing::warn!(error = %error.message, "Task history cleanup skipped"),
     }
+
+    let (worktrees, worktree_bytes) = crate::orchestra::remove_merged_leftovers(&roots.data).await;
+    items.push(cleaned(
+        "worktrees",
+        "Merged team worktrees left behind",
+        Removed {
+            files: worktrees,
+            bytes: worktree_bytes,
+        },
+    ));
 
     let files = roots.clone();
     let file_rules = tokio::task::spawn_blocking(move || {
