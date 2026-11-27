@@ -34,6 +34,14 @@ pub(crate) struct Roots {
 
 impl Roots {
     pub(crate) fn resolve(data: &Path) -> Self {
+        // Tests never look at, or clean, the real home folder.
+        #[cfg(test)]
+        return Self {
+            data: data.to_path_buf(),
+            screenshots: data.join("test-screenshots"),
+            recordings: data.join("test-recordings"),
+        };
+        #[cfg(not(test))]
         Self {
             data: data.to_path_buf(),
             screenshots: crate::screenshots::screenshots_root(),
@@ -243,4 +251,148 @@ pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/system/storage", get(storage_route))
         .route("/api/system/storage/cleanup", post(cleanup_route))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    fn state_at(path: &Path) -> AppState {
+        AppState::new(terminal_v4_core::AppConfig {
+            data_dir: path.into(),
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    async fn call(
+        state: &AppState,
+        method: &str,
+        path: &str,
+        signed_in: bool,
+    ) -> (axum::http::StatusCode, serde_json::Value) {
+        let mut request = Request::builder().method(method).uri(path);
+        if signed_in {
+            let token = crate::auth::issue_access_token(
+                &state.config().jwt_secret,
+                "storage-fixture",
+                "synthetic",
+            );
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        let response = crate::app(state.clone())
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    fn category(report: &serde_json::Value, id: &str) -> serde_json::Value {
+        report["categories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|category| category["id"] == id)
+            .unwrap()
+            .clone()
+    }
+
+    fn stale_screenshot(data: &Path, bytes: usize) -> PathBuf {
+        let folder = data.join("test-screenshots/owners/a");
+        std::fs::create_dir_all(&folder).unwrap();
+        for index in 0..retention::SCREENSHOTS_KEPT {
+            std::fs::write(folder.join(format!("fresh-{index:02}.png")), [0u8]).unwrap();
+        }
+        let path = folder.join("old.png");
+        std::fs::write(&path, vec![b'x'; bytes]).unwrap();
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(90 * 24 * 60 * 60))
+            .unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn both_routes_need_a_signed_in_account() {
+        let data = tempfile::tempdir().unwrap();
+        let state = state_at(data.path());
+
+        let statuses = [
+            call(&state, "GET", "/api/system/storage", false).await.0,
+            call(&state, "POST", "/api/system/storage/cleanup", false)
+                .await
+                .0,
+        ];
+
+        assert_eq!(statuses, [axum::http::StatusCode::UNAUTHORIZED; 2]);
+    }
+
+    #[tokio::test]
+    async fn the_report_lists_every_category_with_its_size() {
+        let data = tempfile::tempdir().unwrap();
+        let state = state_at(data.path());
+        std::fs::create_dir_all(data.path().join("workspace-tasks")).unwrap();
+        std::fs::write(data.path().join("workspace-tasks/a.json"), [0u8; 321]).unwrap();
+        stale_screenshot(data.path(), 1000);
+
+        let (status, report) = call(&state, "GET", "/api/system/storage", true).await;
+
+        assert_eq!(
+            (
+                status,
+                category(&report, "tasks"),
+                category(&report, "screenshots")["bytes"].clone(),
+                report["categories"].as_array().unwrap().len(),
+                report["measuredAt"].as_u64().unwrap() > 0,
+            ),
+            (
+                axum::http::StatusCode::OK,
+                serde_json::json!({"id":"tasks","label":"Tasks and schedules","bytes":321,"files":1,"cleanable":true}),
+                serde_json::json!(1000 + retention::SCREENSHOTS_KEPT),
+                usage::KIND_COUNT,
+                true,
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn sizes_are_cached_for_a_minute_and_a_cleanup_refreshes_them() {
+        let data = tempfile::tempdir().unwrap();
+        let state = state_at(data.path());
+        let old = stale_screenshot(data.path(), 1000);
+        let (_, first) = call(&state, "GET", "/api/system/storage", true).await;
+        std::fs::write(
+            data.path().join("test-screenshots/owners/a/new.png"),
+            [0u8; 5],
+        )
+        .unwrap();
+
+        let (_, cached) = call(&state, "GET", "/api/system/storage", true).await;
+        let (status, cleanup) = call(&state, "POST", "/api/system/storage/cleanup", true).await;
+        let (_, after) = call(&state, "GET", "/api/system/storage", true).await;
+
+        assert_eq!(
+            (
+                cached == first,
+                status,
+                cleanup["freedBytes"].clone(),
+                cleanup["items"][0]["id"].clone(),
+                old.exists(),
+                category(&after, "screenshots")["bytes"].clone(),
+            ),
+            (
+                true,
+                axum::http::StatusCode::OK,
+                serde_json::json!(1000),
+                serde_json::json!("screenshots"),
+                false,
+                serde_json::json!(5 + retention::SCREENSHOTS_KEPT),
+            )
+        );
+    }
 }

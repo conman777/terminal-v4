@@ -20,7 +20,9 @@ struct Kind {
     cleanable: bool,
 }
 
-const KINDS: [Kind; 14] = [
+pub(super) const KIND_COUNT: usize = 14;
+
+const KINDS: [Kind; KIND_COUNT] = [
     Kind {
         id: "conversations",
         label: "Conversations",
