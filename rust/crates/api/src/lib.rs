@@ -731,8 +731,12 @@ pub fn app(state: AppState) -> Router {
             }
         });
         let runner_document = spa_fallback.clone();
-        let serve_dir =
-            tower_http::services::ServeDir::new(&frontend_dir).not_found_service(spa_fallback);
+        // The frontend build writes .br/.gz beside each compressible asset; a
+        // client that accepts one gets it without any per-request compression.
+        let serve_dir = tower_http::services::ServeDir::new(&frontend_dir)
+            .precompressed_br()
+            .precompressed_gzip()
+            .not_found_service(spa_fallback);
         // Wrap the static file service with cache-control middleware
         let static_handler = get(|request: axum::extract::Request| async move {
             let path = request.uri().path().to_string();
@@ -771,6 +775,12 @@ pub fn app(state: AppState) -> Router {
                     "cache-control",
                     "public, max-age=31536000, immutable".parse().unwrap(),
                 );
+            }
+            if response.status().is_success() {
+                // Precompressed variants share a URL with the plain file.
+                response
+                    .headers_mut()
+                    .append("vary", "accept-encoding".parse().unwrap());
             }
             if is_runner && response.status().is_success() && is_html {
                 let headers = response.headers_mut();

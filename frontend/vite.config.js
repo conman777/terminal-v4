@@ -63,7 +63,7 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.js'],
-    include: ['src/**/*.{test,spec}.{js,jsx,ts,tsx}', 'vite.config.test.js'],
+    include: ['src/**/*.{test,spec}.{js,jsx,ts,tsx}', 'scripts/**/*.test.js', 'vite.config.test.js'],
     exclude: ['e2e/**', 'node_modules/**', 'dist/**', ...browserTestFiles]
   },
   server: {
