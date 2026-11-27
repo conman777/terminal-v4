@@ -1178,7 +1178,9 @@ const TerminalPaneContent = function TerminalPaneContent({
                   editorAction={<OpenInEditorRow cwd={sessionCwd} />}
                   scriptsAction={sessionCwd && environmentAllows(environment, 'terminalInput') ? <ProjectScripts cwd={sessionCwd} onRun={handleRunScript} /> : null}
                 >
-                  {threadGit.branch && <ThreadGitActions cwd={sessionCwd} branch={threadGit.branch} files={threadGit.files} onChanged={threadGit.refresh} />}
+                  {threadGit.branch && <ThreadGitActions cwd={sessionCwd} branch={threadGit.branch} files={threadGit.files} onChanged={threadGit.refresh}
+                    agent={['claude', 'codex'].includes(modelAgentId) ? modelAgentId : undefined}
+                    getLatestRequest={() => structuredMessages?.findLast?.(message => message.role === 'user' && typeof message.content === 'string')?.content || ''} />}
                   {threadGit.branch && <PullRequestStatus cwd={sessionCwd} branch={threadGit.branch} />}
                 </ThreadDetailsCard>
               )}

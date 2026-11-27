@@ -19,7 +19,7 @@ describe('WorkspaceGitPanel', () => {
   it('reviews escaped diff text and staged changes', async () => {
     render(<WorkspaceGitPanel workspacePath={path} />);
     fireEvent.click(await screen.findByRole('button',{name:/src\/example.js/}));
-    expect(await screen.findByText('<script>unsafe()</script>')).toHaveClass('diff-added');
+    expect(await screen.findByText((_, node) => node?.classList?.contains('diff-text') && node.textContent === '<script>unsafe()</script>')).toHaveClass('diff-added');
     expect(document.querySelector('script')).toBeNull();
     fireEvent.change(screen.getByLabelText('Review changes'),{target:{value:'staged'}});
     await waitFor(()=>expect(apiFetch.mock.calls.some(([url])=>url.includes('mode=staged'))).toBe(true));

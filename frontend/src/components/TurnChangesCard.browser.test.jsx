@@ -1,39 +1,123 @@
 import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
 import { chromium } from '@playwright/test';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { managedChromiumPath } from '../test/managedChromium';
 
+// The turn card and its diff pane in real Chromium: beside the chat on desktop, full screen on phones.
+const root = process.cwd();
+const entry = `
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import './src/styles.css';
+import './src/WorkspaceUI.css';
+import './src/ProUI.css';
+import { TurnChangesCard } from './src/components/TurnChangesCard';
+import { DiffPane } from './src/components/DiffPane';
+import { WorkspacePanel } from './src/components/WorkspacePanel';
+import { closeWorkspaceToolsPanel, registerWorkspaceToolsHost, useWorkspaceToolsRequest } from './src/utils/workspaceToolsPanel';
+
+const params = new URLSearchParams(location.search);
+document.documentElement.dataset.theme = params.get('theme') || 'dark';
+const large = params.get('size') === 'large';
+const files = large
+  ? Array.from({ length: 300 }, (_, i) => ({ path: 'src/file-' + String(i).padStart(3, '0') + '.js', status: 'M', added: 1, removed: 0 }))
+  : [
+    { path: 'frontend/src/components/DiffPane.jsx', status: 'A', added: 142, removed: 0 },
+    { path: 'rust/crates/api/src/workspace_git/history.rs', status: 'M', added: 38, removed: 6 },
+    { path: 'frontend/src/components/TurnChangesCard.jsx', status: 'M', added: 21, removed: 64 },
+    { path: 'README.md', status: 'M', added: 3, removed: 1 },
+    { path: 'docs/diagram.png', status: 'M', added: null, removed: null, binary: true },
+  ];
+const changes = { from: 'a'.repeat(40), to: 'b'.repeat(40), added: files.reduce((sum, file) => sum + (file.added || 0), 0), removed: files.reduce((sum, file) => sum + (file.removed || 0), 0), files };
+if (params.get('host') === 'panel') registerWorkspaceToolsHost();
+
+function Host() {
+  const request = useWorkspaceToolsRequest();
+  return request && <WorkspacePanel kind="tools" label="Diff" onClose={closeWorkspaceToolsPanel}>
+    <DiffPane key={request.key} workspacePath={request.workspacePath} turnRange={request.turnRange} initialFile={request.initialFile} onComment={text => { window.lastComment = text; }} onClose={closeWorkspaceToolsPanel} />
+  </WorkspacePanel>;
+}
+
+createRoot(document.getElementById('root')).render(<div style={{ display: 'flex', height: '100vh', background: 'var(--bg-base)' }}>
+  <main style={{ flex: 1, minWidth: 0, overflow: 'auto', padding: '24px 16px' }}>
+    <div className="turn-changes" style={{ padding: '12px 14px', border: 0, background: 'transparent' }}>Add a diff pane beside the chat with a file list, highlighting and a source picker.</div>
+    <TurnChangesCard changes={changes} workspacePath="/synthetic/repo" />
+  </main>
+  <Host />
+</div>);`;
+
+const JS_PATCH = `@@ -1,12 +1,16 @@
+ import { useEffect, useMemo, useState } from 'react';
+-import { apiGet } from '../utils/api';
++import { List } from 'react-window';
++import { apiGet } from '../utils/api';
+ import { DiffView } from './DiffView';
+
+-// Shows one file at a time inside the turn card.
+-export function TurnDiff({ patch }) {
+-  return <pre>{patch}</pre>;
++// The diff pane beside the chat: choose what to compare and step through files.
++export function DiffPane({ workspacePath, turnRange = null }) {
++  const [source, setSource] = useState(turnRange ? 'turn' : 'uncommitted');
++  const files = useMemo(() => status?.files || [], [status]);
++  if (files.length === 0) return <p className="diff-pane-note">No uncommitted changes.</p>;
++  return <DiffView patch={diff.patch} file={file.path} layout="split" fill />;
+ }
+
+ const STATUS_WORDS = { M: 'modified', A: 'added', D: 'deleted' };
+`;
+const RUST_PATCH = `@@ -20,9 +20,14 @@ use std::path::Path;
+ /// The first parent and the commit itself.
+-pub(super) async fn commit_range(repo: &Path) -> Result<String, ApiError> {
+-    resolve_ref(repo, "HEAD").await
++pub(super) async fn commit_range(repo: &Path, commit: &str) -> Result<(String, String), ApiError> {
++    let commit = resolve_ref(repo, commit).await?;
++    let parent = match resolve_ref(repo, &format!("{commit}^1")).await {
++        Ok(parent) => parent,
++        Err(_) => empty_tree(repo).await?, // the root commit
++    };
++    Ok((parent, commit))
+ }
+`;
+const LARGE_PATCH = '@@ -1,2500 +1,2500 @@\n' + Array.from({ length: 2500 }, (_, i) => `-const value${i} = ${i};\n+const value${i} = ${i + 1};`).join('\n') + '\n';
+
 let browser, server, origin;
+const shots = process.env.V4_DIFF_PANE_SCREENSHOTS;
 
 beforeAll(async () => {
-  const fixture = `
-    import React from 'react';
-    import { createRoot } from 'react-dom/client';
-    import './src/styles.css';
-    import './src/WorkspaceUI.css';
-    import './src/ProUI.css';
-    import { TurnChangesCard } from './src/components/TurnChangesCard';
-    const small = { from: 'a'.repeat(40), to: 'b'.repeat(40), added: 5, removed: 2, files: [
-      { path: 'src/components/example.jsx', added: 4, removed: 2 },
-      { path: 'README.md', added: 1, removed: 0 }
-    ] };
-    const changes = location.hash === '#large' ? { ...small, added: 300, removed: 0, files: Array.from({ length: 300 }, (_, i) => ({ path: 'src/file-' + String(i).padStart(3, '0') + '.js', added: 1, removed: 0 })) } : small;
-    createRoot(document.getElementById('root')).render(<TurnChangesCard changes={changes} workspacePath="/synthetic/repo" />);
-  `;
-  const output = execFileSync(process.execPath, ['-e', `require('esbuild').build({stdin:{contents:process.argv[1],resolveDir:process.cwd(),loader:'jsx'},bundle:true,write:false,outdir:'out',format:'iife',jsx:'automatic',loader:{'.css':'css','.svg':'dataurl','.png':'dataurl','.woff2':'dataurl','.woff':'dataurl','.ttf':'dataurl'},define:{'import.meta.env.VITE_API_URL':'""','import.meta.env.DEV':'false','import.meta.env.MODE':'"test"','import.meta.env.BASE_URL':'"/"','import.meta.env.PROD':'true'},logLevel:'error'}).then(r=>process.stdout.write(JSON.stringify(r.outputFiles.map(f=>({path:f.path,text:f.text})))))`, fixture], { cwd: process.cwd(), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  const bundle = JSON.parse(output);
+  const bundle = JSON.parse(execFileSync(process.execPath, ['src/test/bundleFixture.mjs'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, input: JSON.stringify({ entry, root }) }));
   server = createServer((req, res) => {
-    if (req.url === '/fixture.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(bundle.find(f => f.path.endsWith('.js')).text); return; }
-    if (req.url === '/fixture.css') { res.setHeader('Content-Type', 'text/css'); res.end(bundle.find(f => f.path.endsWith('.css')).text); return; }
-    if (req.url.startsWith('/api/workspace/git/diff?')) { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ patch: '@@ -1 +1 @@\n-old\n+new\n' })); return; }
+    const url = new URL(req.url, 'http://fixture');
+    const json = value => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(value)); };
+    if (url.pathname === '/fixture.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(bundle.find(f => f.path.endsWith('.js')).text); return; }
+    if (url.pathname === '/fixture.css') { res.setHeader('Content-Type', 'text/css'); res.end(bundle.find(f => f.path.endsWith('.css')).text); return; }
+    if (url.pathname === '/api/workspace/git/commits') return json({ branch: 'feat/diff-pane', defaultBase: 'origin/main', commits: [{ sha: 'c'.repeat(40), shortSha: 'ccccccc', subject: 'feat(diff): add the diff pane', author: 'Dev', date: '2026-11-25T09:00:00Z' }] });
+    if (url.pathname === '/api/workspace/git/status') {
+      const large = req.headers.referer?.includes('size=large');
+      if (url.searchParams.get('mode') === 'uncommitted') return json({ branch: 'feat/diff-pane', files: [{ path: 'src/big.js', status: 'M', added: 2500, removed: 2500, binary: false }] });
+      return json({ branch: 'feat/diff-pane', truncated: false, files: large
+        ? Array.from({ length: 300 }, (_, i) => ({ path: 'src/file-' + String(i).padStart(3, '0') + '.js', status: 'M', added: 1, removed: 0, binary: false }))
+        : [
+          { path: 'frontend/src/components/DiffPane.jsx', status: 'A', added: 142, removed: 0, binary: false },
+          { path: 'rust/crates/api/src/workspace_git/history.rs', status: 'M', added: 38, removed: 6, binary: false },
+          { path: 'frontend/src/components/TurnChangesCard.jsx', status: 'M', added: 21, removed: 64, binary: false },
+          { path: 'README.md', status: 'M', added: 3, removed: 1, binary: false },
+          { path: 'docs/diagram.png', status: 'M', added: null, removed: null, binary: true },
+        ] });
+    }
+    if (url.pathname === '/api/workspace/git/diff') {
+      const file = url.searchParams.get('file');
+      return json({ binary: false, truncated: false, patch: file === 'src/big.js' ? LARGE_PATCH : file.endsWith('.rs') ? RUST_PATCH : file.endsWith('.md') ? '@@ -1 +1 @@\n-# Terminal\n+# Terminal V4\n' : JS_PATCH });
+    }
     res.setHeader('Content-Type', 'text/html');
     res.end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/fixture.css"><div id="root"></div><script src="/fixture.js"></script>');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   origin = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ executablePath: await managedChromiumPath(), headless: true });
-}, 60000);
+}, 120000);
 
 afterAll(async () => {
   await browser?.close();
@@ -41,61 +125,68 @@ afterAll(async () => {
   if (server) await new Promise(resolve => server.close(resolve));
 });
 
-describe('turn changes in a browser', () => {
-  it.each([320, 390, 1280])('shows the directory tree and a selected diff at %ipx', async width => {
-    const context = await browser.newContext({ viewport: { width, height: 800 }, hasTouch: width < 500 });
+const noPageScroll = page => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+
+describe('turn changes and the diff pane in a browser', () => {
+  it.each(['dark', 'light'])('opens beside the chat on desktop with highlighting and file stepping (%s)', async theme => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     try {
       const page = await context.newPage();
-      await page.goto(origin);
+      await page.goto(`${origin}/?host=panel&theme=${theme}`);
       await page.getByRole('button', { name: 'Open diff' }).click();
-      await page.getByRole('button', { name: 'Collapse src/components' }).click();
-      expect(await page.getByRole('button', { name: 'src/components/example.jsx' }).count()).toBe(0);
-      await page.getByRole('button', { name: 'Expand src/components' }).click();
-      const file = page.getByRole('button', { name: 'src/components/example.jsx' });
-      if (width < 500) expect((await file.boundingBox()).height).toBeGreaterThanOrEqual(44);
-      await file.click();
-      await page.getByLabel('Diff for src/components/example.jsx').waitFor();
-      expect(await page.getByText('new', { exact: true }).count()).toBe(1);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
-      if (process.env.V4_TURN_CHANGES_SCREENSHOT && width === 320) await page.screenshot({ path: process.env.V4_TURN_CHANGES_SCREENSHOT });
+      const pane = page.getByRole('region', { name: 'Diff' });
+      await page.getByLabel('Diff for frontend/src/components/DiffPane.jsx').waitFor();
+      const [paneBox, chatBox] = [await pane.boundingBox(), await page.locator('main').boundingBox()];
+      expect([paneBox.x > chatBox.x + 400, await page.getByRole('dialog').count(), await page.locator('.diff-added .syntax-keyword').count() > 3]).toEqual([true, 0, true]);
+      if (shots) await page.screenshot({ path: join(shots, `diff-pane-desktop-${theme}.png`) });
+      await pane.getByRole('button', { name: /^frontend\/src\/components\/DiffPane\.jsx/ }).click();
+      await page.keyboard.press(']');
+      await page.getByLabel('Diff for rust/crates/api/src/workspace_git/history.rs').waitFor();
+      await page.getByRole('button', { name: 'Split' }).click();
+      expect(await page.locator('.diff-view-split').count()).toBe(1);
+      if (shots) await page.screenshot({ path: join(shots, `diff-pane-desktop-split-${theme}.png`) });
+      expect(await noPageScroll(page)).toBe(true);
     } finally { await context.close(); }
   }, 60000);
 
-  it.each([320, 1280])('keeps a large tree navigable with the keyboard at %ipx', async width => {
-    const context = await browser.newContext({ viewport: { width, height: 800 }, hasTouch: width < 500 });
+  it.each(['dark', 'light'])('opens full screen on a phone (%s)', async theme => {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     try {
       const page = await context.newPage();
-      await page.goto(`${origin}/#large`);
+      await page.goto(`${origin}/?theme=${theme}`);
+      if (shots && theme === 'dark') await page.screenshot({ path: join(shots, 'turn-card-phone-dark.png') });
+      await page.getByRole('button', { name: 'rust/crates/api/src/workspace_git/history.rs' }).tap();
+      const dialog = page.getByRole('dialog', { name: 'Diff' });
+      await page.getByLabel('Diff for rust/crates/api/src/workspace_git/history.rs').waitFor();
+      const box = await dialog.boundingBox();
+      const file = dialog.getByRole('button', { name: /^README\.md/ });
+      expect([Math.round(box.x), Math.round(box.width), (await file.boundingBox()).height >= 44, await noPageScroll(page)]).toEqual([0, 390, true, true]);
+      if (shots) await page.screenshot({ path: join(shots, `diff-pane-phone-${theme}.png`) });
+      await dialog.getByRole('button', { name: 'Next file' }).tap();
+      await page.getByLabel('Diff for frontend/src/components/TurnChangesCard.jsx').waitFor();
+      await dialog.getByRole('button', { name: 'Close diff' }).tap();
+      expect(await dialog.count()).toBe(0);
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('renders only the visible rows of a long file list and a long diff', async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    try {
+      const page = await context.newPage();
+      await page.goto(`${origin}/?host=panel&size=large`);
       await page.getByRole('button', { name: 'Open diff' }).click();
-      const tree = page.getByRole('tree', { name: 'Changed files' });
-      await tree.waitFor({ timeout: 2000 });
-      expect(await page.getByRole('treeitem').count()).toBeLessThan(50);
-      await tree.focus();
-      await page.keyboard.press('End');
-      await page.waitForFunction(() => document.getElementById(document.querySelector('[role="tree"]').getAttribute('aria-activedescendant'))?.getAttribute('aria-label') === 'src/file-299.js');
-      await page.keyboard.press('Enter');
-      await page.getByLabel('Diff for src/file-299.js').waitFor();
-      expect(await page.getByText('new', { exact: true }).count()).toBe(1);
-      await tree.focus();
-      await tree.evaluate(element => { element.scrollTop = 0; });
-      await page.waitForFunction(() => {
-        const activeTree = document.querySelector('[role="tree"]');
-        return document.getElementById(activeTree.getAttribute('aria-activedescendant'))?.getAttribute('aria-label') === 'src';
-      });
-      expect(await page.getByLabel('Diff for src/file-299.js').count()).toBe(1);
-      await page.keyboard.press('Home');
-      await page.keyboard.press('ArrowLeft');
-      expect(await page.getByRole('treeitem').count()).toBe(1);
-      await page.keyboard.press('ArrowRight');
-      expect(await page.getByRole('treeitem').count()).toBeGreaterThan(1);
-      if (width < 500) {
-        const first = page.getByRole('treeitem', { name: 'src/file-000.js' });
-        expect((await first.boundingBox()).height).toBeGreaterThanOrEqual(44);
-        await first.tap();
-        await page.getByLabel('Diff for src/file-000.js').waitFor();
-      }
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
-      if (process.env.V4_TURN_CHANGES_LARGE_SCREENSHOT && width === 320) await page.screenshot({ path: process.env.V4_TURN_CHANGES_LARGE_SCREENSHOT });
+      await page.getByLabel('Diff for src/file-000.js').waitFor();
+      const renderedFiles = await page.locator('.diff-pane-file').count();
+      await page.getByLabel('Diff source').selectOption('uncommitted');
+      const diff = page.getByLabel('Diff for src/big.js');
+      await diff.waitFor();
+      const renderedRows = await page.locator('.diff-virtual-row').count();
+      await diff.evaluate(element => { element.scrollTop = element.scrollHeight; });
+      await page.getByText('const value2499 = 2500;', { exact: true }).waitFor();
+      const visibleLast = await page.getByText('const value2499 = 2500;', { exact: true }).boundingBox();
+      const listBox = await diff.boundingBox();
+      expect([renderedFiles < 60, renderedRows < 200, listBox.height > 300, visibleLast.y >= listBox.y && visibleLast.y + visibleLast.height <= listBox.y + listBox.height + 1, await noPageScroll(page)]).toEqual([true, true, true, true, true]);
+      if (shots) await page.screenshot({ path: join(shots, 'diff-pane-large.png') });
     } finally { await context.close(); }
   }, 60000);
 });
