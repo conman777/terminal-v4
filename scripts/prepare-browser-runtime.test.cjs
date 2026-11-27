@@ -14,7 +14,7 @@ const {
 function fixture(t) {
   const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'v4-browser-runtime-'));
   t.after(() => fs.rmSync(repoRoot, { recursive: true, force: true }));
-  const modules = path.join(repoRoot, 'backend/node_modules');
+  const modules = path.join(repoRoot, 'frontend/node_modules');
   for (const name of ['playwright', 'playwright-core']) {
     fs.mkdirSync(path.join(modules, name), { recursive: true });
     fs.writeFileSync(path.join(modules, name, 'package.json'), JSON.stringify({ name, version: '1.64.1' }));
@@ -65,7 +65,7 @@ test('provisioning creates a relocatable independent copy and reuses a valid run
   fs.mkdirSync(path.dirname(moved), { recursive: true });
   fs.cpSync(first.root, moved, { recursive: true });
   fs.rmSync(f.cache, { recursive: true });
-  fs.rmSync(path.join(f.repoRoot, 'backend'), { recursive: true });
+  fs.rmSync(path.join(f.repoRoot, 'frontend'), { recursive: true });
   const runtime = validateRuntime(moved);
   assert.equal(fs.readFileSync(runtime.chromium, 'utf8'), 'owned browser');
   assert.equal(execFileSync(runtime.node, ['--version'], { encoding: 'utf8', env: { PATH: '' } }).trim(), process.version);
