@@ -24,23 +24,23 @@ vi.mock('./FileManager', () => ({
   ),
 }));
 describe('WorkspaceToolsButton', () => {
-  it('reads the latest completed response when navigation opens the tools', () => {
+  it('reads the latest completed response when navigation opens the tools', async () => {
     let response = 'Earlier answer';
     const readLatestAssistantText = vi.fn(() => response);
     render(<WorkspaceToolsButton workspacePath="/project" initialTool="learning" readLatestAssistantText={readLatestAssistantText} />);
     expect(readLatestAssistantText).not.toHaveBeenCalled();
     response = 'Current completed answer';
     fireEvent.click(screen.getByRole('button', { name: 'Workspace tools' }));
-    expect(screen.getByRole('button', { name: 'Current completed answer' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Current completed answer' })).toBeInTheDocument();
   });
-  it('uses a named direct tool trigger and selects the requested desktop panel', () => {
+  it('uses a named direct tool trigger and selects the requested desktop panel', async () => {
     render(<WorkspaceToolsButton workspacePath="/project" initialTool="history" label="Search history" />);
     const trigger = screen.getByRole('button', { name: 'Search history' });
     expect(trigger).toHaveAttribute('aria-haspopup', 'dialog');
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(trigger);
     expect(trigger).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByRole('tabpanel')).toHaveAccessibleName('History');
+    expect(await screen.findByRole('tabpanel')).toHaveAccessibleName('History');
     fireEvent.click(screen.getByRole('button', { name: 'Close workspace tools' }));
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
     expect(trigger).toHaveFocus();
@@ -233,7 +233,7 @@ it('shows grouped tool navigation and restores focus when returning to the index
 describe('Project tools beside the conversation', () => {
   it('opens in the app side panel on desktop with segmented Changes/Files/Project navigation instead of a full-screen window', async () => {
     const { registerWorkspaceToolsHost, useWorkspaceToolsRequest } = await import('../utils/workspaceToolsPanel');
-    const { WorkspaceToolsPanel } = await import('./WorkspaceToolsButton');
+    const { WorkspaceToolsPanel } = await import('./WorkspaceToolsPanels');
     function Shell() {
       const request = useWorkspaceToolsRequest();
       return <>
@@ -270,7 +270,7 @@ describe('Project tools beside the conversation', () => {
   });
 
   it('mounts embedded FileManager for Files, supports initialTool routing, optional Browser action, and keyboard section switching', async () => {
-    const { WorkspaceToolsPanel } = await import('./WorkspaceToolsButton');
+    const { WorkspaceToolsPanel } = await import('./WorkspaceToolsPanels');
     const onNavigateTerminal = vi.fn();
     const onOpenBrowser = vi.fn();
     const onClose = vi.fn();
