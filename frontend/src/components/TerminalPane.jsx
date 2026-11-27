@@ -40,8 +40,10 @@ import { ThreadDetailsCard } from './ThreadDetailsCard';
 import { withOrchestraInstructions } from '../utils/orchestraMode';
 import { useOrchestraView } from '../hooks/useOrchestraView';
 import { buildOrchestraGraph } from '../utils/orchestraGraph';
-import { OrchestraMark, OrchestraView } from './OrchestraView';
-import { OrchestraIdeasButton, OrchestraIdeasPanel } from './OrchestraIdeasPanel';
+import { OrchestraMark } from './OrchestraMark';
+import { LazyOrchestraView } from './LazyOrchestraView';
+import { OrchestraIdeasButton } from './OrchestraIdeasButton';
+import { LazyOrchestraIdeasPanel } from './LazyOrchestraIdeasPanel';
 import { useOrchestraIdeas } from '../hooks/useOrchestraIdeas';
 import { registerIdeasPad } from '../utils/ideasPadRequests';
 import { buildOrchestraViewProps } from '../utils/orchestraViewProps';
@@ -1442,7 +1444,7 @@ const TerminalPaneContent = function TerminalPaneContent({
               {!useTerminalFirstLayout && useConversationFirstLayout && orchestraActive && (
                 <div className="desktop-conversation-surface">
                   <ErrorBoundary name="Orchestra view" resetKey={pane.sessionId}>
-                  <OrchestraView {...buildOrchestraViewProps({
+                  <LazyOrchestraView {...buildOrchestraViewProps({
                     sessionId: pane.sessionId, session: currentSession, graph: orchestraGraph, workspacePath: sessionCwd,
                     structured: { reviewApproval: structuredReviewApproval, requiresCleanup: structuredRequiresCleanup, isInterrupting: structuredIsInterrupting,
                       isStreaming: structuredIsStreaming, approve: structuredApprove, isApproving: structuredIsApproving, actionError: structuredActionError },
@@ -1452,7 +1454,7 @@ const TerminalPaneContent = function TerminalPaneContent({
                     team: orchestraTeamView,
                   })} />
                   </ErrorBoundary>
-                  <OrchestraIdeasPanel
+                  <LazyOrchestraIdeasPanel
                     open={ideasOpen}
                     workspacePath={sessionCwd}
                     ideas={orchestraIdeas}
@@ -1466,7 +1468,7 @@ const TerminalPaneContent = function TerminalPaneContent({
                 <OrchestraWorkerWatch key={worker.sessionId} worker={worker} onReport={orchestraTeam.reportWorker} onApprover={orchestraTeam.registerApprover} />
               ))}
               {!orchestraActive && sessionCwd && (
-                <OrchestraIdeasPanel
+                <LazyOrchestraIdeasPanel
                   open={ideasOpen}
                   variant="overlay"
                   planTarget="composer"

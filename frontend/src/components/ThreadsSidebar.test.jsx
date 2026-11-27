@@ -235,7 +235,7 @@ describe('ThreadsSidebar', () => {
   it('keeps configured custom agents available in project knowledge defaults', async () => {
     render(<ThreadsSidebar {...buildProps({ aiOptions: [{ id: 'custom-provider', label: 'Configured custom agent' }] })} />);
     fireEvent.click(screen.getByRole('button', { name: 'Project tools' }));
-    fireEvent.click(screen.getByRole('tab', { name: 'Memory' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Memory' }));
     const defaults = await screen.findByRole('combobox', { name: 'Default agent for new tasks' });
     expect(defaults).toContainElement(screen.getByRole('option', { name: 'Configured custom agent' }));
   });

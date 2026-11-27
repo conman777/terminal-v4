@@ -35,8 +35,10 @@ import { useOrchestraView } from '../hooks/useOrchestraView';
 import { buildOrchestraGraph } from '../utils/orchestraGraph';
 import { useOrchestraTeam } from '../hooks/useOrchestraTeam';
 import { OrchestraWorkerWatch } from './OrchestraWorkerWatch';
-import { OrchestraMark, OrchestraView } from './OrchestraView';
-import { OrchestraIdeasButton, OrchestraIdeasPanel } from './OrchestraIdeasPanel';
+import { OrchestraMark } from './OrchestraMark';
+import { LazyOrchestraView } from './LazyOrchestraView';
+import { OrchestraIdeasButton } from './OrchestraIdeasButton';
+import { LazyOrchestraIdeasPanel } from './LazyOrchestraIdeasPanel';
 import { useOrchestraIdeas } from '../hooks/useOrchestraIdeas';
 import { registerIdeasPad } from '../utils/ideasPadRequests';
 import { buildOrchestraViewProps } from '../utils/orchestraViewProps';
@@ -707,7 +709,7 @@ function MobileShellContent({
           <div className={`terminal-with-status mobile-terminal-shell${useTerminalFirstLayout ? ' terminal-first' : ''}`}>
             <div className={`desktop-terminal-stack mobile-terminal-stack${isTerminalDockVisible ? ' terminal-panel-open' : ''}${useTerminalFirstLayout ? ' terminal-first' : ''}`}>
               {!orchestraActive && sessionCwd && (
-                <OrchestraIdeasPanel
+                <LazyOrchestraIdeasPanel
                   open={ideasOpen}
                   mobile
                   planTarget="composer"
@@ -735,7 +737,7 @@ function MobileShellContent({
                     </div>
                   )}
                   <ErrorBoundary name="Orchestra view" resetKey={currentSession?.id}>
-                  <OrchestraView {...buildOrchestraViewProps({
+                  <LazyOrchestraView {...buildOrchestraViewProps({
                     sessionId: currentSession?.id, session: currentSession, graph: orchestraGraph, workspacePath: sessionCwd,
                     structured: { reviewApproval: structuredReviewApproval, requiresCleanup: structuredRequiresCleanup, isInterrupting: structuredIsInterrupting,
                       isStreaming: structuredIsStreaming, approve: structuredApprove, isApproving: structuredIsApproving, actionError: structuredActionError },
@@ -745,7 +747,7 @@ function MobileShellContent({
                     team: orchestraTeamView,
                   })} />
                   </ErrorBoundary>
-                  <OrchestraIdeasPanel
+                  <LazyOrchestraIdeasPanel
                     open={ideasOpen}
                     mobile
                     workspacePath={sessionCwd}

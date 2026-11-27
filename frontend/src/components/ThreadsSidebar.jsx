@@ -20,7 +20,7 @@ import './ThreadRelations.css';
 import './ThreadsSidebar.css';
 import { WorkspaceToolsButton } from './WorkspaceToolsButton';
 import { ThreadsAppsMenu, ThreadsProjectFilter } from './ThreadsSidebarMenus';
-import { IdeasBulbIcon } from './OrchestraIdeasPanel';
+import { IdeasBulbIcon } from './OrchestraIdeasButton';
 
 function matchesSessionQuery(session, normalizedQuery) {
   if (!normalizedQuery) return true;
