@@ -1136,7 +1136,12 @@ async fn leftover_merged_worktrees_are_swept_but_unmerged_and_unsettled_ones_are
     let swept = super::remove_merged_leftovers(data.path()).await;
 
     assert_eq!(
-        (unmerged, unsettled, still_there, Path::new(&conflicted).exists()),
+        (
+            unmerged,
+            unsettled,
+            still_there,
+            Path::new(&conflicted).exists()
+        ),
         ((0, 0), (0, 0), true, false)
     );
     assert!(swept.0 == 1 && swept.1 > 0, "{swept:?}");

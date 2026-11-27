@@ -16,8 +16,8 @@ mod delivery;
 mod retention;
 #[path = "workspace_tasks/schedule_change.rs"]
 mod schedule_change;
-pub(crate) use retention::prune_history as prune_finished_history;
 pub use delivery::{DeliveryState, DeliveryStatus, DeliveryTarget};
+pub(crate) use retention::prune_history as prune_finished_history;
 #[cfg(test)]
 use schedule_change::ReviewedScheduleChange;
 pub(crate) use schedule_change::{

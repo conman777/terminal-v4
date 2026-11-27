@@ -9953,7 +9953,9 @@ mod tests {
                 let path = dir
                     .path()
                     .join("structured-turn-changes")
-                    .join(hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b"user1")))
+                    .join(hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
+                        b"user1",
+                    )))
                     .join(format!("{id}.json"));
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(&path, b"{}").unwrap();
@@ -9964,7 +9966,10 @@ mod tests {
         manager.delete_session("user1", &doomed.id).await.unwrap();
 
         assert_eq!(
-            journals.iter().map(|path| path.exists()).collect::<Vec<_>>(),
+            journals
+                .iter()
+                .map(|path| path.exists())
+                .collect::<Vec<_>>(),
             [false, true]
         );
     }

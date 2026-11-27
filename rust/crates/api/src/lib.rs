@@ -54,9 +54,9 @@ mod recall_index;
 mod session_recordings;
 mod session_search;
 mod state;
-mod storage;
 #[cfg(test)]
 mod static_frontend_route_tests;
+mod storage;
 mod structured;
 mod structured_share;
 mod system_rebuild;
