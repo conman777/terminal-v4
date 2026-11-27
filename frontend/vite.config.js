@@ -52,6 +52,7 @@ export default defineConfig({
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined;
           if (id.includes('@xterm')) return 'vendor-xterm';
+          if (id.includes('katex')) return 'vendor-katex';
           if (id.includes('react') || id.includes('scheduler')) return 'vendor-react';
           if (id.includes('@webcontainer') || id.includes('comlink')) return 'vendor-webcontainer';
           return 'vendor-misc';
