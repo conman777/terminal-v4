@@ -1,0 +1,8 @@
+.storage-summary-total { display: grid; gap: 2px; margin-bottom: 10px; padding: 10px 12px; border: 1px solid var(--border-default); border-radius: 10px; background: var(--bg-surface); }
+.storage-summary-total small { color: var(--text-secondary); }
+.storage-summary-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 4px 0 10px; }
+.storage-summary-actions button { padding: 6px 12px; border: 1px solid var(--border-default); border-radius: 8px; background: transparent; color: var(--text-primary); font: 13px var(--font-ui); cursor: pointer; }
+.storage-summary-actions button:hover:not(:disabled) { background: var(--bg-hover); }
+.storage-summary-actions button:disabled { opacity: 0.6; cursor: default; }
+.storage-summary-actions [role="status"] { color: var(--text-secondary); font: 13px var(--font-ui); }
+.storage-summary [role="alert"] { margin: 0 0 8px; color: var(--error); font: 13px var(--font-ui); }

@@ -4,6 +4,7 @@ import { AppearanceSetting } from './AppearanceSetting';
 import { SetupChecklist } from './SetupChecklist';
 import { KeyboardShortcutsSetting } from './KeyboardShortcutsSetting';
 import { UsageSummary } from './UsageSummary';
+import { StorageSummary } from './StorageSummary';
 import { TelegramSetting } from './TelegramSetting';
 import { getActiveEnvironment } from '../utils/remoteEnvironments';
 import { useState, useRef, useEffect, useLayoutEffect, useId, useMemo, useSyncExternalStore } from 'react';
@@ -59,6 +60,7 @@ const SETTINGS_NAV_GROUPS = [
     label: 'Diagnostics',
     items: [
       { id: 'usage', label: 'Usage' },
+      { id: 'storage', label: 'Storage' },
       { id: 'setup', label: 'Setup check' },
     ],
   },
@@ -569,6 +571,10 @@ export function SettingsModal({
 
           <section className="session-settings-section" hidden={activeSection !== 'usage'}>
             {activeSection === 'usage' && <UsageSummary />}
+          </section>
+
+          <section className="session-settings-section" hidden={activeSection !== 'storage'}>
+            {activeSection === 'storage' && <StorageSummary />}
           </section>
 
           <section className="session-settings-section" hidden={activeSection !== 'shortcuts'}>
