@@ -44,6 +44,7 @@ mod workspace_scripts;
 mod feature_delivery_contract_tests;
 #[cfg(test)]
 mod file_rename_contract_tests;
+mod orchestra;
 #[cfg(test)]
 mod rebuild_route_tests;
 mod recall_index;
@@ -57,7 +58,6 @@ mod structured_share;
 mod system_rebuild;
 pub mod system_stats;
 mod terminal;
-mod orchestra;
 mod thread_lineage;
 mod thread_order;
 pub mod tmux;
