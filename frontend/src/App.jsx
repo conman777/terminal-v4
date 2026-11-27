@@ -52,7 +52,6 @@ import { useModalState } from './hooks/useModalState';
 import { useBrowserApprovals } from './hooks/useBrowserApprovals';
 import { MountOnFirstOpen } from './components/MountOnFirstOpen';
 import { LazyPanel } from './components/LazyPanel';
-import { lazyWithChunkRecovery } from './utils/lazyWithChunkRecovery';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import './ProUI.css';
 import { WorkspacePanel } from './components/WorkspacePanel';
@@ -80,115 +79,8 @@ import {
 import { resolveTerminalWebglEnabled } from './utils/terminalRendererPolicy';
 import { resolveDesktopTerminalInputPreference } from './utils/desktopTypingPreference';
 
-function isTextEntryElement(target) {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  if (target instanceof HTMLTextAreaElement) return true;
-  if (target instanceof HTMLSelectElement) return false;
-  if (!(target instanceof HTMLInputElement)) return false;
-
-  const nonTextTypes = new Set([
-    'button',
-    'checkbox',
-    'color',
-    'file',
-    'hidden',
-    'image',
-    'radio',
-    'range',
-    'reset',
-    'submit',
-  ]);
-
-  return !nonTextTypes.has((target.type || '').toLowerCase());
-}
-
-const WorkspaceBrowser = lazyWithChunkRecovery(
-  () => import('./components/WorkspaceBrowser'),
-  'WorkspaceBrowser',
-  (module) => module.default
-);
-const PreviewPanel = lazyWithChunkRecovery(
-  () => import('./components/PreviewPanel'),
-  'PreviewPanel',
-  (module) => module.PreviewPanel
-);
-const SettingsModal = lazyWithChunkRecovery(
-  () => import('./components/SettingsModal'),
-  'SettingsModal',
-  (module) => module.SettingsModal
-);
-const BookmarkModal = lazyWithChunkRecovery(
-  () => import('./components/BookmarkModal'),
-  'BookmarkModal',
-  (module) => module.BookmarkModal
-);
-const ApiSettingsModal = lazyWithChunkRecovery(
-  () => import('./components/ApiSettingsModal'),
-  'ApiSettingsModal'
-);
-const BrowserSettingsModal = lazyWithChunkRecovery(
-  () => import('./components/BrowserSettingsModal'),
-  'BrowserSettingsModal',
-  (module) => module.BrowserSettingsModal
-);
-const ProcessManagerModal = lazyWithChunkRecovery(
-  () => import('./components/ProcessManagerModal'),
-  'ProcessManagerModal',
-  (module) => module.ProcessManagerModal
-);
-const DeviceRelayPanel = lazyWithChunkRecovery(
-  () => import('./components/DeviceRelayPanel'),
-  'DeviceRelayPanel',
-  (module) => module.DeviceRelayPanel
-);
-const RemoteDesktopPanel = lazyWithChunkRecovery(
-  () => import('./components/RemoteDesktopPanel'),
-  'RemoteDesktopPanel'
-);
-const RemoteHostPanel = lazyWithChunkRecovery(
-  () => import('./components/RemoteHostPanel'),
-  'RemoteHostPanel'
-);
-const RemoteTunnelsPanel = lazyWithChunkRecovery(
-  () => import('./components/RemoteTunnelsPanel'),
-  'RemoteTunnelsPanel'
-);
-const FolderBrowserModal = lazyWithChunkRecovery(
-  () => import('./components/FolderBrowserModal'),
-  'FolderBrowserModal',
-  (module) => module.FolderBrowserModal
-);
-const AddScanFolderModal = lazyWithChunkRecovery(
-  () => import('./components/AddScanFolderModal'),
-  'AddScanFolderModal',
-  (module) => module.AddScanFolderModal
-);
-const FileManager = lazyWithChunkRecovery(
-  () => import('./components/FileManager'),
-  'FileManager',
-  (module) => module.FileManager
-);
-const ScreenshotGallery = lazyWithChunkRecovery(
-  () => import('./components/ScreenshotGallery'),
-  'ScreenshotGallery',
-  (module) => module.ScreenshotGallery
-);
-const CommandPalette = lazyWithChunkRecovery(
-  () => import('./components/CommandPalette'),
-  'CommandPalette',
-  (module) => module.CommandPalette
-);
-const FindInThread = lazyWithChunkRecovery(
-  () => import('./components/FindInThread'),
-  'FindInThread',
-  (module) => module.FindInThread
-);
-const SystemResourcesView = lazyWithChunkRecovery(
-  () => import('./components/SystemResourcesView'),
-  'SystemResourcesView',
-  (module) => module.SystemResourcesView
-);
+import { WorkspaceBrowser, PreviewPanel, SettingsModal, BookmarkModal, ApiSettingsModal, BrowserSettingsModal, ProcessManagerModal, DeviceRelayPanel, RemoteDesktopPanel, RemoteHostPanel, RemoteTunnelsPanel, FolderBrowserModal, AddScanFolderModal, FileManager, ScreenshotGallery, CommandPalette, FindInThread, SystemResourcesView } from './appLazyPanels';
+import { isTextEntryElement } from './utils/isTextEntryElement';
 
 function AppContent({ serverControl }) {
   const [showWorkspaceStart, setShowWorkspaceStart] = useState(false);
