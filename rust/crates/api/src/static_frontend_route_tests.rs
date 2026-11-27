@@ -478,3 +478,75 @@ async fn precompressed_assets_are_served_by_accepted_encoding_and_plain_otherwis
         ]
     );
 }
+
+#[tokio::test]
+async fn compressed_variants_leave_html_policy_and_fallbacks_unchanged() {
+    let fixture = Fixture::new();
+    let dist = fixture.root.path().join("frontend/dist");
+    std::fs::write(dist.join("index.html.br"), b"synthetic-index-brotli").unwrap();
+    std::fs::write(dist.join("index.html.gz"), b"synthetic-index-gzip").unwrap();
+    let mut seen = Vec::new();
+    for path in [
+        "/",
+        "/index.html",
+        "/some/client/route",
+        "/assets/missing.js",
+    ] {
+        let response = fixture
+            .router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header("accept-encoding", "br, gzip")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        seen.push((
+            path,
+            status,
+            header(&headers, "content-encoding").map(str::to_owned),
+            header(&headers, "cache-control").map(str::to_owned),
+            String::from_utf8_lossy(&bytes).contains("Trusted synthetic app"),
+        ));
+    }
+    let no_store = Some("no-cache, no-store, must-revalidate".to_owned());
+    assert_eq!(
+        seen,
+        vec![
+            (
+                "/",
+                StatusCode::OK,
+                Some("br".into()),
+                no_store.clone(),
+                false
+            ),
+            (
+                "/index.html",
+                StatusCode::OK,
+                Some("br".into()),
+                no_store.clone(),
+                false
+            ),
+            (
+                "/some/client/route",
+                StatusCode::NOT_FOUND,
+                None,
+                no_store,
+                true
+            ),
+            (
+                "/assets/missing.js",
+                StatusCode::NOT_FOUND,
+                None,
+                None,
+                false
+            ),
+        ]
+    );
+}
