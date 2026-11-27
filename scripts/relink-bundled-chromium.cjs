@@ -66,7 +66,8 @@ if (require.main === module) {
   }
   const { relinked, savedBytes } = relinkSymlinks(source, bundled);
   if (relinked > 0) {
-    execFileSync('codesign', ['--force', '--sign', '-', app], { stdio: 'inherit' });
+    // `runtime` keeps the hardened-runtime flag the bundler sets on its ad-hoc signature.
+    execFileSync('codesign', ['--force', '--sign', '-', '--options', 'runtime', app], { stdio: 'inherit' });
   }
   console.log(`Restored ${relinked} Chromium symlinks in ${app}, saving ${(savedBytes / 1048576).toFixed(0)} MB`);
 }
