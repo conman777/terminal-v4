@@ -4,12 +4,15 @@
 //! one results message. Runs are saved in the data directory and resume after a restart.
 //! See docs/features/ORCHESTRA.md.
 
+mod cleanup;
 mod git;
 mod plan;
 mod run;
 #[cfg(test)]
 mod tests;
 mod text;
+
+pub(crate) use cleanup::remove_merged_leftovers;
 
 use crate::{auth::AuthenticatedUser, state::AppState, ApiError};
 use async_trait::async_trait;

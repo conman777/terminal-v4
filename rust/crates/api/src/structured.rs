@@ -6747,6 +6747,7 @@ impl StructuredSessionManager {
             fs::remove_file(&path).map_err(|error| error.to_string())?;
         }
         self.storage_cursors().remove(&path);
+        turn_changes::remove_journal(&self.inner.config.data_dir, user_id, id);
         state.generation = state.generation.saturating_add(1);
         state.process = None;
         self.inner.sessions.lock().await.remove(id);
@@ -9928,6 +9929,49 @@ mod tests {
 
         let sessions = manager.list_sessions("user1").await.unwrap();
         assert!(sessions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn deleting_a_session_removes_its_turn_changes_and_keeps_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = StructuredSessionManager::new(AppConfig {
+            data_dir: dir.path().to_path_buf(),
+            ..Default::default()
+        });
+        let cwd = std::env::temp_dir();
+        let doomed = manager
+            .create_session("user1", cwd.to_str().unwrap(), Some("claude"), None, None)
+            .await
+            .unwrap();
+        let kept = manager
+            .create_session("user1", cwd.to_str().unwrap(), Some("claude"), None, None)
+            .await
+            .unwrap();
+        let journals: Vec<_> = [&doomed.id, &kept.id]
+            .into_iter()
+            .map(|id| {
+                let path = dir
+                    .path()
+                    .join("structured-turn-changes")
+                    .join(hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
+                        b"user1",
+                    )))
+                    .join(format!("{id}.json"));
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, b"{}").unwrap();
+                path
+            })
+            .collect();
+
+        manager.delete_session("user1", &doomed.id).await.unwrap();
+
+        assert_eq!(
+            journals
+                .iter()
+                .map(|path| path.exists())
+                .collect::<Vec<_>>(),
+            [false, true]
+        );
     }
 
     #[tokio::test]

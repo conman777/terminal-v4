@@ -12,9 +12,12 @@ use uuid::Uuid;
 mod cron;
 #[path = "workspace_tasks/delivery.rs"]
 mod delivery;
+#[path = "workspace_tasks/retention.rs"]
+mod retention;
 #[path = "workspace_tasks/schedule_change.rs"]
 mod schedule_change;
 pub use delivery::{DeliveryState, DeliveryStatus, DeliveryTarget};
+pub(crate) use retention::prune_history as prune_finished_history;
 #[cfg(test)]
 use schedule_change::ReviewedScheduleChange;
 pub(crate) use schedule_change::{

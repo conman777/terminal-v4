@@ -86,6 +86,16 @@ fn journal_path(data_dir: &Path, user_id: &str, session_id: &str) -> PathBuf {
         .join(format!("{}.json", sanitize_identifier(session_id)))
 }
 
+/// Forgets the recorded changes of a deleted conversation.
+pub(crate) fn remove_journal(data_dir: &Path, user_id: &str, session_id: &str) {
+    let path = journal_path(data_dir, user_id, session_id);
+    if let Err(error) = std::fs::remove_file(&path) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(%error, "Cannot remove the turn changes of a deleted conversation");
+        }
+    }
+}
+
 fn read_journal(path: &Path) -> Journal {
     std::fs::read(path)
         .ok()
@@ -468,6 +478,32 @@ mod tests {
         assert_eq!(
             manager.turn_changes("intruder", &session.id).await.unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn removing_a_journal_leaves_other_conversations_and_accounts_alone() {
+        let data = tempfile::tempdir().unwrap();
+        let keep = [("owner", "ss-keep"), ("other", "ss-gone")];
+        for (owner, session) in [("owner", "ss-gone"), keep[0], keep[1]] {
+            write_journal(
+                &journal_path(data.path(), owner, session),
+                &Journal::default(),
+            )
+            .unwrap();
+        }
+
+        remove_journal(data.path(), "owner", "ss-gone");
+        remove_journal(data.path(), "owner", "ss-never-existed");
+
+        assert_eq!(
+            [("owner", "ss-gone"), keep[0], keep[1]].map(|(owner, session)| journal_path(
+                data.path(),
+                owner,
+                session
+            )
+            .exists()),
+            [false, true, true]
         );
     }
 }

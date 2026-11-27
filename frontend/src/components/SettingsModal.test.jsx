@@ -285,7 +285,7 @@ describe('SettingsModal', () => {
       within(within(nav).getByRole('group', { name: 'Diagnostics' }))
         .getAllByRole('button')
         .map(btn => btn.textContent)
-    ).toEqual(['Usage', 'Setup check']);
+    ).toEqual(['Usage', 'Storage', 'Setup check']);
   });
 
   it('filters settings navigation live by section label or group name', () => {

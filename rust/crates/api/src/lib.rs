@@ -56,6 +56,7 @@ mod session_search;
 mod state;
 #[cfg(test)]
 mod static_frontend_route_tests;
+mod storage;
 mod structured;
 mod structured_share;
 mod system_rebuild;
@@ -143,6 +144,7 @@ pub fn start_services(state: &AppState) {
     device_relay::start(state);
     telegram_gateway::start_workers(state);
     orchestra::start(state);
+    storage::start(state);
     tokio::task::spawn_blocking(|| {
         let removed = v4_agent::reap_leftover_execution_containers();
         if removed > 0 {
@@ -308,6 +310,7 @@ pub fn app(state: AppState) -> Router {
         .merge(workspace_pull_request::routes())
         .merge(open_in_editor::routes())
         .merge(system_doctor::routes())
+        .merge(storage::routes())
         .merge(workspace_files::routes())
         .merge(workspace_ideas::routes())
         .merge(workspace_scripts::routes())
