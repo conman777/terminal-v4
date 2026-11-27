@@ -6,8 +6,8 @@
   "build": {
     "frontendDist": "../../../frontend/dist",
     "devUrl": "http://localhost:3030",
-    "beforeBuildCommand": "node ../../scripts/prepare-browser-runtime.cjs && cargo build --release -p terminal-v4-api --manifest-path ../../rust/Cargo.toml",
-    "beforeDevCommand": "node ../../scripts/prepare-browser-runtime.cjs && cargo build -p terminal-v4-api --manifest-path ../../rust/Cargo.toml",
+    "beforeBuildCommand": "node ../../scripts/prepare-browser-runtime.cjs && node ../../scripts/prepare-desktop-resources.cjs && cargo build --release -p terminal-v4-api --manifest-path ../../rust/Cargo.toml",
+    "beforeDevCommand": "node ../../scripts/prepare-browser-runtime.cjs && node ../../scripts/prepare-desktop-resources.cjs && cargo build -p terminal-v4-api --manifest-path ../../rust/Cargo.toml",
     "beforeBundleCommand": "node ../../scripts/prepare-browser-runtime.cjs"
   },
   "app": {
@@ -33,7 +33,7 @@
       "../../../frontend/dist/": "frontend/dist/",
       "../../../scripts/provider-rewind-claude.mjs": "scripts/provider-rewind-claude.mjs",
       "../../../scripts/tailscale-local-proxy.mjs": "scripts/tailscale-local-proxy.mjs",
-      "../../../node_modules/": "node_modules/",
+      "resources/node_modules/": "node_modules/",
       "../../../.runtime/browser/": "browser-runtime/"
     }
   }

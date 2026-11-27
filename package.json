@@ -30,7 +30,8 @@
     "desktop:predev": "npm run browser:install && npm --prefix frontend run build",
     "desktop:dev": "npm run desktop:install && npm run desktop:prepare && npm run desktop:predev && npm --prefix desktop/tauri run tauri dev -- --no-dev-server-wait",
     "desktop:build": "npm run desktop:install && npm run desktop:prepare && npm run desktop:predev && npm --prefix desktop/tauri run tauri build",
-    "test:providers": "node --test scripts/provider-metadata.test.mjs"
+    "test:providers": "node --test scripts/provider-metadata.test.mjs",
+    "test:desktop-resources": "node --test scripts/prepare-desktop-resources.test.cjs"
   },
   "keywords": [],
   "author": "",
