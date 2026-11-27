@@ -15,8 +15,7 @@ import { formatBinding, loadBindings } from './utils/keybindings';
 import { isCompanionSession } from './utils/sidebarSessionScope';
 import { projectNameFromPath } from './utils/projectBadge';
 import { projectFileReference } from './utils/projectFileReference';
-import { useCallback, useEffect, useState, useRef, useMemo, lazy, Suspense, useSyncExternalStore } from 'react';
-import { TerminalMicButton } from './components/TerminalMicButton';
+import { useCallback, useEffect, useState, useRef, useMemo, Suspense, useSyncExternalStore } from 'react';
 import { SplitPaneContainer } from './components/SplitPaneContainer';
 // SessionTabBar is now rendered inside Header
 import ThreadsSidebar from './components/ThreadsSidebar';
@@ -233,10 +232,8 @@ function AppContent({ serverControl }) {
     sessions,
     activeSessionId,
     activeSessions,
-    inactiveSessions,
     loadingSessions,
     sessionLoadError,
-    restoringSessionId,
     projectInfo,
     createSession,
     createStructuredSession,
@@ -261,7 +258,7 @@ function AppContent({ serverControl }) {
   } = useTerminalSession();
 
   const {
-    recentFolders, pinnedFolders, addRecentFolder, pinFolder, unpinFolder,
+    recentFolders, addRecentFolder,
     projects, projectsLoading, addScanFolder,
     sidebarProjects, addSidebarProject, removeSidebarProject,
   } = useFolders();
@@ -307,14 +304,8 @@ function AppContent({ serverControl }) {
     startDragging,
     updateSplitPosition,
     stopDragging,
-    setIsDragging,
     desktops,
     activeDesktopId,
-    createDesktop,
-    switchDesktop,
-    deleteDesktop,
-    renameDesktop,
-    moveSessionToDesktop,
     addSessionToDesktop,
   } = usePaneLayout();
   const historyPaneScope = useRef(null);
@@ -345,9 +336,6 @@ function AppContent({ serverControl }) {
   const {
     previewUrl,
     showPreview,
-    previewMode,
-    pipPosition,
-    pipSize,
     handleUrlDetected,
     handlePreviewClose,
     handlePreviewUrlChange,
@@ -476,7 +464,7 @@ function AppContent({ serverControl }) {
   const viewportChromeHeight = isMobile || (touchDesktopViewport && viewportOffsetTop > 0) ? 0 : 44;
   const viewportHeight = measuredViewportHeight ? Math.max(0, measuredViewportHeight - viewportChromeHeight) : measuredViewportHeight;
   useMobileInputZoomLock(isMobile && isMobileTextEntryFocused);
-  const { isCollapsed: isNavCollapsed, handleScroll: handleScrollDirection, reset: resetScrollDirection } = useScrollDirection();
+  const { isCollapsed: isNavCollapsed, reset: resetScrollDirection } = useScrollDirection();
   const terminalFontSizeStorageKey = isMobile ? 'terminalFontSizeMobile' : 'terminalFontSizeDesktop';
 
   const activeClaudeSession = useMemo(() => (
@@ -509,25 +497,6 @@ function AppContent({ serverControl }) {
     return session?.id || null;
   }, [activeSessions, isMobile, effectiveMobileIndex]);
 
-  const mobileKeybarSessionId = useMemo(() => {
-    if (!isMobile) return activeSessionId;
-
-    if (mobileView === 'claude') {
-      return activeClaudeSession?.id || activeSessionId || mobileVisibleSessionId;
-    }
-    if (mobileView === 'terminal') {
-      return mobileVisibleSessionId || activeSessionId || activeClaudeSession?.id || null;
-    }
-
-    return activeSessionId || mobileVisibleSessionId || activeClaudeSession?.id || null;
-  }, [
-    activeClaudeSession?.id,
-    activeSessionId,
-    isMobile,
-    mobileView,
-    mobileVisibleSessionId
-  ]);
-
   // Handle mobile view change - when switching to terminal, jump to active terminal
   const handleMobileViewChange = useCallback((view) => {
     const normalizedView = view === 'preview' || view === 'claude' || view === 'terminal'
@@ -556,13 +525,6 @@ function AppContent({ serverControl }) {
       }
     });
   };
-
-  const handleMobileViewportStateChange = useCallback((atBottom) => {
-    mobileViewportAtBottomRef.current = atBottom;
-    if (atBottom) {
-      resetScrollDirection();
-    }
-  }, [resetScrollDirection]);
 
   useEffect(() => {
     if (!isMobile || typeof window === 'undefined' || typeof document === 'undefined') {
@@ -615,16 +577,6 @@ function AppContent({ serverControl }) {
   }, [resetScrollDirection, shouldKeepMobileHeaderVisible]);
 
   // Wrap scroll handler to prevent header collapse when keybar is open or in preview mode
-  const handleScrollDirectionSafe = useCallback((direction) => {
-    // Don't collapse header when the user is actively entering text or the keybar/preview needs controls visible.
-    if (shouldKeepMobileHeaderVisible) {
-      return;
-    }
-    if (mobileViewportAtBottomRef.current && direction === 'down') {
-      return;
-    }
-    handleScrollDirection(direction);
-  }, [handleScrollDirection, shouldKeepMobileHeaderVisible]);
 
   // Toggle keybar and reset header collapse when opening
   const handleToggleKeybar = useCallback(() => {
@@ -845,10 +797,6 @@ function AppContent({ serverControl }) {
     [desktopOrderedSessions]
   );
 
-  const handleReorderSessions = useCallback((newOrder) => {
-    setTabOrder(newOrder);
-  }, []);
-
   // Reset header collapse when switching mobile views
   useEffect(() => {
     mobileViewportAtBottomRef.current = true;
@@ -891,7 +839,7 @@ function AppContent({ serverControl }) {
   }, [activeSessionId, sessionActivity, markSessionActivity]);
 
   // Settings loaded from server (with localStorage fallback)
-  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [, setSettingsLoaded] = useState(false);
 
   // Sidebar collapsed state (synced with server)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
@@ -1150,13 +1098,6 @@ function AppContent({ serverControl }) {
     setShowPreview(false);
     if (isMobile) setMobileView('terminal');
   }, [cancelHistoryNavigation, focusPane, setPaneSession, legacyLayout, selectSession, setShowPreview, visibleDesktopSessions, fullscreenPaneId, toggleFullscreen, isMobile]);
-
-  const handleRestoreSession = useCallback(async (sessionId) => {
-    const result = await restoreSession(sessionId);
-    if (result?.isCurrent?.() === false) return;
-    addSessionToDesktop(sessionId);
-    setShowPreview(false);
-  }, [restoreSession, addSessionToDesktop, setShowPreview]);
 
   const handleSelectHistorySession = useCallback(async (sessionId, paneId = fullscreenPaneId || legacyLayout.activePaneId) => {
     cancelHistoryNavigation();
@@ -1609,13 +1550,6 @@ function AppContent({ serverControl }) {
   }, [activeSessionId, navigateSession]);
 
   // Handle mobile terminal carousel index change - sync with activeSessionId
-  const handleMobileTerminalIndexChange = useCallback((newIndex) => {
-    setMobileTerminalIndex(newIndex);
-    // Update activeSessionId to match the carousel selection
-    if (activeSessions[newIndex]) {
-      selectSession(activeSessions[newIndex].id);
-    }
-  }, [activeSessions, selectSession]);
 
   // Sync carousel index when activeSessionId changes (e.g., from header dropdown)
   useEffect(() => {

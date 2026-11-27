@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import App from './App';
 import { installSelectionPaneR1Fixture, R1 } from './test/selectionPaneR1Fixture';
 import { getEnvironmentStorage } from './utils/remoteEnvironments';
@@ -22,11 +22,6 @@ vi.mock('./components/PreviewPanel', () => ({
   PreviewPanel: ({ url, onClose }) => <section aria-label="Preview panel"><input aria-label="Preview location" defaultValue={url} /><button onClick={onClose}>Close Preview</button></section>,
 }));
 
-const profiles = [
-  { width: 1440, touch: false }, { width: 800, touch: false },
-  { width: 1024, touch: true }, { width: 390, touch: true },
-];
-const draft = 'Synthetic unsent new-task draft retained through Resources';
 let fixture;
 let priorViewport;
 
@@ -55,12 +50,6 @@ async function openWorkspace({ width, touch }, withPreview = false) {
   return view;
 }
 
-async function openSettings(width) {
-  if (width <= 768) fireEvent.click(screen.getByRole('button', { name: 'Menu', exact: true }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Settings', exact: true }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Show system resources', exact: true }));
-  await screen.findByRole('button', { name: 'Back to workspace', exact: true });
-}
 
 
 describe('Mobile Preview retention and tablet keyboard geometry', () => {

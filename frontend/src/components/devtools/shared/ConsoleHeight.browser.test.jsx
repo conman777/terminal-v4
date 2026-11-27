@@ -192,7 +192,6 @@ describe.runIf(process.env.E2E_CONSOLE_HEIGHT === '1')('live DevToolsPanel bound
   }
 
   async function pauseReader(page) {
-    const viewer = page.locator('.log-viewer');
     await revealReader(page);
     const visible = (await geometry(page)).viewer.visible;
     await page.mouse.move((visible.left + visible.right) / 2, (visible.top + visible.bottom) / 2);

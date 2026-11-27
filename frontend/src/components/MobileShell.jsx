@@ -123,7 +123,7 @@ function MobileShellContent({
 }) {
   const [connectionState, setConnectionState] = useState('connecting');
   const [cwdSnapshot, setCwdSnapshot] = useState(null);
-  const [refreshToken, setRefreshToken] = useState(0);
+  const [refreshToken] = useState(0);
   const [composerSubmitting, setComposerSubmitting] = useState(false);
   const [planMode, setPlanMode] = useState(false);
   const threadStartRequestRef = useRef(null);

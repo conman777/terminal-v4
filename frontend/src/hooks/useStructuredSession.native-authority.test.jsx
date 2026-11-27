@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ports, resetFixture, cleanFixture, SESSION, A, L1, R1, snapshot, intent, accepted, response, Socket } from '../test/userImagesJoinFixture';
+import { ports, resetFixture, cleanFixture, SESSION, A, L1, snapshot, intent, accepted, response, Socket } from '../test/userImagesJoinFixture';
 vi.mock('../utils/api', () => ({ apiFetch: vi.fn() }));
 vi.mock('../utils/windowActivity', () => ({ isWindowActive: () => true, subscribeWindowActivity: () => () => {} }));
 vi.mock('../utils/userImageDraftStore', () => ({ createUserImageDraftStore: (...args) => ports.nativeFactory(...args) }));

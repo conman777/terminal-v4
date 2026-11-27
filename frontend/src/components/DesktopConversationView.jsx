@@ -565,26 +565,6 @@ function extractLatestAssistantReplyFromRawTranscript(content) {
   return latestBlock.slice(-10).join('\n').trim();
 }
 
-function shouldHideMirrorScreenSnapshot(snapshot, aiType) {
-  if (typeof snapshot !== 'string' || !snapshot.trim()) return false;
-
-  const squashed = compactText(snapshot);
-  if (aiType === 'claude') {
-    return looksLikeClaudeDashboardLine(snapshot, squashed)
-      || squashed.includes('claudecodev')
-      || squashed.includes('claudemax')
-      || squashed.includes('found1settingsissue')
-      || squashed.includes('claude.aiconnectorneedsauth');
-  }
-
-  if (aiType === 'codex') {
-    return looksLikeCodexStartupLine(snapshot, squashed)
-      || squashed.includes('tip:new2xrationlimitsuntil');
-  }
-
-  return false;
-}
-
 function normalizeClaudeAssistantLine(line) {
   let normalized = line
     .replace(/^MCP server failed \(\/mcp\)\. Open Terminal Panel for details\.\s*/i, '')
@@ -1004,11 +984,9 @@ export function DesktopConversationView({
       : null);
   const shouldCaptureRawKeyboard = allowPromptKeyboardCapture && showTerminalMirror && Boolean(interactivePrompt);
   const showInteractivePromptBlock = Boolean(interactivePrompt && interactivePrompt.actions?.length > 0);
-  const shouldShowMirrorScreen = false;
   const displayTurns = isStructured ? [] : visibleTurns;
   const activityTurns = isStructured ? [] : displayTurns.filter((turn) => turn.role === 'assistant_activity');
   const conversationTurns = isStructured ? [] : displayTurns.filter((turn) => turn.role !== 'assistant_activity');
-  const isConnected = connectionState === 'online';
   const isOffline = connectionState === 'offline';
   const statusLabel = getStatusLabel({
     interactivePrompt,
@@ -1110,7 +1088,6 @@ export function DesktopConversationView({
     showScrollBtn,
     handleScroll,
     jumpToBottom,
-    markShouldStickToBottom,
   } = useConversationScroll({
     deps: [turns, structuredMessages, structuredToolCalls, pendingApproval, browserApprovals, isStreaming],
     followBehavior: 'auto',

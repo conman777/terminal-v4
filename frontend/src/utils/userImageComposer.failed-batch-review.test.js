@@ -1,7 +1,7 @@
 // UNAPPLIED: real controller/facade; explicit authored native port snapshots.
 import { waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ports, resetFixture, cleanFixture, controllerOptions, snapshot, file, A, B, L1, L2, CATALOG, response } from '../test/userImagesJoinFixture';
+import { ports, resetFixture, cleanFixture, controllerOptions, snapshot, file, B, L1, L2, CATALOG, response } from '../test/userImagesJoinFixture';
 vi.mock('./userImageDraftStore', () => ({ createUserImageDraftStore: (...args) => ports.nativeFactory(...args) }));
 vi.mock('./api', () => ({ apiFetch: vi.fn() }));
 import { apiFetch } from './api';

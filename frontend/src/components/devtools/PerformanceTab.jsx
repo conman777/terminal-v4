@@ -1,5 +1,5 @@
 import { resolveWebSocketUrl } from '../../utils/apiBase';
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { MetricCard } from './shared/MetricCard';
 import { apiFetch } from '../../utils/api';
 import { getAccessToken } from '../../utils/auth';

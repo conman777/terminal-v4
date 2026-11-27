@@ -23,7 +23,7 @@ export function SessionTabBar({
   onSetSessionAiType,
 }) {
   const [contextMenu, setContextMenu] = useState(null);
-  const [draggedId, setDraggedId] = useState(null);
+  const [, setDraggedId] = useState(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
   const tabBarRef = useRef(null);

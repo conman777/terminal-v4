@@ -11,7 +11,6 @@ import { resetPullRequestMentionCache } from '../hooks/useCurrentPullRequest';
 const terminals = new Map();
 let pullRequest = null;
 let lastStatusBarProps = null;
-const noop = () => Promise.resolve({});
 
 const sessionApi = vi.hoisted(() => {
   const noop = () => Promise.resolve({});

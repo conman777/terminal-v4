@@ -65,7 +65,6 @@ afterAll(async () => {
 });
 
 const titles = page => page.locator('.threads-recent .threads-session-topic').allTextContents();
-const mobileTitles = page => page.locator('.md-thread-row .thread-item-title-modern').allTextContents();
 const noOverflow = page => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
 
 describe('thread reordering in a real browser', () => {

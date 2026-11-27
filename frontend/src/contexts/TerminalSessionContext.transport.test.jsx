@@ -1,4 +1,3 @@
-import React from 'react';
 import {it,expect,vi,beforeEach} from 'vitest';
 import {renderHook,act,waitFor} from '@testing-library/react';
 import {TerminalSessionProvider,useTerminalSession} from './TerminalSessionContext.jsx';
