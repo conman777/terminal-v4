@@ -31,9 +31,12 @@ const BATCH_TIME_MS: u64 = 16;
 /// cannot grow a session (or its journal rewrite) without limit.
 const MAX_HISTORY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_HISTORY_EVENTS: usize = 10_000;
-/// Output batches rewrite the whole journal, so they are coalesced to at most
-/// one write per interval. Close, suspend and shutdown always write at once.
+/// Output batches are coalesced to at most one journal write per interval.
+/// Close, suspend and shutdown always write at once.
 const PERSIST_MIN_INTERVAL: Duration = Duration::from_millis(250);
+/// New output is appended to a `<id>.log` beside the journal snapshot; once the
+/// log grows past this the next write compacts it into a fresh snapshot.
+const JOURNAL_COMPACT_BYTES: usize = 512 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct TerminalCreateOptions {
@@ -203,6 +206,16 @@ struct LiveSession {
 struct PersistState {
     last_write: Option<std::time::Instant>,
     trailing_scheduled: bool,
+    /// What this process knows is on disk. None until a full snapshot is written.
+    tail: Option<JournalTail>,
+}
+
+struct JournalTail {
+    /// Highest output sequence in the snapshot or its log.
+    seq: i64,
+    log_bytes: usize,
+    /// Fingerprint of everything in the snapshot except history.
+    metadata: String,
 }
 
 #[derive(Clone)]
@@ -1814,7 +1827,7 @@ impl TerminalManager {
         let since_last_write = persist.last_write.map(|at| at.elapsed());
         let Some(elapsed) = since_last_write.filter(|elapsed| *elapsed < PERSIST_MIN_INTERVAL)
         else {
-            return write_session_snapshot(&self.inner.config, session, &mut persist).await;
+            return write_session_output(&self.inner.config, session, &mut persist).await;
         };
         if !persist.trailing_scheduled {
             persist.trailing_scheduled = true;
@@ -1833,7 +1846,7 @@ impl TerminalManager {
                     return;
                 }
                 if let Err(error) =
-                    write_session_snapshot(&manager.inner.config, &session, &mut persist).await
+                    write_session_output(&manager.inner.config, &session, &mut persist).await
                 {
                     tracing::warn!(%error, "Terminal history could not be saved");
                 }
@@ -2741,37 +2754,203 @@ async fn persist_session_state(
     write_session_snapshot(config, session, &mut persist).await
 }
 
+fn stored_from_state(state: &LiveSessionState) -> StoredTerminalSession {
+    StoredTerminalSession {
+        id: state.id.clone(),
+        title: state.title.clone(),
+        shell: state.shell.clone(),
+        cwd: state.cwd.clone(),
+        created_at: state.created_at.clone(),
+        updated_at: state.updated_at.clone(),
+        history: state.history.clone(),
+        uses_tmux: state.uses_tmux,
+        sandbox: state.sandbox.clone(),
+        thread: state.thread.clone(),
+    }
+}
+
+fn journal_metadata(state: &LiveSessionState) -> String {
+    serde_json::to_string(&(
+        &state.title,
+        &state.shell,
+        &state.cwd,
+        state.uses_tmux,
+        &state.sandbox,
+        &state.thread,
+    ))
+    .unwrap_or_default()
+}
+
+fn last_seq(history: &[TerminalStreamEvent]) -> i64 {
+    history
+        .iter()
+        .filter_map(|event| event.seq)
+        .max()
+        .unwrap_or(0)
+}
+
 /// The caller holds the session's persist lock. Serialization and file I/O run
-/// on the blocking pool so output bursts never stall an async worker.
+/// on the blocking pool so output bursts never stall an async worker. This
+/// writes a full snapshot, which also compacts any appended log.
 async fn write_session_snapshot(
     config: &AppConfig,
     session: &Arc<LiveSession>,
     persist: &mut PersistState,
 ) -> Result<(), String> {
-    let (user_id, stored) = {
+    let (user_id, stored, metadata) = {
         let state = session.state.lock().await;
         (
             state.user_id.clone(),
-            StoredTerminalSession {
-                id: state.id.clone(),
-                title: state.title.clone(),
-                shell: state.shell.clone(),
-                cwd: state.cwd.clone(),
-                created_at: state.created_at.clone(),
-                updated_at: state.updated_at.clone(),
-                history: state.history.clone(),
-                uses_tmux: state.uses_tmux,
-                sandbox: state.sandbox.clone(),
-                thread: state.thread.clone(),
-            },
+            stored_from_state(&state),
+            journal_metadata(&state),
         )
     };
+    let seq = last_seq(&stored.history);
     let config = config.clone();
     tokio::task::spawn_blocking(move || save_persisted_session(&config, &user_id, &stored))
         .await
         .map_err(|error| format!("Terminal journal write was interrupted: {error}"))??;
+    persist.tail = Some(JournalTail {
+        seq,
+        log_bytes: 0,
+        metadata,
+    });
     persist.last_write = Some(std::time::Instant::now());
     Ok(())
+}
+
+/// Persists output produced since the last write by appending it to the
+/// journal's log instead of rewriting the whole snapshot. Falls back to a full
+/// snapshot when none is known to be on disk, when session metadata changed, or
+/// when the log is due for compaction. The caller holds the persist lock.
+async fn write_session_output(
+    config: &AppConfig,
+    session: &Arc<LiveSession>,
+    persist: &mut PersistState,
+) -> Result<(), String> {
+    if session.delete_requested.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let Some(tail) = persist.tail.as_ref() else {
+        return write_session_snapshot(config, session, persist).await;
+    };
+    if tail.log_bytes >= JOURNAL_COMPACT_BYTES {
+        return write_session_snapshot(config, session, persist).await;
+    }
+    let (user_id, id, delta, updated_at, metadata) = {
+        let state = session.state.lock().await;
+        let mut delta: Vec<TerminalStreamEvent> = state
+            .history
+            .iter()
+            .rev()
+            .take_while(|event| event.seq.is_some_and(|seq| seq > tail.seq))
+            .cloned()
+            .collect();
+        delta.reverse();
+        (
+            state.user_id.clone(),
+            state.id.clone(),
+            delta,
+            state.updated_at.clone(),
+            journal_metadata(&state),
+        )
+    };
+    if metadata != tail.metadata {
+        return write_session_snapshot(config, session, persist).await;
+    }
+    let Some(newest) = delta.last().and_then(|event| event.seq) else {
+        persist.last_write = Some(std::time::Instant::now());
+        return Ok(());
+    };
+    let config = config.clone();
+    let written = tokio::task::spawn_blocking(move || {
+        append_persisted_events(&config, &user_id, &id, &delta, &updated_at)
+    })
+    .await
+    .map_err(|error| format!("Terminal journal write was interrupted: {error}"))??;
+    if let Some(tail) = persist.tail.as_mut() {
+        tail.seq = newest;
+        tail.log_bytes += written;
+    }
+    persist.last_write = Some(std::time::Instant::now());
+    Ok(())
+}
+
+fn journal_path(sessions_dir: &Path, id: &str) -> PathBuf {
+    sessions_dir.join(format!("{id}.json"))
+}
+
+fn journal_log_path(sessions_dir: &Path, id: &str) -> PathBuf {
+    sessions_dir.join(format!("{id}.log"))
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JournalDelta {
+    event: TerminalStreamEvent,
+    updated_at: Option<String>,
+}
+
+/// Appends events to the journal's log. Each line stands alone, so a torn last
+/// line from a crash loses only that line. Returns the bytes written.
+fn append_persisted_events(
+    config: &AppConfig,
+    user_id: &str,
+    session_id: &str,
+    events: &[TerminalStreamEvent],
+    updated_at: &str,
+) -> Result<usize, String> {
+    let dir = sessions_dir(config, user_id)?;
+    let path = journal_log_path(&dir, &sanitize_id(session_id)?);
+    let mut lines = Vec::new();
+    for (index, event) in events.iter().enumerate() {
+        let delta = JournalDelta {
+            event: event.clone(),
+            updated_at: (index + 1 == events.len()).then(|| updated_at.to_string()),
+        };
+        serde_json::to_writer(&mut lines, &delta).map_err(|error| error.to_string())?;
+        lines.push(b'\n');
+    }
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|error| error.to_string())?;
+    file.write_all(&lines).map_err(|error| error.to_string())?;
+    Ok(lines.len())
+}
+
+/// Replays the log over a snapshot. Lines at or below the snapshot's last
+/// sequence (left by a crash between compaction steps) and unreadable lines
+/// are skipped.
+fn apply_journal_log(session: &mut StoredTerminalSession, log: &[u8]) {
+    let mut newest = last_seq(&session.history);
+    for line in log.split(|byte| *byte == b'\n') {
+        let Ok(delta) = serde_json::from_slice::<JournalDelta>(line) else {
+            continue;
+        };
+        let Some(seq) = delta.event.seq.filter(|seq| *seq > newest) else {
+            continue;
+        };
+        newest = seq;
+        session.history.push(delta.event);
+        if let Some(updated_at) = delta.updated_at {
+            session.updated_at = updated_at;
+        }
+    }
+    trim_history(&mut session.history);
+}
+
+fn read_journal(sessions_dir: &Path, id: &str) -> Result<StoredTerminalSession, String> {
+    let contents =
+        fs::read_to_string(journal_path(sessions_dir, id)).map_err(|error| error.to_string())?;
+    let mut session = serde_json::from_str::<StoredTerminalSession>(&contents)
+        .map_err(|error| error.to_string())?;
+    ensure_history_sequences(&mut session.history);
+    if let Ok(log) = fs::read(journal_log_path(sessions_dir, id)) {
+        apply_journal_log(&mut session, &log);
+    }
+    Ok(session)
 }
 
 fn save_persisted_session(
@@ -2793,7 +2972,11 @@ fn save_persisted_session(
     fs::rename(&staged, path).map_err(|error| {
         let _ = fs::remove_file(&staged);
         error.to_string()
-    })
+    })?;
+    // The snapshot now holds everything the log did. A crash before this
+    // removal is harmless: replay skips lines the snapshot already contains.
+    let _ = fs::remove_file(journal_log_path(&sessions_dir, &id));
+    Ok(())
 }
 
 fn load_persisted_sessions(
@@ -2812,15 +2995,12 @@ fn load_persisted_sessions(
         if !path.is_file() || path.extension().and_then(|value| value.to_str()) != Some("json") {
             continue;
         }
-        let contents = match fs::read_to_string(&path) {
-            Ok(contents) => contents,
-            Err(_) => continue,
+        let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
         };
-        let mut session = match serde_json::from_str::<StoredTerminalSession>(&contents) {
-            Ok(session) => session,
-            Err(_) => continue,
+        let Ok(session) = read_journal(&sessions_dir, id) else {
+            continue;
         };
-        ensure_history_sequences(&mut session.history);
         sessions.push(session);
     }
     Ok(sessions)
@@ -2831,15 +3011,12 @@ fn load_persisted_session(
     user_id: &str,
     session_id: &str,
 ) -> Result<Option<StoredTerminalSession>, String> {
-    let path = sessions_dir(config, user_id)?.join(format!("{}.json", sanitize_id(session_id)?));
-    if !path.exists() {
+    let sessions_dir = sessions_dir(config, user_id)?;
+    let id = sanitize_id(session_id)?;
+    if !journal_path(&sessions_dir, &id).exists() {
         return Ok(None);
     }
-    let contents = fs::read_to_string(path).map_err(|error| error.to_string())?;
-    let mut session = serde_json::from_str::<StoredTerminalSession>(&contents)
-        .map_err(|error| error.to_string())?;
-    ensure_history_sequences(&mut session.history);
-    Ok(Some(session))
+    read_journal(&sessions_dir, &id).map(Some)
 }
 
 fn delete_persisted_session(
@@ -2847,11 +3024,15 @@ fn delete_persisted_session(
     user_id: &str,
     session_id: &str,
 ) -> Result<bool, String> {
-    let path = sessions_dir(config, user_id)?.join(format!("{}.json", sanitize_id(session_id)?));
+    let sessions_dir = sessions_dir(config, user_id)?;
+    let id = sanitize_id(session_id)?;
+    let path = journal_path(&sessions_dir, &id);
     if !path.exists() {
+        let _ = fs::remove_file(journal_log_path(&sessions_dir, &id));
         return Ok(false);
     }
     fs::remove_file(path).map_err(|error| error.to_string())?;
+    let _ = fs::remove_file(journal_log_path(&sessions_dir, &id));
     Ok(true)
 }
 
@@ -3405,6 +3586,270 @@ mod tests {
                 vec!["atomic-journal.json".to_string()],
                 vec![event("second", 2)]
             )
+        );
+    }
+
+    fn journal_fixture(history: Vec<super::TerminalStreamEvent>) -> super::StoredTerminalSession {
+        super::StoredTerminalSession {
+            id: "appended-journal".into(),
+            title: "t".into(),
+            shell: "/bin/sh".into(),
+            cwd: "/".into(),
+            created_at: "created".into(),
+            updated_at: "snapshot-time".into(),
+            history,
+            uses_tmux: false,
+            sandbox: None,
+            thread: None,
+        }
+    }
+
+    fn journal_config(folder: &tempfile::TempDir) -> super::AppConfig {
+        super::AppConfig {
+            data_dir: folder.path().to_path_buf(),
+            ..Default::default()
+        }
+    }
+
+    fn journal_files(config: &super::AppConfig) -> Vec<String> {
+        let dir = super::sessions_dir(config, "owner").unwrap();
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn load_journal(config: &super::AppConfig) -> super::StoredTerminalSession {
+        super::load_persisted_session(config, "owner", "appended-journal")
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn appended_output_is_replayed_over_the_snapshot_without_rewriting_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = journal_config(&folder);
+        let stored = journal_fixture(vec![event("one", 1), event("two", 2)]);
+        super::save_persisted_session(&config, "owner", &stored).unwrap();
+        let dir = super::sessions_dir(&config, "owner").unwrap();
+        let snapshot = std::fs::read(dir.join("appended-journal.json")).unwrap();
+        let written = super::append_persisted_events(
+            &config,
+            "owner",
+            "appended-journal",
+            &[event("three", 3), event("four", 4)],
+            "append-time",
+        )
+        .unwrap();
+        let loaded = load_journal(&config);
+        assert_eq!(
+            (
+                loaded.history,
+                loaded.updated_at,
+                std::fs::read(dir.join("appended-journal.json")).unwrap() == snapshot,
+                std::fs::metadata(dir.join("appended-journal.log"))
+                    .unwrap()
+                    .len() as usize
+                    == written,
+            ),
+            (
+                vec![
+                    event("one", 1),
+                    event("two", 2),
+                    event("three", 3),
+                    event("four", 4)
+                ],
+                "append-time".to_string(),
+                true,
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn a_torn_last_log_line_loses_only_that_line() {
+        use std::io::Write;
+        let folder = tempfile::tempdir().unwrap();
+        let config = journal_config(&folder);
+        super::save_persisted_session(&config, "owner", &journal_fixture(vec![event("one", 1)]))
+            .unwrap();
+        super::append_persisted_events(
+            &config,
+            "owner",
+            "appended-journal",
+            &[event("two", 2)],
+            "t2",
+        )
+        .unwrap();
+        let dir = super::sessions_dir(&config, "owner").unwrap();
+        let mut log = std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join("appended-journal.log"))
+            .unwrap();
+        log.write_all(br#"{"event":{"text":"thr"#).unwrap();
+        assert_eq!(
+            load_journal(&config).history,
+            vec![event("one", 1), event("two", 2)]
+        );
+    }
+
+    #[test]
+    fn log_lines_already_in_the_snapshot_are_not_replayed_twice() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = journal_config(&folder);
+        super::save_persisted_session(&config, "owner", &journal_fixture(vec![event("one", 1)]))
+            .unwrap();
+        super::append_persisted_events(
+            &config,
+            "owner",
+            "appended-journal",
+            &[event("two", 2), event("three", 3)],
+            "t3",
+        )
+        .unwrap();
+        // A crash after the snapshot rename but before the log was removed.
+        let dir = super::sessions_dir(&config, "owner").unwrap();
+        let log = std::fs::read(dir.join("appended-journal.log")).unwrap();
+        super::save_persisted_session(
+            &config,
+            "owner",
+            &journal_fixture(vec![event("one", 1), event("two", 2), event("three", 3)]),
+        )
+        .unwrap();
+        std::fs::write(dir.join("appended-journal.log"), log).unwrap();
+        assert_eq!(
+            load_journal(&config).history,
+            vec![event("one", 1), event("two", 2), event("three", 3)]
+        );
+    }
+
+    #[test]
+    fn a_full_save_compacts_the_log_and_deleting_removes_both_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = journal_config(&folder);
+        super::save_persisted_session(&config, "owner", &journal_fixture(vec![event("one", 1)]))
+            .unwrap();
+        super::append_persisted_events(
+            &config,
+            "owner",
+            "appended-journal",
+            &[event("two", 2)],
+            "t2",
+        )
+        .unwrap();
+        let with_log = journal_files(&config);
+        let mut merged = load_journal(&config);
+        super::save_persisted_session(&config, "owner", &merged).unwrap();
+        merged.history.clear();
+        let compacted = journal_files(&config);
+        let removed =
+            super::delete_persisted_session(&config, "owner", "appended-journal").unwrap();
+        assert_eq!(
+            (with_log, compacted, removed, journal_files(&config)),
+            (
+                vec![
+                    "appended-journal.json".to_string(),
+                    "appended-journal.log".to_string()
+                ],
+                vec!["appended-journal.json".to_string()],
+                true,
+                Vec::<String>::new()
+            )
+        );
+    }
+
+    #[test]
+    fn replayed_output_is_trimmed_to_the_history_budget() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = journal_config(&folder);
+        super::save_persisted_session(&config, "owner", &journal_fixture(vec![event("one", 1)]))
+            .unwrap();
+        let extra: Vec<_> = (2..=(super::MAX_HISTORY_EVENTS as i64 + 5))
+            .map(|seq| event("x", seq))
+            .collect();
+        super::append_persisted_events(&config, "owner", "appended-journal", &extra, "t").unwrap();
+        let loaded = load_journal(&config);
+        assert_eq!(
+            (
+                loaded.history.len(),
+                loaded.history.last().and_then(|e| e.seq)
+            ),
+            (
+                super::MAX_HISTORY_EVENTS,
+                Some(super::MAX_HISTORY_EVENTS as i64 + 5)
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn live_output_is_appended_to_the_log_until_it_is_compacted() {
+        let folder = tempfile::tempdir().unwrap();
+        let manager = super::TerminalManager::new(terminal_v4_core::AppConfig {
+            data_dir: folder.path().join("app"),
+            ..Default::default()
+        });
+        let created = manager
+            .create_session(
+                "owner",
+                super::TerminalCreateOptions {
+                    cwd: Some(folder.path().to_string_lossy().into_owned()),
+                    cols: None,
+                    rows: None,
+                    title: None,
+                    shell: Some("/bin/sh".into()),
+                    sandbox_mode: None,
+                    sandbox_workspace_root: None,
+                    initial_command: Some(
+                        "i=0; while [ $i -lt 6 ]; do echo journal-line-$i; i=$((i+1)); sleep 0.35; done; sleep 30"
+                            .into(),
+                    ),
+                },
+            )
+            .await
+            .unwrap();
+        let dir = super::sessions_dir(&manager.inner.config, "owner").unwrap();
+        let log = dir.join(format!("{}.log", created.id));
+        let snapshot = dir.join(format!("{}.json", created.id));
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let loaded =
+                    super::load_persisted_session(&manager.inner.config, "owner", &created.id)
+                        .ok()
+                        .flatten();
+                if loaded.is_some_and(|session| {
+                    session
+                        .history
+                        .iter()
+                        .any(|event| event.text.contains("journal-line-5"))
+                }) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("output reached the journal");
+        let appended = log.exists();
+        let loaded = super::load_persisted_session(&manager.inner.config, "owner", &created.id)
+            .unwrap()
+            .unwrap();
+        let text: String = loaded
+            .history
+            .iter()
+            .map(|event| event.text.as_str())
+            .collect();
+        manager.suspend("owner", &created.id).await.unwrap();
+        let after_close = (snapshot.exists(), log.exists());
+        assert_eq!(
+            (
+                appended,
+                (0..6).all(|line| text.contains(&format!("journal-line-{line}"))),
+                after_close
+            ),
+            (true, true, (true, false))
         );
     }
 
@@ -7393,9 +7838,76 @@ mod thread_terminal_admission_tests {
         .expect("the trailing journal write never landed");
         assert_eq!(
             (saved.ends_with(&expected), fixture.journals()),
-            (true, vec![format!("{}.json", created.id)])
+            (
+                true,
+                vec![
+                    format!("{}.json", created.id),
+                    format!("{}.log", created.id)
+                ]
+            )
         );
         fixture.manager.close(OWNER, &created.id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_grown_journal_log_is_compacted_into_a_fresh_snapshot() {
+        let fixture = fixture();
+        let created = fixture
+            .manager
+            .create_session(OWNER, fixture.options())
+            .await
+            .unwrap();
+        let live = live_session(&fixture, &created.id).await;
+        let pause = super::PERSIST_MIN_INTERVAL + Duration::from_millis(100);
+        let big = "A".repeat(super::JOURNAL_COMPACT_BYTES + 1024);
+        fixture
+            .manager
+            .record_output(live.clone(), "first".into())
+            .await
+            .unwrap();
+        sleep(pause).await;
+        fixture
+            .manager
+            .record_output(live.clone(), big.clone())
+            .await
+            .unwrap();
+        let with_log = fixture.journals();
+        sleep(pause).await;
+        fixture
+            .manager
+            .record_output(live.clone(), "last".into())
+            .await
+            .unwrap();
+        let compacted = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let journals = fixture.journals();
+                if journals.len() == 1 {
+                    return journals;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the log was never compacted");
+        let text: String = load_persisted_session(fixture.config(), OWNER, &created.id)
+            .unwrap()
+            .unwrap()
+            .history
+            .iter()
+            .map(|event| event.text.as_str())
+            .collect();
+        fixture.manager.close(OWNER, &created.id).await.unwrap();
+        assert_eq!(
+            (with_log, compacted, text.ends_with(&format!("{big}last"))),
+            (
+                vec![
+                    format!("{}.json", created.id),
+                    format!("{}.log", created.id)
+                ],
+                vec![format!("{}.json", created.id)],
+                true
+            )
+        );
     }
 
     #[tokio::test]
