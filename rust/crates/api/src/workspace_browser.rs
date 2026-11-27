@@ -24,7 +24,8 @@ use uuid::Uuid;
 
 const HELPER: &str = include_str!("workspace_browser.cjs");
 const IMAGE_INVENTORY: &str = include_str!("browser_image_inventory.js");
-const IDLE: Duration = Duration::from_secs(1800);
+/// An idle browser session holds a Chromium process, so it closes after ten minutes.
+const IDLE: Duration = Duration::from_secs(600);
 #[cfg(test)]
 #[path = "workspace_browser_integration_tests.rs"]
 mod integration_tests;
