@@ -7625,12 +7625,12 @@ impl StructuredSessionManager {
                 .map_err(|_| "Approvals are unavailable")?;
             let ids: Vec<_> = pending
                 .iter()
-                .filter_map(|(approval_id, permission)| {
+                .filter(|(_, permission)| {
                     selected
                         .iter()
                         .any(|(_, session_id, _, _)| session_id == &permission.session_id)
-                        .then(|| approval_id.clone())
                 })
+                .map(|(approval_id, _)| approval_id.clone())
                 .collect();
             ids.into_iter()
                 .filter_map(|id| pending.remove(&id))
