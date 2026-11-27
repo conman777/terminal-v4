@@ -106,13 +106,24 @@ pub(super) struct PendingDelivery {
     text: String,
 }
 
+#[cfg(test)]
 pub(super) fn claim_deliveries(
     data_dir: &FsPath,
     recover: bool,
 ) -> Result<Vec<PendingDelivery>, ApiError> {
+    claim_deliveries_checked(data_dir, recover).map(|(claimed, _)| claimed)
+}
+
+/// Also reports whether every delivery marker was saved. When one was not, the
+/// worker must look again soon instead of waiting for a store change.
+pub(super) fn claim_deliveries_checked(
+    data_dir: &FsPath,
+    recover: bool,
+) -> Result<(Vec<PendingDelivery>, bool), ApiError> {
+    let mut saved_all = true;
     #[cfg(test)]
     if std::env::var_os("TASK_TEST_DELIVERY_HOLD").is_some_and(|hold| FsPath::new(&hold).exists()) {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), true));
     }
     let _guard = STORE_LOCK
         .lock()
@@ -157,11 +168,12 @@ pub(super) fn claim_deliveries(
             if let Err(error) = write_store(data_dir, &store) {
                 let owner = store.owner_id.clone();
                 claimed.retain(|item| item.owner != owner);
+                saved_all = false;
                 tracing::warn!(owner = %owner, error = %error.message, "Delivery marker could not be saved; nothing was sent for this owner");
             }
         }
     }
-    Ok(claimed)
+    Ok((claimed, saved_all))
 }
 
 async fn record_outcome(

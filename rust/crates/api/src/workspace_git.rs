@@ -287,10 +287,15 @@ thread_local! {
 fn count_git_spawn() {
     GIT_SPAWNS.with(|count| count.set(count.get() + 1));
 }
+/// Only reads are scoped. Commit, push, checkout and worktree routes can wait
+/// on locks, scripts or the network between git calls, so they inspect afresh.
 async fn scope_git_request(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
+    if request.method() != axum::http::Method::GET {
+        return next.run(request).await;
+    }
     REQUEST_GIT
         .scope(RequestGit::default(), next.run(request))
         .await
@@ -3981,6 +3986,40 @@ mod checkpoint_integration_tests {
     }
     fn git_spawns() -> usize {
         GIT_SPAWNS.with(|count| count.get())
+    }
+    #[tokio::test]
+    async fn only_get_requests_share_a_git_cache() {
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+        let app = axum::Router::new()
+            .route(
+                "/probe",
+                axum::routing::any(|| async {
+                    if REQUEST_GIT.try_with(|_| ()).is_ok() {
+                        "scoped"
+                    } else {
+                        "fresh"
+                    }
+                }),
+            )
+            .layer(axum::middleware::from_fn(scope_git_request));
+        let mut seen = Vec::new();
+        for method in ["GET", "POST"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method(method)
+                        .uri("/probe")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            seen.push(String::from_utf8(bytes.to_vec()).unwrap());
+        }
+        assert_eq!(seen, ["scoped", "fresh"]);
     }
     #[tokio::test]
     async fn one_request_inspects_filters_and_the_repository_once() {

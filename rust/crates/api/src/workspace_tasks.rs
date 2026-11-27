@@ -3686,8 +3686,14 @@ fn notify_store_changed(data_dir: &FsPath) {
 /// How often the worker stats the store files to notice writes from other
 /// processes. Writes made by this process wake it immediately.
 const STORE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(1500);
-/// Retry cadence for a schedule that is due but cannot be queued yet.
+/// Retry cadence for a schedule that is due but cannot be queued yet, and for a
+/// pass whose save failed.
 const DUE_RETRY_MS: u64 = 500;
+
+fn retry_soon(due_at: Option<u64>, now: u64) -> u64 {
+    let retry = now.saturating_add(DUE_RETRY_MS);
+    due_at.map_or(retry, |due| due.min(retry))
+}
 /// A scan that parsed the stores is never followed by another within this
 /// span, so a write the scan itself made cannot turn into a tight loop.
 const MIN_RESCAN_GAP: std::time::Duration = std::time::Duration::from_millis(200);
@@ -3792,17 +3798,21 @@ fn claim_pass(
         return None;
     }
     let tasks = claim_tasks_with_deadline(data_dir, recover, active, capacity);
-    let deliveries = delivery::claim_deliveries(data_dir, recover_deliveries);
-    match &tasks {
-        Ok((_, due_at)) if deliveries.is_ok() => {
+    let deliveries = delivery::claim_deliveries_checked(data_dir, recover_deliveries);
+    match (&tasks, &deliveries) {
+        (Ok((_, due_at)), Ok((_, saved_all))) => {
             gate.seen = Some((fingerprint, busy, capacity));
-            gate.due_at = *due_at;
+            gate.due_at = if *saved_all {
+                *due_at
+            } else {
+                Some(retry_soon(*due_at, now_ms()))
+            };
         }
         _ => *gate = ClaimGate::default(),
     }
     Some(ClaimedWork {
         tasks: tasks.map(|(claimed, _)| claimed),
-        deliveries,
+        deliveries: deliveries.map(|(claimed, _)| claimed),
     })
 }
 
@@ -5062,6 +5072,7 @@ fn claim_tasks_with_deadline(
                 for (key, _) in claimed {
                     occupied.remove(&key);
                 }
+                due_at = Some(retry_soon(due_at, now));
                 tracing::warn!(owner = %store.owner_id, error = %error.message, "Task owner store could not be saved; other owners remain available");
                 continue;
             }
@@ -5079,6 +5090,7 @@ fn claim_tasks_with_deadline(
         );
     }
     if let Err(error) = settle_outcome_journal(data_dir, &settled) {
+        due_at = Some(retry_soon(due_at, now_ms()));
         tracing::warn!(error = %error, "Applied task outcomes could not be cleared from the journal; they are idempotent");
     }
     Ok((selected, due_at))
@@ -8102,6 +8114,32 @@ mod worker_gate_tests {
         while now_ms() < at_ms {
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pass_whose_save_failed_is_retried_soon_instead_of_skipped() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        queue_task(dir.path(), workspace.path());
+        let tasks = dir.path().join("workspace-tasks");
+        drop(store_file_lock(dir.path()).unwrap());
+        std::fs::set_permissions(&tasks, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let mut gate = ClaimGate::default();
+        let failed = pass(dir.path(), &mut gate, 3);
+        let wait = gate.next_wait(now_ms(), Duration::from_secs(60));
+        std::fs::set_permissions(&tasks, std::fs::Permissions::from_mode(0o755)).unwrap();
+        tokio_free_sleep_until(now_ms() + DUE_RETRY_MS + 50);
+        let retried = pass(dir.path(), &mut gate, 3);
+        assert_eq!(
+            (
+                failed.map(|claimed| claimed.len()),
+                wait <= Duration::from_millis(DUE_RETRY_MS),
+                retried.map(|claimed| claimed.len()),
+            ),
+            (Some(0), true, Some(1))
+        );
     }
 
     #[test]
