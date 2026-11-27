@@ -967,6 +967,8 @@ impl AppState {
             .ok_or("Authentication admission unavailable")?
             .validate(&transaction)?;
         transaction.commit().map_err(|error| error.to_string())?;
+        #[cfg(unix)]
+        self.inner.structured_session_manager.wake_cleanup_workers();
         Ok(true)
     }
 

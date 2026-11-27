@@ -292,6 +292,10 @@ fn perform(
     };
     result.map(Reply::Json)
 }
+/// Supervisor cadence while a service has work or cleanup in flight.
+const SUPERVISOR_BUSY_INTERVAL: Duration = Duration::from_millis(50);
+/// Supervisor safety tick when every service is idle.
+const SUPERVISOR_IDLE_INTERVAL: Duration = Duration::from_millis(1000);
 fn supervise(
     root: PathBuf,
     environment: String,
@@ -305,6 +309,9 @@ fn supervise(
     let mut services = HashMap::<String, ConnectionService>::new();
     let mut shutdown_requested = false;
     let mut warned = false;
+    // True once every service reported nothing running or awaiting cleanup. Any
+    // message wakes the loop at once; the longer timeout is only a safety net.
+    let mut idle = false;
     loop {
         if !accepting.load(Ordering::Acquire) {
             shutdown_requested = true;
@@ -341,7 +348,12 @@ fn supervise(
                 }
             }
         }
-        match receiver.recv_timeout(Duration::from_millis(50)) {
+        let timeout = if idle && !draining.load(Ordering::Acquire) {
+            SUPERVISOR_IDLE_INTERVAL
+        } else {
+            SUPERVISOR_BUSY_INTERVAL
+        };
+        match receiver.recv_timeout(timeout) {
             #[cfg(test)]
             Ok(Message::Pause { entered, release }) => {
                 entered.send(()).unwrap();
@@ -396,10 +408,15 @@ fn supervise(
         }
         // Tick after messages as well as timeouts so a busy client cannot starve
         // completion, revocation, cancellation or original-resource cleanup.
+        idle = true;
         for service in services.values_mut() {
             let report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 now_ms().and_then(|now| service.tick(now))
             }));
+            idle &= matches!(
+                &report,
+                Ok(Ok(report)) if report.local_resources_stopped && report.cleanup_confirmed
+            );
             if !matches!(report, Ok(Ok(_))) && !warned {
                 tracing::warn!("Provider discovery supervisor retained pending cleanup after a storage or worker error");
                 warned = true;
