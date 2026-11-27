@@ -16,8 +16,8 @@ const catalog = { agents: [
   { id: 'claude', label: 'Claude Code', runtime: 'claude', available: true, status: 'ready', capabilities: { structured: true }, models: [{ id: 'sonnet', label: 'Sonnet', default: true }], reasoningLevels: ['low', 'high'] },
 ] };
 
-export const toolTabs = ['Git & worktrees', 'History', 'Rewind', 'Tasks & schedules', 'Learning', 'Installed skills', 'File transfers', 'Share workspace', 'Session replay'];
-export const settingsSections = ['Workspace', 'Terminal', 'Interface', 'Provider connections', 'MCP servers', 'Agent browser', 'Account knowledge', 'Voice', 'Processes'];
+export const toolTabs = ['Git & worktrees', 'History', 'Tasks & schedules', 'Memory', 'Share'];
+export const settingsSections = ['Workspace', 'Terminal', 'Interface', 'Providers', 'MCP servers', 'Agent browser', 'Account knowledge', 'Voice', 'Processes'];
 
 /** Every real write is allowlisted here. Structured sessions never reach a server. */
 export async function installFixture(page: Page, testInfo: TestInfo) {
@@ -337,6 +337,12 @@ export async function openUtility(page: Page, name: string) {
       if (await action.count()) { await action.click(); return; }
       await page.keyboard.press('Escape');
     }
+  }
+  // Desktop manages command bookmarks from the command palette; phones keep them in the menu.
+  if (name === 'Bookmarks' && !(await page.getByRole('button', { name: 'Menu', exact: true }).isVisible())) {
+    await page.keyboard.press('ControlOrMeta+k');
+    await page.getByRole('option', { name: /Open Bookmarks/ }).click();
+    return;
   }
   const direct = page.getByRole('button', { name, exact: true }).filter({ visible: true });
   if (await direct.count()) { await direct.first().click(); return; }

@@ -255,15 +255,6 @@ export function StyleEditor({
     setHasChanges(false);
   }, [element?.elementId]);
 
-  if (!element) return null;
-
-  const tabs = [
-    { id: 'layout', label: 'Layout' },
-    { id: 'spacing', label: 'Spacing' },
-    { id: 'typography', label: 'Type' },
-    { id: 'colors', label: 'Colors' },
-  ];
-
   // Quick preset handlers
   const handlePreset = useCallback((preset) => {
     const presets = {
@@ -295,6 +286,15 @@ export function StyleEditor({
       });
     }
   }, [onStyleChange]);
+
+  if (!element) return null;
+
+  const tabs = [
+    { id: 'layout', label: 'Layout' },
+    { id: 'spacing', label: 'Spacing' },
+    { id: 'typography', label: 'Type' },
+    { id: 'colors', label: 'Colors' },
+  ];
 
   return (
     <div className={`style-editor ${isMobile ? 'style-editor-mobile' : ''}`}>

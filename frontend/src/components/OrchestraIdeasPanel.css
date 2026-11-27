@@ -765,3 +765,29 @@
     animation: none;
   }
 }
+
+/* Outside Orchestra the pad floats over the thread's own surface. */
+.orc-ideas-panel.is-overlay {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  max-width: 100%;
+  box-shadow: -12px 0 32px rgb(0 0 0 / 0.28);
+}
+
+.orc-ideas-import {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0 2px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 35%, var(--border-subtle));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent-primary) 8%, transparent);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+.orc-ideas-import p { margin: 0; }
+.orc-ideas-import [role="alert"] { color: var(--error); }
+.orc-ideas-import-actions { display: flex; flex-wrap: wrap; gap: 6px; }

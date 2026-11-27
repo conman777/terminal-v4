@@ -213,7 +213,6 @@ for (const profile of [
             await expect(tools.getByText('Synthetic responsive layout review', { exact: true })).toBeVisible();
           }
           if (tab === 'Tasks & schedules') await expect(tools.getByRole('button', { name: 'Queue task', exact: true })).toBeDisabled();
-          if (tab === 'File transfers') await expect(tools.getByRole('button', { name: 'Upload file', exact: true })).toBeDisabled();
           await fixture.screenshot(`tools-${tab.toLowerCase().replace(/[^a-z]+/g, '-')}`);
         }
         await tools.getByRole('button', { name: 'Close workspace tools', exact: true }).click();
@@ -230,19 +229,6 @@ for (const profile of [
         await fixture.screenshot('files-error');
         await files.getByRole('button', { name: 'Close files', exact: true }).click();
 
-        await openUtility(page, 'Notes');
-        const notes = page.locator('.notes-v2');
-        await notes.locator('.notes-v2-item').filter({ hasText: 'Layout review' }).click();
-        fixture.setNoteFailure(true);
-        await notes.getByPlaceholder('Write something... (Markdown supported)').fill('Retain these review notes after a failed save.');
-        await expect(notes.getByRole('alert')).toContainText('Could not save note');
-        await expect(notes.getByPlaceholder('Write something... (Markdown supported)')).toHaveValue('Retain these review notes after a failed save.');
-        await fixture.screenshot('notes-error-retains-draft');
-        fixture.setNoteFailure(false);
-        await notes.getByRole('button', { name: 'Retry', exact: true }).click();
-        await expect(notes.locator('.notes-v2-save-status')).toHaveText('Saved');
-        await notes.getByRole('button', { name: 'Close', exact: true }).click();
-        await expect(notes).toHaveCount(0);
         await openUtility(page, 'Bookmarks');
         await expect(page.locator('.bookmark-modal').getByText('Inspect terminal size', { exact: true })).toBeVisible();
         await fixture.screenshot('bookmarks');

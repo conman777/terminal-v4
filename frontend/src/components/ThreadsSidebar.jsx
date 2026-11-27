@@ -17,6 +17,7 @@ import './ThreadRelations.css';
 import './ThreadsSidebar.css';
 import { WorkspaceToolsButton } from './WorkspaceToolsButton';
 import { ThreadsAppsMenu, ThreadsProjectFilter } from './ThreadsSidebarMenus';
+import { IdeasBulbIcon } from './OrchestraIdeasPanel';
 
 function matchesSessionQuery(session, normalizedQuery) {
   if (!normalizedQuery) return true;
@@ -51,8 +52,6 @@ const APP_ICONS = {
   Browser: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a18 18 0 0 1 0 18 18 18 0 0 1 0-18" /></svg>,
   Files: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" /></svg>,
   Preview: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" /><line x1="12" y1="3" x2="12" y2="21" /></svg>,
-  Notes: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="16" y1="13" x2="8" y2="13" /><line x1="16" y1="17" x2="8" y2="17" /></svg>,
-  Bookmarks: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" /></svg>,
   Screenshots: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></svg>,
 };
 
@@ -93,9 +92,8 @@ export default function ThreadsSidebar({
   projects,
   onAddProject,
   onOpenSettings,
-  onOpenBookmarks,
   onOpenScreenshots,
-  onOpenNotes,
+  onOpenIdeas,
   showPreview,
   onTogglePreview,
   showBrowser = false,
@@ -438,8 +436,7 @@ export default function ThreadsSidebar({
     ...(onToggleBrowser ? [{ label: 'Browser', icon: APP_ICONS.Browser, active: showBrowser, onSelect: onToggleBrowser }] : []),
     { label: 'Files', icon: APP_ICONS.Files, active: showFileManager, onSelect: onToggleFileManager },
     { label: 'Preview', icon: APP_ICONS.Preview, active: showPreview, onSelect: onTogglePreview },
-    { label: 'Notes', icon: APP_ICONS.Notes, onSelect: onOpenNotes },
-    { label: 'Bookmarks', icon: APP_ICONS.Bookmarks, onSelect: onOpenBookmarks },
+    ...(onOpenIdeas ? [{ label: 'Ideas', icon: <IdeasBulbIcon size={14} />, onSelect: onOpenIdeas }] : []),
     ...(onOpenScreenshots ? [{ label: 'Screenshots', icon: APP_ICONS.Screenshots, onSelect: onOpenScreenshots }] : []),
   ];
 
@@ -776,19 +773,8 @@ export default function ThreadsSidebar({
             </svg>
           </button>
 
-          <button className="pro-rail-item" type="button" onClick={onOpenNotes} aria-label="Notes" title="Notes">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-              <polyline points="14 2 14 8 20 8" />
-              <line x1="16" y1="13" x2="8" y2="13" />
-              <line x1="16" y1="17" x2="8" y2="17" />
-            </svg>
-          </button>
-
-          <button className="pro-rail-item" type="button" onClick={onOpenBookmarks} aria-label="Bookmarks" title="Bookmarks">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-              <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
-            </svg>
+          <button className="pro-rail-item" type="button" onClick={onOpenIdeas} disabled={!onOpenIdeas} aria-label="Ideas" title={onOpenIdeas ? 'Ideas' : 'Open a project thread to use Ideas'}>
+            <IdeasBulbIcon size={14} />
           </button>
 
           {onToggleBrowser && <button className={`pro-rail-item ${showBrowser ? 'active' : ''}`} type="button" onClick={onToggleBrowser} aria-label="Browser" aria-pressed={showBrowser} title="Browser">

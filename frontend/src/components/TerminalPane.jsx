@@ -41,6 +41,7 @@ import { buildOrchestraGraph } from '../utils/orchestraGraph';
 import { OrchestraMark, OrchestraView } from './OrchestraView';
 import { OrchestraIdeasButton, OrchestraIdeasPanel } from './OrchestraIdeasPanel';
 import { useOrchestraIdeas } from '../hooks/useOrchestraIdeas';
+import { registerIdeasPad } from '../utils/ideasPadRequests';
 import { buildOrchestraViewProps } from '../utils/orchestraViewProps';
 import { OrchestraWorkerWatch } from './OrchestraWorkerWatch';
 import { useOrchestraTeam } from '../hooks/useOrchestraTeam';
@@ -344,14 +345,24 @@ const TerminalPaneContent = function TerminalPaneContent({
   const orchestraAvailable = isV4Session || isClaudeChat || isCodexSession;
   const orchestraActive = orchestraAvailable && orchestraOn;
   const [ideasOpen, setIdeasOpen] = useState(false);
+  // Outside Orchestra the pad loads on first open and stays loaded, so closing it never drops a pending save.
+  const [ideasRequested, setIdeasRequested] = useState(false);
   useEffect(() => {
-    if (!orchestraActive) setIdeasOpen(false);
-  }, [orchestraActive, pane.sessionId]);
+    setIdeasOpen(false);
+  }, [pane.sessionId]);
+  const toggleIdeas = useCallback(() => {
+    setIdeasRequested(true);
+    setIdeasOpen(open => !open);
+  }, []);
+  useEffect(() => (sessionCwd ? registerIdeasPad(pane.sessionId, () => { setIdeasRequested(true); setIdeasOpen(true); }) : undefined), [pane.sessionId, sessionCwd]);
+  const insertIdeasPlan = useCallback((prompt) => {
+    setComposerValue(current => (current?.trim() ? `${current.trimEnd()}\n\n${prompt}` : prompt));
+  }, [setComposerValue]);
   const orchestraIdeas = useOrchestraIdeas({
     workspacePath: sessionCwd,
     sessionId: pane.sessionId,
     currentSession,
-    enabled: orchestraActive && Boolean(sessionCwd),
+    enabled: Boolean(sessionCwd) && (orchestraActive || ideasRequested),
     canExecute: sessionInputAllowed && agentExecutionAllowed,
   });
   const setOrchestraView = useCallback((enabled) => {
@@ -1095,13 +1106,13 @@ const TerminalPaneContent = function TerminalPaneContent({
         </div>
 
         <div className="ph-controls" role="group" aria-label="Pane controls">
-          {orchestraActive && sessionCwd && (
+          {sessionCwd && (
             <OrchestraIdeasButton
               count={orchestraIdeas.activeCount}
               open={ideasOpen}
               onClick={event => {
                 event.stopPropagation();
-                setIdeasOpen(open => !open);
+                toggleIdeas();
               }}
             />
           )}
@@ -1448,6 +1459,18 @@ const TerminalPaneContent = function TerminalPaneContent({
               {orchestraTeam.active && Object.values(orchestraTeam.workers).map(worker => (
                 <OrchestraWorkerWatch key={worker.sessionId} worker={worker} onReport={orchestraTeam.reportWorker} onApprover={orchestraTeam.registerApprover} />
               ))}
+              {!orchestraActive && sessionCwd && (
+                <OrchestraIdeasPanel
+                  open={ideasOpen}
+                  variant="overlay"
+                  planTarget="composer"
+                  workspacePath={sessionCwd}
+                  ideas={orchestraIdeas}
+                  canPlan={sessionInputAllowed && agentExecutionAllowed}
+                  onPlanTasks={insertIdeasPlan}
+                  onClose={() => setIdeasOpen(false)}
+                />
+              )}
               {!useTerminalFirstLayout && useConversationFirstLayout && !orchestraActive && (
                 <div className="desktop-conversation-surface">
                   <LazyDesktopConversationView

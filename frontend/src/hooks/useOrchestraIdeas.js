@@ -284,6 +284,22 @@ export function useOrchestraIdeas({ workspacePath, sessionId, currentSession, en
     return true;
   }, [applyUpdate]);
 
+  // Adds thoughts and waits for the save; true only when the server's copy holds every one of them.
+  const importThoughts = useCallback(async (incoming) => {
+    const scope = scopeRef.current;
+    if (!scope.controller || !baseRef.current || !Array.isArray(incoming)) return false;
+    const known = new Set(stateRef.current.thoughts.map(item => item.id));
+    const fresh = incoming.filter(item => !known.has(item.id));
+    if (stateRef.current.thoughts.length + fresh.length > IDEAS_LIMITS.thoughts) {
+      setError(`This pad holds up to ${IDEAS_LIMITS.thoughts} thoughts. Delete some to add more.`);
+      return false;
+    }
+    if (fresh.length) showDocument({ thoughts: [...stateRef.current.thoughts, ...fresh], tasks: stateRef.current.tasks });
+    await enqueue(scope, saveNow);
+    const saved = new Set((baseRef.current?.thoughts || []).map(item => item.id));
+    return isScopeCurrent(scope) && incoming.every(item => saved.has(item.id));
+  }, [enqueue, isScopeCurrent, saveNow, showDocument]);
+
   const deleteThought = useCallback((id) => {
     applyUpdate(current => ({
       thoughts: current.thoughts.filter(item => item.id !== id),
@@ -512,6 +528,7 @@ export function useOrchestraIdeas({ workspacePath, sessionId, currentSession, en
     breakingCount,
     breakdownError,
     addThought,
+    importThoughts,
     deleteThought,
     toggleTask,
     toggleAllReady,

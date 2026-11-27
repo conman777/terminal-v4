@@ -37,6 +37,15 @@ it.each(['ss-structured-fixture','structured:ss-legacy-fixture'])('offers conver
  await screen.findByText(/No share links for this conversation/);
  expect(screen.getByRole('button',{name:'Create read-only link'})).toBeEnabled();
  expect(screen.queryByRole('button',{name:'Create invitation'})).not.toBeInTheDocument();
+ expect(screen.getByRole('region',{name:'Live terminal session'})).toHaveTextContent('Live sharing works with terminal threads.');
  expect(apiFetch.mock.calls.map(([url])=>url)).toEqual([`/api/structured/sessions/${sessionId.replace(/^structured:/, '')}/shares`]);
  expect(apiFetch.mock.calls.some(([,options])=>options?.method==='POST')).toBe(false);
+});
+
+it('labels conversation links and live terminal sharing as two sections of one Share tool', async () => {
+ render(<CollaborationPanel workspacePath="/project" sessionId="terminal-a" />);
+ await screen.findByText('Pat');
+ expect(screen.getAllByRole('heading', { level: 3 }).map(node => node.textContent).slice(0, 2)).toEqual(['Conversation link', 'Live terminal session']);
+ expect(screen.getByRole('region', { name: 'Conversation link' })).toHaveTextContent('Select an agent conversation to create a read-only link.');
+ expect(screen.getByRole('region', { name: 'Live terminal session' })).toContainElement(screen.getByRole('button', { name: 'Create invitation' }));
 });

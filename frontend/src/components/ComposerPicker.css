@@ -30,4 +30,3 @@
 .session-queued-text { flex: 1; min-width: 0; overflow: hidden; color: var(--text-primary); text-overflow: ellipsis; white-space: nowrap; }
 .session-queued-message button { flex-shrink: 0; padding: 3px 8px; border: 1px solid var(--border-default); border-radius: 6px; background: transparent; color: var(--text-primary); font: 12px var(--font-ui); cursor: pointer; }
 .session-queued-message button:hover:not(:disabled) { background: var(--bg-hover); }
-.session-context-meter { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; color: var(--text-secondary); font: 12px/1 var(--font-ui); font-variant-numeric: tabular-nums; }

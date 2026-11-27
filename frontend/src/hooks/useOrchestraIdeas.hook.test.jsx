@@ -117,6 +117,31 @@ describe('useOrchestraIdeas', () => {
     });
   });
 
+  it('imports thoughts and resolves true only once the server holds them', async () => {
+    const server = createIdeasServer({ thoughts: [thought('t1', 'Existing')], tasks: [] });
+    server.doc.revision = 'r0';
+    const { result } = renderIdeas();
+    await loaded(result);
+
+    let saved;
+    await act(async () => { saved = await result.current.importThoughts([thought('note-a', 'From notes')]); });
+    expect([saved, server.doc.thoughts.map(item => item.id)]).toEqual([true, ['t1', 'note-a']]);
+  });
+
+  it('reports a failed import when the server rejects the save', async () => {
+    const server = createIdeasServer();
+    const { result } = renderIdeas();
+    await loaded(result);
+    const ideasRoute = apiFetch.getMockImplementation();
+    apiFetch.mockImplementation(async (url, options = {}) => (url.startsWith('/api/workspace/ideas') && options.method === 'PUT'
+      ? jsonResponse(500, { error: 'Disk full' })
+      : ideasRoute(url, options)));
+
+    let saved;
+    await act(async () => { saved = await result.current.importThoughts([thought('note-a', 'From notes')]); });
+    expect([saved, server.saves, result.current.error]).toEqual([false, 0, 'Disk full']);
+  });
+
   it('merges a stale save with the other device and retries instead of overwriting it', async () => {
     const server = createIdeasServer();
     const { result } = renderIdeas();

@@ -10,9 +10,9 @@ vi.mock('./WorkspaceTasksPanel', () => ({ WorkspaceTasksPanel: ({ currentSession
   return <><p>Task parent: {currentSessionId}</p><label>Task prompt<textarea value={draft} onChange={event => setDraft(event.target.value)} /></label></>;
 } }));
 vi.mock('./WorkspaceProposalsPanel', () => ({ WorkspaceProposalsPanel: ({ latestAssistantText, onRequestSuggestions }) => <button onClick={() => onRequestSuggestions('reviewable prompt')}>{latestAssistantText || 'No assistant response'}</button> }));
-vi.mock('./WorkspaceSkillsPanel', () => ({ WorkspaceSkillsPanel: () => <p>Installed skills</p> }));
+vi.mock('./WorkspaceSkillsPanel', () => ({ WorkspaceSkillsPanel: () => <p>Installed skills list</p> }));
+vi.mock('./WorkspaceProfileButton', () => ({ WorkspaceProfileEditor: () => <p>Project knowledge editor</p> }));
 
-vi.mock('./FileTransferPanel',()=>({FileTransferPanel:({workspacePath})=><p>Transfer workspace: {workspacePath}</p>}));
 vi.mock('./CollaborationPanel',()=>({CollaborationPanel:({sessionId})=><p>Share session: {sessionId}</p>}));
 vi.mock('./SessionReplayPanel',()=>({SessionReplayPanel:({sessionId})=><p>Replay session: {sessionId}</p>}));
 vi.mock('./WorkspaceRewindPanel', () => ({ WorkspaceRewindPanel: () => <p>Rewind workspace</p> }));
@@ -70,7 +70,8 @@ describe('WorkspaceToolsButton', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Workspace tools' }));
     fireEvent.click(screen.getByRole('tab', { name: 'Tasks & schedules' }));
     expect(await screen.findByText('Task parent: parent-session')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('tab', { name: 'Learning' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Memory' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Suggestions' }));
     fireEvent.click(screen.getByText('Actual response'));
     expect(onInsertPrompt).toHaveBeenCalledWith('reviewable prompt');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -185,12 +186,32 @@ it('keeps workspace tools open when restoring a saved conversation fails', async
   expect(screen.getByRole('dialog')).toBeInTheDocument();
 });
 
-it('opens transfers, invitations and replay with the current workspace and session',()=>{
+it('offers five project tools and opens Share and session replay with the current session',()=>{
  render(<WorkspaceToolsButton workspacePath="/project" currentSessionId="current-session" />);
  fireEvent.click(screen.getByRole('button',{name:'Workspace tools'}));
- fireEvent.click(screen.getByRole('tab',{name:'File transfers'}));expect(screen.getByText('Transfer workspace: /project')).toBeInTheDocument();
- fireEvent.click(screen.getByRole('tab',{name:'Share workspace'}));expect(screen.getByText('Share session: current-session')).toBeInTheDocument();
- fireEvent.click(screen.getByRole('tab',{name:'Session replay'}));expect(screen.getByText('Replay session: current-session')).toBeInTheDocument();
+ expect(screen.getAllByRole('tab').map(tab=>tab.getAttribute('aria-label'))).toEqual(['Git & worktrees','History','Tasks & schedules','Memory','Share']);
+ fireEvent.click(screen.getByRole('tab',{name:'Share'}));expect(screen.getByText('Share session: current-session')).toBeInTheDocument();
+ fireEvent.click(screen.getByRole('tab',{name:'History'}));
+ expect(screen.queryByText('Replay session: current-session')).not.toBeInTheDocument();
+ fireEvent.click(screen.getByRole('button',{name:'Replays'}));expect(screen.getByText('Replay session: current-session')).toBeInTheDocument();
+});
+
+it.each([
+ ['learning','Memory','Suggestions','No assistant response'],
+ ['knowledge','Memory','Knowledge','Project knowledge editor'],
+ ['skills','Memory','Installed skills','Installed skills list'],
+ ['rewind','Git & worktrees','Restore','Rewind workspace'],
+ ['replays','History','Replays','Replay session: s1'],
+ ['collaboration','Share',null,'Share session: s1'],
+])('opens the retired %s tool id inside %s',(initialTool,tab,section,text)=>{
+ render(<WorkspaceToolsButton workspacePath="/project" currentSessionId="s1" initialTool={initialTool} onInsertPrompt={()=>{}} />);
+ fireEvent.click(screen.getByRole('button',{name:'Workspace tools'}));
+ const panel=screen.getAllByRole('tabpanel').find(node=>!node.hidden);
+ expect([
+  screen.getByRole('tab',{name:tab}).getAttribute('aria-selected'),
+  section?within(panel).getByRole('button',{name:section}).getAttribute('aria-pressed'):null,
+  Boolean(within(panel).queryByText(text)||within(panel).queryByRole('button',{name:text})),
+ ]).toEqual(['true',section?'true':null,true]);
 });
 
 it('shows grouped tool navigation and restores focus when returning to the index', () => {
@@ -242,7 +263,7 @@ describe('Project tools beside the conversation', () => {
         null,
         [['Changes', 'false'], ['Files', 'false'], ['Project', 'true']],
         'History',
-        ['Knowledge', 'Tasks', 'Rewind', 'History', 'Skills', 'Learning', 'Transfers', 'Share', 'Replays'],
+        ['Memory', 'Tasks', 'History', 'Share'],
         null,
       ]);
     } finally { unregister(); }
@@ -300,9 +321,16 @@ describe('Project tools beside the conversation', () => {
         }}
       />
     );
-    expect(within(sections).getByRole('tab', { name: 'Project' })).toHaveAttribute('aria-selected', 'true');
-    const projectTabs = screen.getByRole('tablist', { name: 'Project tools' });
-    expect(within(projectTabs).getByRole('tab', { name: 'Rewind' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByText('Rewind workspace')).toBeInTheDocument();
+    expect(within(sections).getByRole('tab', { name: 'Changes' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('button', { name: 'Restore' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('Rewind workspace')).toBeVisible();
+
+    view.rerender(
+      <WorkspaceToolsPanel
+        onClose={onClose}
+        request={{ key: 3, workspacePath: '/repo/app', currentSessionId: 'session-42', initialTool: 'transfers', onNavigateTerminal, onOpenBrowser }}
+      />
+    );
+    expect(within(sections).getByRole('tab', { name: 'Files' })).toHaveAttribute('aria-selected', 'true');
   });
 });

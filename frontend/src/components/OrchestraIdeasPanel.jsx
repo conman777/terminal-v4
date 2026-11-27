@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { buildPlanIdeasPrompt, formatIdeaTime, ideaSizeLabel } from '../utils/orchestraIdeas';
 import { projectNameFromPath } from '../utils/projectBadge';
+import { IdeasNotesImport } from './IdeasNotesImport';
 import './OrchestraIdeasPanel.css';
 
 export function IdeasBulbIcon({ size = 14 }) {
@@ -76,7 +77,13 @@ export function OrchestraIdeasPanel({
   canPlan = true,
   onPlanTasks,
   onClose,
+  variant = 'side',
+  planTarget = 'orchestra',
 }) {
+  const toComposer = planTarget === 'composer';
+  const plannedMessage = toComposer
+    ? 'Added to the composer. Review the plan request and send it when ready.'
+    : 'Sent to the orchestrator. Its plan is in the chat.';
   const [tab, setTab] = useState('thoughts');
   const [draft, setDraft] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
@@ -201,7 +208,7 @@ export function OrchestraIdeasPanel({
       setPlannedNotice(true);
       if (mobile) onClose?.();
     } catch (sendError) {
-      setPlanError(sendError?.message || 'Could not send selected ideas to Orchestra.');
+      setPlanError(sendError?.message || (toComposer ? 'Could not add selected ideas to the composer.' : 'Could not send selected ideas to Orchestra.'));
     } finally {
       setPlanning(false);
     }
@@ -314,7 +321,7 @@ export function OrchestraIdeasPanel({
     <>
       {mobile && <div className="orc-ideas-scrim" onClick={onClose} aria-hidden="true" />}
       <aside
-        className={`orc-ideas-panel${mobile ? ' is-mobile' : ''}`}
+        className={`orc-ideas-panel${mobile ? ' is-mobile' : variant === 'overlay' ? ' is-overlay' : ''}`}
         aria-label="Project ideas"
         onClick={() => { if (menuOpen) setMenuOpen(false); }}
       >
@@ -393,6 +400,8 @@ export function OrchestraIdeasPanel({
                 </div>
               </div>
 
+              {ideas.importThoughts && <IdeasNotesImport ideas={ideas} projectLabel={projectLabel} />}
+
               {loading && !thoughts.length ? (
                 <div className="orc-ideas-empty">Loading project ideas…</div>
               ) : thoughts.length === 0 ? (
@@ -450,7 +459,7 @@ export function OrchestraIdeasPanel({
             <div className="orc-ideas-empty">
               <strong>No potential tasks</strong>
               {plannedNotice
-                ? 'Sent to the orchestrator. Its plan is in the chat.'
+                ? plannedMessage
                 : 'Break your thoughts down to see them here.'}
             </div>
           ) : (
@@ -509,7 +518,7 @@ export function OrchestraIdeasPanel({
             </div>
           ) : plannedNotice && tasks.length === 0 ? (
             <div className="orc-ideas-foot-line">
-              <span className="orc-ideas-note orc-ideas-grow">Sent to the orchestrator. Its plan is in the chat.</span>
+              <span className="orc-ideas-note orc-ideas-grow">{plannedMessage}</span>
               <button type="button" className="orc-ideas-btn" onClick={() => { setPlannedNotice(false); setTab('thoughts'); }}>
                 Back to thoughts
               </button>
@@ -539,7 +548,9 @@ export function OrchestraIdeasPanel({
                 disabled={!selectedTasks.length || !canPlan || planning}
                 onClick={handlePlanSelected}
               >
-                {planning ? 'Sending…' : `Plan ${selectedTasks.length || ''} selected`.replace('  ', ' ')}
+                {toComposer
+                  ? (planning ? 'Adding…' : `Add ${selectedTasks.length || ''} to composer`.replace('  ', ' '))
+                  : (planning ? 'Sending…' : `Plan ${selectedTasks.length || ''} selected`.replace('  ', ' '))}
               </button>
             </div>
           )}

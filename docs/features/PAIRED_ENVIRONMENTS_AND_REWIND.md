@@ -39,7 +39,7 @@ management. Unsupported account/process/voice controls are disabled remotely.
 ## Coordinated conversation and files rewind
 
 Use **Tools > Git & worktrees** to create an isolated managed checkout and capture
-files checkpoints while you work. In **Tools > Rewind**, select a native
+files checkpoints while you work. In **Tools > Git & worktrees > Restore**, select a native
 conversation, the user turn to rewind **before**, and the files checkpoint to
 restore. The conversation and files checkpoint are chosen separately; a
 checkpoint does not infer which provider message it belongs to.

@@ -179,12 +179,12 @@ python manage.py runserver
 3. Screenshots saved to gallery
 4. Click **Gallery** to view all screenshots
 
-### Notes for Projects
+### Ideas for Projects
 
-1. Click **Notes** in sidebar (or press `Ctrl+Alt+T`)
-2. Add notes about your project
-3. Notes support markdown
-4. Search notes by content
+1. Open a thread in your project and click **Ideas** in its header (or choose **Ideas** from the sidebar apps menu)
+2. Jot rough thoughts as they come
+3. Choose **Break into tasks** to turn them into potential tasks
+4. Pick tasks and plan them: Orchestra sends them to its lead, other threads add the plan request to the composer
 
 ## Keyboard Shortcuts Cheat Sheet
 

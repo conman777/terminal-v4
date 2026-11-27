@@ -65,13 +65,13 @@ Support files must be text without binary control characters. JSON encoding adds
 overhead; encoded proposal and record limits can therefore be reached before a
 text-only budget.
 
-**Tools > Installed skills** remains a read-only discovery and instruction picker
+**Tools > Memory > Installed skills** remains a read-only discovery and instruction picker
 for external host/project skill Markdown. It does not import or execute linked
 supporting files, change external packages, or convert them into V4-owned code.
 
 ## Reviewed learning
 
-**Tools > Learning** prepares a workspace suggestion request in the active
+**Tools > Memory > Suggestions** prepares a workspace suggestion request in the active
 conversation. Preview the matching complete JSON response, stage it, inspect its
 before/after text and supporting-file additions/changes/removals, then accept or
 reject it. Staging never updates saved knowledge. Previous values accompany

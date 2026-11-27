@@ -157,7 +157,7 @@
   font-size: 12.5px;
 }
 
-.pro-file-manager .file-manager-content-search {
+.pro-file-manager :is(.file-manager-content-search, .file-manager-transfers) {
   flex: 0 1 auto;
   min-height: 0;
   max-height: min(40vh, 320px);
@@ -166,7 +166,7 @@
   border-bottom: 1px solid var(--border-subtle);
   background: color-mix(in srgb, var(--bg-base) 28%, transparent);
 }
-.pro-file-manager.is-embedded .file-manager-content-search { max-height: 55%; }
+.pro-file-manager.is-embedded :is(.file-manager-content-search, .file-manager-transfers) { max-height: 55%; }
 .pro-file-manager .file-manager-content-search form { display: flex; gap: 6px; }
 .pro-file-manager .file-manager-content-search input { flex: 1; min-width: 0; }
 .pro-file-manager .file-manager-content-search p { margin: 8px 0; color: var(--text-secondary); font-size: 12px; }

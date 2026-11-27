@@ -226,6 +226,15 @@
   color: var(--text-primary);
 }
 
+/* Sections inside a merged tool (Git: Changes/Restore, History: Conversations/Replays, Memory) */
+.workspace-tools-sections { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.workspace-tools-section-switch { display: inline-flex; align-self: flex-start; flex-wrap: wrap; gap: 2px; padding: 2px; border: 1px solid var(--border-subtle); border-radius: 8px; background: color-mix(in srgb, var(--bg-base) 40%, transparent); }
+.workspace-tools-section-switch button { min-height: 26px; padding: 3px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text-secondary); font: 500 12px/1.3 var(--font-ui); white-space: nowrap; cursor: pointer; }
+.workspace-tools-section-switch button:hover { color: var(--text-primary); background: var(--bg-hover); }
+.workspace-tools-section-switch button[aria-pressed="true"] { color: var(--text-primary); background: var(--bg-elevated); box-shadow: 0 0 0 1px var(--border-default); }
+.workspace-tools-section-switch button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
+.workspace-tools-section-body { min-width: 0; }
+
 .workspace-tools-panel :is(button):focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
 
 .workspace-tools-panel-body {
@@ -257,6 +266,7 @@
   .workspace-tools-panel-close,
   .workspace-tools-segmented button,
   .workspace-tools-browser-btn,
-  .workspace-tools-subpills button { min-height: 44px; }
+  .workspace-tools-subpills button,
+  .workspace-tools-section-switch button { min-height: 44px; }
   .workspace-tools-panel-close { min-width: 44px; }
 }

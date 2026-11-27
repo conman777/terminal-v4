@@ -38,7 +38,6 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { TerminalSessionProvider, useTerminalSession } from './contexts/TerminalSessionContext';
 import { FolderProvider, useFolders } from './contexts/FolderContext';
 import { BookmarkProvider, useBookmarks } from './contexts/BookmarkContext';
-import { NotesProvider, useNotes } from './contexts/NotesContext';
 import { PaneLayoutProvider, usePaneLayout } from './contexts/PaneLayoutContext';
 import { PreviewProvider, usePreview } from './contexts/PreviewContext';
 import { ThemeProvider, useTheme } from './contexts/ThemeContext';
@@ -56,11 +55,11 @@ import { MountOnFirstOpen } from './components/MountOnFirstOpen';
 import { LazyPanel } from './components/LazyPanel';
 import { lazyWithChunkRecovery } from './utils/lazyWithChunkRecovery';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import './ProTerminalEmpty.css';
 import './ProUI.css';
 import { WorkspacePanel } from './components/WorkspacePanel';
 import { WorkspaceToolsPanel } from './components/WorkspaceToolsButton';
 import { closeWorkspaceToolsPanel, openWorkspaceToolsPanel, registerWorkspaceToolsHost, useWorkspaceToolsRequest } from './utils/workspaceToolsPanel';
+import { requestIdeasPad } from './utils/ideasPadRequests';
 import './AppSurface.css';
 import { apiFetch } from './utils/api';
 import { persistJson } from './utils/persistJson';
@@ -123,11 +122,6 @@ const BookmarkModal = lazyWithChunkRecovery(
   () => import('./components/BookmarkModal'),
   'BookmarkModal',
   (module) => module.BookmarkModal
-);
-const NotesModal = lazyWithChunkRecovery(
-  () => import('./components/NotesModal'),
-  'NotesModal',
-  (module) => module.NotesModal
 );
 const ApiSettingsModal = lazyWithChunkRecovery(
   () => import('./components/ApiSettingsModal'),
@@ -295,11 +289,6 @@ function AppContent({ serverControl }) {
   } = useBookmarks();
 
   const {
-    notes, addNote, updateNote, deleteNote,
-    notesLoadStatus, notesLoadError, reloadNotes, notesScopeKey,
-  } = useNotes();
-
-  const {
     paneLayout,
     legacyLayout,
     fullscreenPaneId,
@@ -371,7 +360,6 @@ function AppContent({ serverControl }) {
     showApiSettings, setShowApiSettings,
     showBrowserSettings, setShowBrowserSettings,
     showBookmarks, setShowBookmarks,
-    showNotes, setShowNotes,
     showProcessManager, setShowProcessManager,
     showFileManager, setShowFileManager,
     showSystemResources, setShowSystemResources,
@@ -1540,13 +1528,13 @@ function AppContent({ serverControl }) {
     } },
     { id: 'browser', label: 'Toggle Agent Browser', icon: 'browser', run: toggleBrowser },
     { id: 'preview', label: 'Toggle preview', icon: 'browser', hint: formatBinding(loadBindings().togglePreview), run: toggleWorkspacePreview },
-    { id: 'notes', label: 'Open Notes', icon: 'notes', run: () => setShowNotes(true) },
+    ...(activeSessionId && !showWorkspaceStart ? [{ id: 'ideas', label: 'Open Ideas', icon: 'notes', run: () => requestIdeasPad(activeSessionId) }] : []),
     { id: 'bookmarks', label: 'Open Bookmarks', icon: 'bookmark', run: () => setShowBookmarks(true) },
     { id: 'screenshots', label: 'Open Screenshots', icon: 'files', run: () => setShowScreenshots(true) },
     { id: 'sidebar', label: 'Toggle sidebar', icon: 'sidebar', hint: formatBinding(loadBindings().toggleSidebar), run: toggleSidebar },
     { id: 'theme', label: 'Switch light or dark theme', icon: 'theme', run: toggleTheme },
     { id: 'settings', label: 'Open Settings', icon: 'settings', run: () => setShowSettings(true) },
-  ], [activeSessionId, cancelHistoryNavigation, handleRequestNewSession, handleSelectHistorySession, isMobile, openNewTerminal, projectInfo?.cwd, setShowBookmarks, setShowFileManager, setShowNotes, setShowSettings, startupWorkspacePath, toggleBrowser, toggleSidebar, toggleTheme, toggleWorkspacePreview, workspaceDraftPath]);
+  ], [activeSessionId, cancelHistoryNavigation, handleRequestNewSession, handleSelectHistorySession, isMobile, openNewTerminal, projectInfo?.cwd, setShowBookmarks, setShowFileManager, setShowSettings, showWorkspaceStart, startupWorkspacePath, toggleBrowser, toggleSidebar, toggleTheme, toggleWorkspacePreview, workspaceDraftPath]);
   const paletteThreads = useMemo(() => sessions
     .filter(session => !session.thread?.archived && !isCompanionSession(session))
     .map(session => ({ id: session.id, title: session.thread?.topic || session.title || 'Untitled', project: projectNameFromPath(session.thread?.projectPath || session.cwd || '') })),
@@ -1746,13 +1734,6 @@ function AppContent({ serverControl }) {
     setShowAddProjectModal(true);
   }, []);
 
-  // Opens the new-task composer only; the current conversation stays untouched in the sidebar.
-  const handleStartProjectChat = useCallback((folderPath) => {
-    if (typeof folderPath === 'string' && folderPath) setWorkspaceDraftPath(folderPath);
-    setShowWorkspaceStart(true);
-    if (!folderPath) setShowAddProjectModal(true);
-  }, []);
-
   const handleAddProjectSelect = useCallback((folderPath) => {
     setWorkspaceDraftPath(folderPath);
     addSidebarProject(folderPath);
@@ -1811,6 +1792,7 @@ function AppContent({ serverControl }) {
     : isStructuredSessionId(navigationSession.id)
       ? navigationSession.thread?.projectPath || navigationSession.cwd || currentWorkspacePath
       : currentWorkspacePath || navigationSession.cwd;
+  const openIdeasPad = navigationSession?.id && navigationWorkspacePath ? () => requestIdeasPad(navigationSession.id) : undefined;
   const handleLaunchProviderTerminal = useCallback(async (provider, { mode = 'run' } = {}) => {
     const initialCommand = buildProviderTerminalCommand(provider, mode);
     if (!initialCommand) throw new Error(`${provider?.label || 'This provider'} has no command to run`);
@@ -1970,20 +1952,6 @@ function AppContent({ serverControl }) {
               onExecute={executeBookmark}
             />
           </MountOnFirstOpen>
-          <MountOnFirstOpen isOpen={showNotes}>
-            <NotesModal
-              isOpen={showNotes}
-              onClose={() => setShowNotes(false)}
-              notes={notes}
-              loadStatus={notesLoadStatus}
-              loadError={notesLoadError}
-              onRetryLoad={reloadNotes}
-              scopeKey={notesScopeKey}
-              onAdd={addNote}
-              onUpdate={updateNote}
-              onDelete={deleteNote}
-            />
-          </MountOnFirstOpen>
           <MountOnFirstOpen isOpen={showApiSettings}>
             <ApiSettingsModal
               isOpen={showApiSettings}
@@ -2085,9 +2053,8 @@ function AppContent({ serverControl }) {
             projects={sidebarProjects}
             onAddProject={openAddProjectModal}
             onOpenSettings={handleOpenSettings}
-            onOpenBookmarks={() => setShowBookmarks(true)}
             onOpenScreenshots={() => setShowScreenshots(true)}
-            onOpenNotes={() => setShowNotes(true)}
+            onOpenIdeas={openIdeasPad}
             showPreview={showPreview}
             onTogglePreview={toggleWorkspacePreview}
             showBrowser={showBrowser}
@@ -2141,7 +2108,6 @@ function AppContent({ serverControl }) {
                         onWorkspaceResponseChange={handleWorkspaceResponseChange}
                         onSelectHistorySession={handleSelectHistorySession}
                         onStartWorkspaceTask={handleRequestNewSession}
-                        onStartProjectChat={handleStartProjectChat}
                         projects={sidebarProjects}
                         recentFolders={recentFolders}
                         layout={legacyLayout}
@@ -2263,6 +2229,7 @@ function AppContent({ serverControl }) {
                 initialPath={filesInitialPath}
                 sessionId={navigationSession?.id || null}
                 projectTarget={fileTargetIsCurrent ? filePaneTarget.projectTarget : null}
+                workspacePath={navigationWorkspacePath || ''}
                 isOpen={showFileManager}
                 onClose={() => setShowFileManager(false)}
                 onNavigateTerminal={handleNavigateToPath}
@@ -2314,7 +2281,7 @@ function AppContent({ serverControl }) {
             onOpenBrowserSettings={() => setShowBrowserSettings(true)}
             onOpenWorkspaceBrowser={toggleBrowser}
             onOpenBookmarks={() => setShowBookmarks(true)}
-            onOpenNotes={() => setShowNotes(true)}
+            onOpenIdeas={openIdeasPad}
             onOpenProcessManager={() => setShowProcessManager(true)}
             onLogout={logout}
             keybarOpen={keybarOpen}
@@ -2453,6 +2420,7 @@ function AppContent({ serverControl }) {
               initialPath={filesInitialPath}
               sessionId={navigationSession?.id || null}
               projectTarget={fileTargetIsCurrent ? filePaneTarget.projectTarget : null}
+              workspacePath={navigationWorkspacePath || ''}
               isOpen={showFileManager}
               onClose={() => setShowFileManager(false)}
               onNavigateTerminal={handleNavigateToPath}
@@ -2500,7 +2468,6 @@ function AuthenticatedApp() {
     <div className="environment-workspace" key={environment?.id || "home"}>
     <ThemeProvider>
       <AutocorrectProvider>
-      <NotesProvider>
         <FolderProvider>
           <TerminalSessionProvider>
             <BookmarkProvider>
@@ -2512,7 +2479,6 @@ function AuthenticatedApp() {
             </BookmarkProvider>
           </TerminalSessionProvider>
         </FolderProvider>
-      </NotesProvider>
       </AutocorrectProvider>
     </ThemeProvider>
     </div>

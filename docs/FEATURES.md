@@ -82,7 +82,7 @@ See [Agent browser](features/V4_AGENT_BROWSER.md) for runtime packaging, approva
 
 ### Mobile UI Components
 - **Mobile Header**: Compact top bar for session switching, new terminal actions, overflow utilities, and drawer access
-- **Mobile Drawer**: Sidebar-style mobile navigation for threads, projects, bookmarks, notes, and settings
+- **Mobile Drawer**: Sidebar-style mobile navigation for threads, projects, bookmarks, ideas, and settings
 - **Mobile Shell**: Phone-sized container for the same terminal runtime and composer flow used on desktop
 - **Session Picker**: Header-driven active-session switching without a persistent desktop-style tab strip
 - **Shared Terminal Runtime**: Mobile uses the same `TerminalChat` transport, session lifecycle, and reconnect path as desktop
@@ -145,17 +145,18 @@ See [Agent browser](features/V4_AGENT_BROWSER.md) for runtime packaging, approva
 - **Inline Mic Button**: Voice input directly in terminal
 - **Audio Feedback**: Visual waveform during recording
 
-## Bookmarks & Notes
+## Ideas & Bookmarks
+
+### Ideas
+- **One notes place**: Every thread with a project has an Ideas pad (the bulb in the pane header, or Ideas in the sidebar apps menu, phone menu and command palette)
+- **Thoughts to tasks**: Jot rough thoughts, break them into potential tasks with a model, then plan the ones you pick
+- **Plan anywhere**: In Orchestra the plan goes to the lead; elsewhere the plan request is added to the composer for you to review and send
+- **Notes import**: Notes from the retired Notes pad can be moved into a project's Ideas once; moved notes are kept on the server, marked `moved-to-ideas`
 
 ### Bookmarks
 - **Command Bookmarks**: Save frequently-used commands
-- **Execute Bookmarks**: Run saved commands directly in terminal
-- **Bookmark Management**: Create, update, delete bookmarks
-
-### Notes
-- **Project Notes**: Simple text notes for documentation
-- **Note Management**: Create, update, delete notes
-- **Markdown Support**: Rich text rendering for notes
+- **Execute Bookmarks**: Run saved commands directly in terminal, from the command palette (⌘/Ctrl+K) on desktop or the menu on phones
+- **Bookmark Management**: Create, update, delete bookmarks (command palette → Open Bookmarks)
 
 ## Authentication & Security
 

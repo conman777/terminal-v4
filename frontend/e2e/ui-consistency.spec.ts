@@ -86,11 +86,11 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 393, height: 684 }
     const tools = page.locator('.workspace-tools-dialog');
     await expect(tools).toBeInViewport({ ratio: 1 });
     if (viewport.width <= 768) await expect.poll(async () => (await tools.boundingBox())!.width).toBeGreaterThanOrEqual(viewport.width - 20);
-    await expect(tools.getByRole('tab')).toHaveCount(9);
+    await expect(tools.getByRole('tab')).toHaveCount(5);
     await page.screenshot({ path: testInfo.outputPath('tools-navigation.png') });
     if (viewport.width <= 768) {
       await page.setViewportSize({ width: viewport.width, height: 402 });
-      const replay = tools.getByRole('tab', { name: 'Session replay', exact: true });
+      const replay = tools.getByRole('tab', { name: 'Share', exact: true });
       await replay.scrollIntoViewIfNeeded();
       await expect(replay).toBeInViewport({ ratio: 1 });
       await expect(tools.getByRole('button', { name: 'Close workspace tools', exact: true })).toBeInViewport({ ratio: 1 });

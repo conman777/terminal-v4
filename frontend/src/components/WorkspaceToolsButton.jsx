@@ -1,4 +1,3 @@
-import { FileTransferPanel } from './FileTransferPanel';
 import { CollaborationPanel } from './CollaborationPanel';
 import { SessionReplayPanel } from './SessionReplayPanel';
 import { WorkspaceRewindPanel } from './WorkspaceRewindPanel';
@@ -20,25 +19,46 @@ const WorkspaceGitPanel = lazyWithChunkRecovery(() => import('./WorkspaceGitPane
 const WorkspaceTasksPanel = lazyWithChunkRecovery(() => import('./WorkspaceTasksPanel'), 'WorkspaceTasksPanel', (module) => module.WorkspaceTasksPanel);
 const EmbeddedFileManager = lazyWithChunkRecovery(() => import('./FileManager'), 'FileManager', (module) => module.FileManager);
 
-const tabs = [['git', 'Git & worktrees'], ['history', 'History'], ['rewind', 'Rewind'], ['tasks', 'Tasks & schedules'], ['learning', 'Learning'], ['knowledge', 'Knowledge'], ['skills', 'Installed skills'], ['transfers', 'File transfers'], ['collaboration', 'Share workspace'], ['replays', 'Session replay']];
+const tabs = [['git', 'Git & worktrees'], ['history', 'History'], ['tasks', 'Tasks & schedules'], ['memory', 'Memory'], ['share', 'Share']];
 const groups = [
-  { label: 'Code & history', ids: ['git', 'history', 'rewind'] },
-  { label: 'Plan & improve', ids: ['tasks', 'learning', 'knowledge', 'skills'] },
-  { label: 'Share & move', ids: ['transfers', 'collaboration', 'replays'] },
+  { label: 'Code & history', ids: ['git', 'history'] },
+  { label: 'Plan & share', ids: ['tasks', 'memory', 'share'] },
 ];
 const descriptions = {
-  knowledge: 'Project knowledge and default agent',
-  git: 'Changes, branches and worktrees',
-  files: 'Browse and search workspace files',
-  history: 'Find a saved conversation',
-  rewind: 'Restore an earlier checkpoint',
+  git: 'Changes, worktrees and checkpoints',
+  files: 'Browse, search, send and receive files',
+  history: 'Saved conversations and session replays',
   tasks: 'Manage tasks and schedules',
-  learning: 'Review project suggestions',
-  skills: 'Browse installed skills',
-  transfers: 'Send and receive files',
-  collaboration: 'Invite someone to your workspace',
-  replays: 'Review a recorded session',
+  memory: 'Knowledge, suggestions and skills',
+  share: 'Share a conversation or a live terminal',
 };
+const TOOL_SECTIONS = {
+  git: [['changes', 'Git'], ['rewind', 'Restore']],
+  history: [['conversations', 'Conversations'], ['replays', 'Replays']],
+  memory: [['knowledge', 'Knowledge'], ['learning', 'Suggestions'], ['skills', 'Installed skills']],
+};
+const DEFAULT_SECTIONS = Object.fromEntries(Object.entries(TOOL_SECTIONS).map(([id, list]) => [id, list[0][0]]));
+// Tool ids from before the tabs were merged still open the matching tab and section.
+const TOOL_ALIASES = {
+  rewind: ['git', 'rewind'],
+  replays: ['history', 'replays'],
+  knowledge: ['memory', 'knowledge'],
+  learning: ['memory', 'learning'],
+  skills: ['memory', 'skills'],
+  collaboration: ['share', null],
+  transfers: ['files', null],
+};
+
+function resolveTool(id) {
+  if (TOOL_ALIASES[id]) return { tool: TOOL_ALIASES[id][0], section: TOOL_ALIASES[id][1] };
+  if (id === 'files' || tabs.some(([tabId]) => tabId === id)) return { tool: id, section: null };
+  return null;
+}
+
+function sectionsFor(initialTool) {
+  const resolved = resolveTool(initialTool);
+  return resolved?.section ? { ...DEFAULT_SECTIONS, [resolved.tool]: resolved.section } : DEFAULT_SECTIONS;
+}
 
 const INSPECTOR_SECTIONS = [
   ['changes', 'Changes'],
@@ -47,24 +67,33 @@ const INSPECTOR_SECTIONS = [
 ];
 
 const PROJECT_TOOLS = [
-  ['knowledge', 'Knowledge'],
+  ['memory', 'Memory'],
   ['tasks', 'Tasks'],
-  ['rewind', 'Rewind'],
   ['history', 'History'],
-  ['skills', 'Skills'],
-  ['learning', 'Learning'],
-  ['transfers', 'Transfers'],
-  ['collaboration', 'Share'],
-  ['replays', 'Replays'],
+  ['share', 'Share'],
 ];
 
 const PROJECT_TOOL_IDS = new Set(PROJECT_TOOLS.map(([id]) => id));
 
 function resolveInspectorState(initialTool) {
-  if (initialTool === 'files') return { section: 'files', projectTool: 'knowledge', activeTool: 'files' };
-  if (initialTool === 'project') return { section: 'project', projectTool: 'knowledge', activeTool: 'knowledge' };
-  if (PROJECT_TOOL_IDS.has(initialTool)) return { section: 'project', projectTool: initialTool, activeTool: initialTool };
-  return { section: 'changes', projectTool: 'knowledge', activeTool: 'git' };
+  const tool = resolveTool(initialTool)?.tool;
+  if (tool === 'files') return { section: 'files', projectTool: 'memory', activeTool: 'files' };
+  if (initialTool === 'project') return { section: 'project', projectTool: 'memory', activeTool: 'memory' };
+  if (PROJECT_TOOL_IDS.has(tool)) return { section: 'project', projectTool: tool, activeTool: tool };
+  return { section: 'changes', projectTool: 'memory', activeTool: 'git' };
+}
+
+function ToolSections({ toolId, active, onSelect, children }) {
+  const list = TOOL_SECTIONS[toolId];
+  const [visited, setVisited] = useState([active]);
+  useEffect(() => { setVisited(current => current.includes(active) ? current : [...current, active]); }, [active]);
+  const label = tabs.find(([id]) => id === toolId)?.[1] || toolId;
+  return <div className="workspace-tools-sections">
+    <div className="workspace-tools-section-switch" role="group" aria-label={`${label} sections`}>
+      {list.map(([id, sectionLabel]) => <button key={id} type="button" aria-pressed={active === id} onClick={() => onSelect(id)}>{sectionLabel}</button>)}
+    </div>
+    {list.filter(([id]) => visited.includes(id)).map(([id]) => <div key={id} className="workspace-tools-section-body" hidden={active !== id}>{children(id)}</div>)}
+  </div>;
 }
 
 function InspectorIcon({ name }) {
@@ -82,31 +111,41 @@ function InspectorIcon({ name }) {
   );
 }
 
-function renderToolBody(id, { workspacePath, currentSessionId, latestAssistantText, onStartTask, onSelectSession, onInsertPrompt, onInsertContext, onNavigateTerminal, projectTarget, aiOptions, turnRange, requestKey }, navigate, onClose) {
+function renderToolBody(id, { workspacePath, currentSessionId, latestAssistantText, onStartTask, onSelectSession, onInsertPrompt, onInsertContext, onNavigateTerminal, projectTarget, aiOptions, turnRange, requestKey, sections = DEFAULT_SECTIONS, onSelectSection }, navigate, onClose) {
   const insertContext = onInsertContext || onInsertPrompt;
+  const insertPrompt = onInsertPrompt ? prompt => navigate(onInsertPrompt, prompt) : undefined;
+  const selectSession = onSelectSession ? sessionId => navigate(onSelectSession, sessionId) : undefined;
+  const withSections = render => <ToolSections toolId={id} active={sections[id]} onSelect={section => onSelectSection?.(id, section)}>{render}</ToolSections>;
   return <>
-    {id === 'knowledge' && <WorkspaceProfileEditor embedded key={workspacePath} workspacePath={workspacePath} aiOptions={aiOptions || NEW_TAB_AI_OPTIONS}
-      onInsertContext={insertContext ? context => navigate(insertContext, context) : undefined} onClose={onClose} />}
-    {id === 'git' && <LazyPanel name="Git tools">
-      <WorkspaceGitPanel key={turnRange ? requestKey : undefined} workspacePath={workspacePath} turnRange={turnRange}
-        onStartTask={onStartTask ? path => navigate(onStartTask, path) : undefined} />
-    </LazyPanel>}
-    {id === 'files' && <LazyPanel name="Files"><EmbeddedFileManager key={workspacePath} embedded isOpen initialPath={workspacePath} sessionId={currentSessionId || null} projectTarget={projectTarget || null} onNavigateTerminal={onNavigateTerminal} /></LazyPanel>}
-    {id === 'history' && <SessionHistorySearch workspacePath={workspacePath} onInsertPrompt={onInsertPrompt ? prompt => navigate(onInsertPrompt, prompt) : undefined} onSelectSession={onSelectSession ? id => navigate(onSelectSession, id) : undefined} />}
-    {id === 'rewind' && <WorkspaceRewindPanel workspacePath={workspacePath} onSelectSession={onSelectSession ? id => navigate(onSelectSession, id) : undefined} />}
-    {id === 'tasks' && <LazyPanel name="Tasks"><WorkspaceTasksPanel workspacePath={workspacePath} currentSessionId={currentSessionId} latestAssistantText={latestAssistantText} onInsertPrompt={onInsertPrompt ? prompt => navigate(onInsertPrompt, prompt) : undefined} /></LazyPanel>}
-    {id === 'learning' && <WorkspaceProposalsPanel workspacePath={workspacePath} latestAssistantText={latestAssistantText} onRequestSuggestions={onInsertPrompt ? prompt => navigate(onInsertPrompt, prompt) : undefined} />}
-    {id === 'transfers' && <FileTransferPanel workspacePath={workspacePath} />}
-    {id === 'collaboration' && <CollaborationPanel workspacePath={workspacePath} sessionId={currentSessionId} onInsertPrompt={onInsertPrompt ? prompt => navigate(onInsertPrompt, prompt) : undefined} />}
-    {id === 'replays' && <SessionReplayPanel workspacePath={workspacePath} sessionId={currentSessionId} />}
-    {id === 'skills' && <WorkspaceSkillsPanel workspacePath={workspacePath} onInsertContext={onInsertPrompt ? prompt => navigate(onInsertPrompt, prompt) : undefined} />}
+    {id === 'git' && withSections(section => <>
+      {section === 'changes' && <LazyPanel name="Git tools">
+        <WorkspaceGitPanel key={turnRange ? requestKey : undefined} workspacePath={workspacePath} turnRange={turnRange}
+          onStartTask={onStartTask ? path => navigate(onStartTask, path) : undefined} />
+      </LazyPanel>}
+      {section === 'rewind' && <WorkspaceRewindPanel workspacePath={workspacePath} onSelectSession={selectSession} />}
+    </>)}
+    {id === 'files' && <LazyPanel name="Files"><EmbeddedFileManager key={workspacePath} embedded isOpen initialPath={workspacePath} workspacePath={workspacePath} sessionId={currentSessionId || null} projectTarget={projectTarget || null} onNavigateTerminal={onNavigateTerminal} /></LazyPanel>}
+    {id === 'history' && withSections(section => <>
+      {section === 'conversations' && <SessionHistorySearch workspacePath={workspacePath} onInsertPrompt={insertPrompt} onSelectSession={selectSession} />}
+      {section === 'replays' && <SessionReplayPanel workspacePath={workspacePath} sessionId={currentSessionId} />}
+    </>)}
+    {id === 'tasks' && <LazyPanel name="Tasks"><WorkspaceTasksPanel workspacePath={workspacePath} currentSessionId={currentSessionId} latestAssistantText={latestAssistantText} onInsertPrompt={insertPrompt} /></LazyPanel>}
+    {id === 'memory' && withSections(section => <>
+      {section === 'knowledge' && <WorkspaceProfileEditor embedded key={workspacePath} workspacePath={workspacePath} aiOptions={aiOptions || NEW_TAB_AI_OPTIONS}
+        onInsertContext={insertContext ? context => navigate(insertContext, context) : undefined} onClose={onClose} />}
+      {section === 'learning' && <WorkspaceProposalsPanel workspacePath={workspacePath} latestAssistantText={latestAssistantText} onRequestSuggestions={insertPrompt} />}
+      {section === 'skills' && <WorkspaceSkillsPanel workspacePath={workspacePath} onInsertContext={insertPrompt} />}
+    </>)}
+    {id === 'share' && <CollaborationPanel workspacePath={workspacePath} sessionId={currentSessionId} onInsertPrompt={insertPrompt} />}
   </>;
 }
 
 function WorkspaceToolsDialog({ workspacePath, currentSessionId, latestAssistantText, initialTool, onStartTask, onSelectSession, onInsertPrompt, onInsertContext, aiOptions, onClose }) {
-  const hasInitialTool = tabs.some(([id]) => id === initialTool);
-  const startingTool = hasInitialTool ? initialTool : 'git';
+  const resolvedInitial = resolveTool(initialTool)?.tool;
+  const hasInitialTool = tabs.some(([id]) => id === resolvedInitial);
+  const startingTool = hasInitialTool ? resolvedInitial : 'git';
   const [tab, setTab] = useState(startingTool);
+  const [sections, setSections] = useState(() => sectionsFor(initialTool));
   const [navigationError, setNavigationError] = useState('');
   const [showTool, setShowTool] = useState(hasInitialTool);
   const isMobile = useMobileDetect();
@@ -200,7 +239,8 @@ function WorkspaceToolsDialog({ workspacePath, currentSessionId, latestAssistant
         {navigationError && <p role="alert">{navigationError}</p>}
         {tabs.map(([id]) => <div key={id} role="tabpanel" id={titleId + '-panel-' + id} aria-labelledby={titleId + '-tab-' + id} tabIndex={0} hidden={tab !== id}>
           {visited.includes(id) && <>
-            {renderToolBody(id, { workspacePath, currentSessionId, latestAssistantText, onStartTask, onSelectSession, onInsertPrompt, onInsertContext, aiOptions }, navigate, onClose)}
+            {renderToolBody(id, { workspacePath, currentSessionId, latestAssistantText, onStartTask, onSelectSession, onInsertPrompt, onInsertContext, aiOptions,
+              sections, onSelectSection: (toolId, section) => setSections(current => ({ ...current, [toolId]: section })) }, navigate, onClose)}
           </>}
         </div>)}
       </div>
@@ -214,6 +254,7 @@ export function WorkspaceToolsPanel({ request, onClose = closeWorkspaceToolsPane
   const initial = resolveInspectorState(request.initialTool);
   const [section, setSection] = useState(initial.section);
   const [projectTool, setProjectTool] = useState(initial.projectTool);
+  const [sections, setSections] = useState(() => sectionsFor(request.initialTool));
   const [visited, setVisited] = useState([initial.activeTool]);
   const [navigationError, setNavigationError] = useState('');
   const latestAssistantText = request.readLatestAssistantText?.() ?? request.latestAssistantText;
@@ -222,7 +263,9 @@ export function WorkspaceToolsPanel({ request, onClose = closeWorkspaceToolsPane
   useEffect(() => {
     const resolved = resolveInspectorState(request.initialTool);
     setSection(resolved.section);
-    if (PROJECT_TOOL_IDS.has(request.initialTool)) setProjectTool(request.initialTool);
+    if (resolved.section === 'project') setProjectTool(resolved.projectTool);
+    const deepLinked = resolveTool(request.initialTool);
+    if (deepLinked?.section) setSections(current => ({ ...current, [deepLinked.tool]: deepLinked.section }));
     setVisited(current => current.includes(resolved.activeTool) ? current : [...current, resolved.activeTool]);
     setNavigationError('');
   }, [request.key, request.initialTool]);
@@ -364,6 +407,8 @@ export function WorkspaceToolsPanel({ request, onClose = closeWorkspaceToolsPane
                 aiOptions: request.aiOptions,
                 turnRange: request.turnRange,
                 requestKey: request.key,
+                sections,
+                onSelectSection: (toolId, nextSection) => setSections(current => ({ ...current, [toolId]: nextSection })),
               }, navigate, onClose)}
             </div>
           );

@@ -38,12 +38,12 @@ const scopeSnapshot = () => {
   return JSON.stringify([auth.generation, auth.session, auth.home, auth.userId, environmentEpoch(getEnvironmentSignal()), environmentEpoch(environment)]);
 };
 
-export function ConversationSharePanel({ sessionId, onInsertPrompt, pollMs = 5000 }) {
+export function ConversationSharePanel({ sessionId, onInsertPrompt, pollMs = 5000, heading = 'Share this conversation' }) {
   const identity = useSyncExternalStore(subscribeScope, scopeSnapshot);
-  return <ConversationShareScope key={JSON.stringify([identity, sessionId])} sessionId={sessionId} onInsertPrompt={onInsertPrompt} pollMs={pollMs} />;
+  return <ConversationShareScope key={JSON.stringify([identity, sessionId])} sessionId={sessionId} onInsertPrompt={onInsertPrompt} pollMs={pollMs} heading={heading} />;
 }
 
-function ConversationShareScope({ sessionId, onInsertPrompt, pollMs }) {
+function ConversationShareScope({ sessionId, onInsertPrompt, pollMs, heading }) {
   const id = useId();
   const auth = useRef(captureAuthScope()).current;
   const environmentSignal = useRef(getEnvironmentSignal()).current;
@@ -105,8 +105,8 @@ function ConversationShareScope({ sessionId, onInsertPrompt, pollMs }) {
     }
   });
 
-  return <section className="collaboration-panel conversation-share" aria-label="Conversation sharing">
-    <header><h3>Share this conversation</h3></header>
+  return <section className="collaboration-panel conversation-share" aria-label={heading}>
+    <header><h3>{heading}</h3></header>
     <p role="note">A guest can read this one conversation's messages and nothing else. They cannot see tool output, approvals, files, other conversations or terminals, and cannot make the agent do anything. The link works once and expires on its own; you can stop sharing at any time and access ends on the guest's next request.</p>
     {remote && <p role="status">Open Terminal v4 directly on the owning server to share a conversation.</p>}
     <form onSubmit={create}>

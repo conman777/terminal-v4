@@ -14,7 +14,7 @@ A browser-based terminal emulator that provides remote access to your system's c
 - 🎤 **Voice Input** - AI-powered voice-to-text with Groq Whisper
 - 📱 **Mobile Optimized** - Touch gestures, mobile keybar, and responsive UI
 - 📸 **Screenshots & Recording** - Capture screenshots and record videos of preview panels
-- 📝 **Bookmarks & Notes** - Save commands and project notes
+- 📝 **Ideas & Bookmarks** - Jot rough ideas per project in the Ideas pad and turn them into plans; save commands as bookmarks
 - 🌐 **Remote Access** - Access your terminal from any browser with JWT authentication
 
 See [FEATURES.md](docs/FEATURES.md) for a comprehensive feature catalog.
