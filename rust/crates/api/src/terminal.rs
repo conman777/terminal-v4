@@ -2880,9 +2880,14 @@ async fn write_session_output(
     if !persist.compaction_scheduled {
         persist.compaction_scheduled = true;
         let config = config.clone();
-        let session = session.clone();
+        // Weak, so a session that was stopped and dropped is not kept alive
+        // for the whole wait.
+        let session = Arc::downgrade(session);
         tokio::spawn(async move {
             sleep(JOURNAL_COMPACT_AFTER).await;
+            let Some(session) = session.upgrade() else {
+                return;
+            };
             let mut persist = session.persist.lock().await;
             persist.compaction_scheduled = false;
             // Finalizing paths write the snapshot themselves; a deleted
