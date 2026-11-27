@@ -181,11 +181,11 @@ fn validate(root: &Path) -> Result<BrowserRuntime, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
-    fn fixture(root: &Path) -> BrowserRuntime {
+    pub(crate) fn fixture(root: &Path) -> BrowserRuntime {
         let node = root.join("node/bin/node");
         let chromium = root.join("browsers/chromium-1248/chrome");
         for file in [&node, &chromium] {

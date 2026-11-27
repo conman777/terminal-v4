@@ -1,12 +1,12 @@
 # Database Schema
 
 Terminal v4 uses SQLite for authentication and user settings. Most session data
-is stored as JSON files under `backend/data/users/`.
+is stored as JSON files under `<data dir>/users/`.
 
 ## SQLite
 
 Location:
-- Default: `backend/data/terminal.db`
+- Default: `terminal.db` in the data directory (platform application-data folder, e.g. `~/Library/Application Support/terminal-v4` on macOS)
 - Override with `TERMINAL_DATA_DIR` or `DATA_DIR`
 
 ### migrations
@@ -63,7 +63,7 @@ Note: Browser-related preferences are stored in the existing user settings flow 
 
 ## File-Based Storage
 
-These are JSON files stored under `backend/data/users/<userId>/`:
+These are JSON files stored under `<data dir>/users/<userId>/`:
 
 - `sessions/*.json` (terminal session history + metadata)
 - `sessions-metadata.json` (lightweight title/cwd index for recovery)
@@ -94,8 +94,7 @@ updated binary with migrated data. Legacy input is accepted automatically.
 
 ## Preview Cookie Store
 
-- File: `backend/data/preview-cookies.json`
-- Override base dir with `TERMINAL_DATA_DIR` or `DATA_DIR`
+- Held by the Rust preview proxy's cookie jar (`rust/crates/api/src/preview/cookie_jar.rs`); the old `backend/data/preview-cookies.json` file belonged to the legacy Fastify server and is no longer read
 
 ## In-Memory Stores (Not Persisted)
 
@@ -105,7 +104,7 @@ updated binary with migrated data. Legacy input is accepted automatically.
 
 ## Remote workspace persistence
 
-The active Rust runtime uses AppConfig.data_dir/terminal.db (TERMINAL_DATA_DIR or DATA_DIR can override the platform application-data default). Legacy backend/data locations above describe the previous backend.
+The Rust runtime keeps everything under `AppConfig.data_dir` (`TERMINAL_DATA_DIR` or `DATA_DIR` override the platform application-data default), including `terminal.db`. The legacy `backend/data` folder belonged to the old Fastify server and is not used.
 
 | Table | Scope and data |
 | --- | --- |

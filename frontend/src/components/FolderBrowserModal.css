@@ -128,10 +128,6 @@
 }
 
 /* ── Top Config / Search ── */
-.pro-fb-config-row {
-  display: flex;
-  gap: 12px;
-}
 
 .pro-fb-field {
   display: flex;
@@ -150,19 +146,6 @@
   color: var(--text-muted);
   text-transform: uppercase;
   letter-spacing: 0.05em;
-}
-
-.pro-fb-input-wrapper {
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-
-.pro-fb-input-wrapper svg {
-  position: absolute;
-  right: 10px;
-  pointer-events: none;
-  color: var(--text-muted);
 }
 
 .pro-fb-input,
@@ -619,29 +602,6 @@
   padding: 6px;
 }
 
-.pro-folder-browser .tv4-agent-model-provider + .tv4-agent-model-provider {
-  margin-top: 8px;
-}
-
-.pro-folder-browser .tv4-agent-model-provider-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 5px 7px;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.pro-folder-browser .tv4-agent-model-provider-heading strong {
-  color: var(--text-secondary, var(--text-primary));
-  font-size: 11px;
-}
-
-.pro-folder-browser .tv4-agent-model-provider-heading span {
-  font-family: var(--font-mono);
-}
-
 .pro-folder-browser .tv4-agent-model-option {
   width: 100%;
   display: flex;
@@ -700,10 +660,6 @@
   .pro-folder-browser {
     width: 95%;
     max-height: 90vh;
-  }
-  
-  .pro-fb-config-row {
-    flex-direction: column;
   }
 
   .pro-folder-browser .tv4-agent-model-picker-controls {

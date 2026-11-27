@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiGet } from '../utils/api';
 import { DiffPane } from './DiffPane';
 
@@ -131,6 +131,70 @@ describe('DiffPane', () => {
     expect([split, screen.getByRole('button', { name: 'Split' }).getAttribute('aria-pressed'), onComment.mock.calls]).toEqual([
       true, 'true', [['In src/util.rs line 1 (`const src_util_rs = 2;`): Rename']],
     ]);
+  });
+
+  describe('layout by pane width', () => {
+    let observers;
+    const pressed = name => screen.getByRole('button', { name }).getAttribute('aria-pressed');
+    const layouts = () => [pressed('Unified'), pressed('Split')];
+
+    beforeEach(() => {
+      observers = [];
+      vi.stubGlobal('ResizeObserver', class { constructor(callback) { this.callback = callback; observers.push(this); } observe() {} disconnect() {} });
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    const measuring = width => vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function () {
+      return { width: this.classList.contains('diff-pane') ? width : 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON() {} };
+    });
+
+    it('shows Unified in a pane narrower than 760px even after Split was chosen in a wide pane', async () => {
+      serve();
+      localStorage.setItem('tv4DiffLayout', 'split');
+      const measure = measuring(500);
+      render(<DiffPane workspacePath={REPO} turnRange={TURN} />);
+      await screen.findByLabelText('Diff for src/app.js');
+      expect(layouts()).toEqual(['true', 'false']);
+      measure.mockRestore();
+    });
+
+    it('keeps a wide pane on the saved wide choice', async () => {
+      serve();
+      localStorage.setItem('tv4DiffLayout', 'split');
+      const measure = measuring(900);
+      render(<DiffPane workspacePath={REPO} turnRange={TURN} />);
+      await screen.findByLabelText('Diff for src/app.js');
+      expect(layouts()).toEqual(['false', 'true']);
+      measure.mockRestore();
+    });
+
+    it('remembers an explicit Split choice made in a narrow pane without changing the wide choice', async () => {
+      serve();
+      const measure = measuring(500);
+      const first = render(<DiffPane workspacePath={REPO} turnRange={TURN} />);
+      await screen.findByLabelText('Diff for src/app.js');
+      fireEvent.click(screen.getByRole('button', { name: 'Split' }));
+      const stored = [localStorage.getItem('tv4DiffLayoutNarrow'), localStorage.getItem('tv4DiffLayout')];
+      first.unmount();
+      render(<DiffPane workspacePath={REPO} turnRange={TURN} />);
+      await screen.findByLabelText('Diff for src/app.js');
+      expect([stored, layouts()]).toEqual([['split', null], ['false', 'true']]);
+      measure.mockRestore();
+    });
+
+    it('switches layout when the pane is resized across 760px', async () => {
+      serve();
+      localStorage.setItem('tv4DiffLayout', 'split');
+      const measure = measuring(900);
+      render(<DiffPane workspacePath={REPO} turnRange={TURN} />);
+      await screen.findByLabelText('Diff for src/app.js');
+      const wide = layouts();
+      act(() => observers[0].callback([{ contentRect: { width: 520 } }]));
+      const narrow = layouts();
+      act(() => observers[0].callback([{ contentRect: { width: 800 } }]));
+      expect([wide, narrow, layouts()]).toEqual([['false', 'true'], ['true', 'false'], ['false', 'true']]);
+      measure.mockRestore();
+    });
   });
 
   it('explains an empty source and a failed load', async () => {

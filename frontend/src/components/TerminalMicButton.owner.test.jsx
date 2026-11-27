@@ -1,4 +1,3 @@
-import React from 'react';
 import {act,render,fireEvent,screen,waitFor} from '@testing-library/react';
 import {it,expect,vi,beforeEach,afterEach} from 'vitest';
 const api=vi.hoisted(()=>({get:vi.fn(),fetch:vi.fn()}));

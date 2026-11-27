@@ -17,7 +17,7 @@ import { useProjectGitSummary } from '../hooks/useProjectBranches';
 import { gitFactOwners, rowGitPath } from '../utils/threadRowInfo';
 import './MobileUI.css';
 import './ThreadRelations.css';
-import { IdeasBulbIcon } from './OrchestraIdeasPanel';
+import { IdeasBulbIcon } from './OrchestraIdeasButton';
 
 function formatRelativeTime(timestamp) {
   if (!timestamp) return null;

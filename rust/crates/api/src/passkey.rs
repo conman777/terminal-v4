@@ -263,7 +263,7 @@ fn passkey_metadata(passkey: &Passkey) -> Result<PasskeyMetadata, String> {
 
     Ok(PasskeyMetadata {
         credential_id,
-        counter: i64::try_from(credential.counter).unwrap_or(i64::MAX),
+        counter: i64::from(credential.counter),
         device_type: if credential.backup_eligible {
             "multiDevice".to_string()
         } else {

@@ -1,3 +1,4 @@
+use crate::browser_runtime::BrowserRuntime;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -67,7 +68,9 @@ pub async fn take_screenshot(
 
     validate_viewport(viewport_width, viewport_height)?;
 
-    let mut command = Command::new(recording_node_binary());
+    let runtime = crate::browser_runtime::resolve().ok();
+    let mut command = Command::new(recording_node_binary(runtime.as_ref()));
+    use_browser_runtime_chromium(&mut command, runtime.as_ref());
     command
         .arg("-e")
         .arg(include_str!("preview/screenshot.js"))
@@ -77,7 +80,7 @@ pub async fn take_screenshot(
         .env("TERMINAL_V4_SCREENSHOT_FULL_PAGE", full_page.to_string())
         .env("TERMINAL_V4_SCREENSHOT_WIDTH", viewport_width.to_string())
         .env("TERMINAL_V4_SCREENSHOT_HEIGHT", viewport_height.to_string())
-        .current_dir(playwright_workdir())
+        .current_dir(playwright_workdir(runtime.as_ref()))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let (child, tree) = spawn_capture_helper(&mut command)?;
@@ -131,7 +134,9 @@ async fn start_recording_with_timeout(
         .await
         .map_err(|e| format!("Failed to create recording directory: {e}"))?;
 
-    let mut command = Command::new(recording_node_binary());
+    let runtime = crate::browser_runtime::resolve().ok();
+    let mut command = Command::new(recording_node_binary(runtime.as_ref()));
+    use_browser_runtime_chromium(&mut command, runtime.as_ref());
     command
         .arg("-e")
         .arg(recording_node_script())
@@ -142,7 +147,7 @@ async fn start_recording_with_timeout(
         )
         .env("TERMINAL_V4_RECORDING_WIDTH", viewport_width.to_string())
         .env("TERMINAL_V4_RECORDING_HEIGHT", viewport_height.to_string())
-        .current_dir(playwright_workdir())
+        .current_dir(playwright_workdir(runtime.as_ref()))
         .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -350,21 +355,26 @@ fn validate_capture_filename(filename: &str) -> Result<(), String> {
 }
 
 fn validate_viewport(width: u32, height: u32) -> Result<(), String> {
-    if width < 320 || width > 3840 {
+    if !(320..=3840).contains(&width) {
         return Err(format!("Width {width} out of range 320-3840"));
     }
-    if height < 240 || height > 2160 {
+    if !(240..=2160).contains(&height) {
         return Err(format!("Height {height} out of range 240-2160"));
     }
     Ok(())
 }
 
-fn recording_node_binary() -> String {
-    std::env::var("PLAYWRIGHT_NODE_BIN").unwrap_or_else(|_| "node".to_string())
+fn recording_node_binary(runtime: Option<&BrowserRuntime>) -> std::ffi::OsString {
+    std::env::var_os("PLAYWRIGHT_NODE_BIN")
+        .or_else(|| runtime.map(|runtime| runtime.node.clone().into_os_string()))
+        .unwrap_or_else(|| "node".into())
 }
 
-fn playwright_workdir() -> PathBuf {
-    let root = std::env::var_os("TERMINAL_V4_RUNTIME_ROOT")
+fn playwright_workdir(runtime: Option<&BrowserRuntime>) -> PathBuf {
+    if let Some(runtime) = runtime {
+        return runtime.root.clone();
+    }
+    std::env::var_os("TERMINAL_V4_RUNTIME_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -372,20 +382,14 @@ fn playwright_workdir() -> PathBuf {
                 .nth(3)
                 .expect("api crate should be nested under rust/crates/api")
                 .to_path_buf()
-        });
-    playwright_workdir_from_root(&root)
+        })
 }
 
-fn playwright_workdir_from_root(root: &Path) -> PathBuf {
-    if root.join("node_modules/playwright/package.json").is_file() {
-        root.to_path_buf()
-    } else if root
-        .join("backend/node_modules/playwright/package.json")
-        .is_file()
-    {
-        root.join("backend")
-    } else {
-        root.to_path_buf()
+fn use_browser_runtime_chromium(command: &mut Command, runtime: Option<&BrowserRuntime>) {
+    if std::env::var_os("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH").is_none() {
+        if let Some(runtime) = runtime {
+            command.env("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH", &runtime.chromium);
+        }
     }
 }
 
@@ -542,19 +546,63 @@ mod tests {
     static ENV_LOCK: LazyLock<StdMutex<()>> = LazyLock::new(|| StdMutex::new(()));
 
     #[test]
-    fn playwright_runtime_uses_packaged_root_or_legacy_backend_without_source_checkout() {
-        let runtime = tempdir().unwrap();
-        let backend = runtime.path().join("backend");
-        std::fs::create_dir_all(backend.join("node_modules/playwright")).unwrap();
-        std::fs::write(backend.join("node_modules/playwright/package.json"), "{}").unwrap();
-        assert_eq!(playwright_workdir_from_root(runtime.path()), backend);
-        std::fs::create_dir_all(runtime.path().join("node_modules/playwright")).unwrap();
-        std::fs::write(
-            runtime.path().join("node_modules/playwright/package.json"),
-            "{}",
-        )
-        .unwrap();
-        assert_eq!(playwright_workdir_from_root(runtime.path()), runtime.path());
+    fn capture_helpers_run_from_the_browser_runtime_and_ignore_legacy_backend() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let temp = tempdir().unwrap();
+        let installed = crate::browser_runtime::tests::fixture(&temp.path().join("browser"));
+        let source_root = temp.path().join("root");
+        let legacy = source_root.join("backend/node_modules/playwright");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("package.json"), "{}").unwrap();
+        let previous_root = std::env::var_os("TERMINAL_V4_RUNTIME_ROOT");
+        let previous_node = std::env::var_os("PLAYWRIGHT_NODE_BIN");
+        let previous_chromium = std::env::var_os("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH");
+        unsafe {
+            std::env::set_var("TERMINAL_V4_RUNTIME_ROOT", &source_root);
+            std::env::remove_var("PLAYWRIGHT_NODE_BIN");
+            std::env::remove_var("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH");
+        }
+        let mut command = Command::new("node");
+        use_browser_runtime_chromium(&mut command, Some(&installed));
+        let chromium_env = command
+            .as_std()
+            .get_envs()
+            .find(|(name, _)| *name == "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+            .and_then(|(_, value)| value.map(PathBuf::from));
+        let observed = (
+            playwright_workdir(Some(&installed)),
+            playwright_workdir(None),
+            recording_node_binary(Some(&installed)),
+            recording_node_binary(None),
+            chromium_env,
+        );
+        unsafe {
+            std::env::set_var("PLAYWRIGHT_NODE_BIN", "/override/node");
+        }
+        let node_override = recording_node_binary(Some(&installed));
+        unsafe {
+            for (name, value) in [
+                ("TERMINAL_V4_RUNTIME_ROOT", previous_root),
+                ("PLAYWRIGHT_NODE_BIN", previous_node),
+                ("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH", previous_chromium),
+            ] {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+        assert_eq!(
+            observed,
+            (
+                installed.root.clone(),
+                source_root,
+                installed.node.clone().into_os_string(),
+                "node".into(),
+                Some(installed.chromium.clone()),
+            )
+        );
+        assert_eq!(node_override, std::ffi::OsString::from("/override/node"));
     }
 
     #[tokio::test]

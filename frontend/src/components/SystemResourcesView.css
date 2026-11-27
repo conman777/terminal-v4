@@ -40,7 +40,6 @@
 .sr-io-value { margin-left: auto; }
 .sr-latency-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 6px 0; }
 .sr-latency-label { min-width: 80px; color: var(--text-secondary); font-size: 12px; }
-.sr-latency-max { color: var(--text-secondary); font-size: 12px; font-weight: 400; }
 .sr-processes-section { margin-top: 16px; }
 .sr-processes-section h2 { margin: 0 0 12px; color: var(--text-primary); font: 500 14px/1.5 var(--font-ui); }
 .sr-processes-table { min-width: 0; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-surface); overflow: auto; }

@@ -381,7 +381,7 @@ fn decode_html(blob: &str) -> Result<String, String> {
         .bytes()
         .filter(|byte| !byte.is_ascii_whitespace())
         .collect();
-    if bytes.len() % 4 != 0 || bytes.len() > ((MAX_HTML + 2) / 3) * 4 {
+    if !bytes.len().is_multiple_of(4) || bytes.len() > MAX_HTML.div_ceil(3) * 4 {
         return Err("MCP App HTML blob exceeds its limit or has invalid base64".into());
     }
     let mut result = Vec::new();
@@ -523,13 +523,11 @@ async fn start_open(session: Arc<AppSession>, server: ServerConfig, input: OpenI
         result => {
             let mut error = result.err();
             let closed = owned.as_mut().unwrap().close().await;
-            if closed.is_ok() {
-                owned.take();
-            } else {
-                error = Some(format!(
-                    "MCP App cleanup failed: {}",
-                    closed.as_ref().unwrap_err()
-                ));
+            match &closed {
+                Ok(_) => {
+                    owned.take();
+                }
+                Err(cleanup) => error = Some(format!("MCP App cleanup failed: {cleanup}")),
             }
             session.receipt.send_replace(Receipt {
                 status: if *session.cancel.borrow() && closed.is_ok() {

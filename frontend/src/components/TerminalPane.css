@@ -218,7 +218,6 @@
 .terminal-pane-ui .ph-menu-divider { height: 1px; margin: 4px 6px; background: var(--border-subtle); }
 .terminal-pane-ui .ph-controls .ph-stop-btn { width: auto; min-height: 32px; padding-inline: 8px; gap: 6px; }
 .terminal-pane-ui .ph-controls .ph-stop-btn { border-color: var(--border-default); }
-.terminal-pane-ui .ph-divider { width: 1px; height: 16px; margin-inline: 2px; background: var(--border-subtle); }
 .terminal-pane-ui .ph-btn:focus-visible,
 .terminal-pane-ui .ph-session-btn:focus-visible,
 .terminal-pane-ui .ph-menu-item:focus-visible {

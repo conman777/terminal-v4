@@ -113,7 +113,7 @@ it('a pending history reopen cannot restore focus to a closed pane', async () =>
   });
   fireEvent.keyDown(document.body, {key:'2', metaKey:true});
   fireEvent.click(screen.getByRole('button', {name:'Project tools', exact:true}));
-  fireEvent.click(screen.getByRole('tab', {name:'Project', exact:true}));
+  fireEvent.click(await screen.findByRole('tab', {name:'Project', exact:true}));
   fireEvent.click(screen.getByRole('tab', {name:'History', exact:true}));
   fireEvent.click(await screen.findByRole('button', {name:/Synthetic saved B/}));
   await waitFor(() => expect(resolveThread).toBeTypeOf('function'));

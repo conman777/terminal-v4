@@ -102,68 +102,6 @@
 }
 
 /* ===========================================
-   Notes Modal
-   =========================================== */
-
-.notes-v2 {
-  background: var(--bg-base);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-xl);
-  box-shadow: var(--shadow-lg);
-}
-
-.notes-v2-sidebar {
-  background: var(--bg-surface);
-  border-right: 1px solid var(--border-subtle);
-}
-
-.notes-v2-sidebar-header {
-  border-bottom: 1px solid var(--border-subtle);
-  padding: 12px;
-  background: rgba(255, 255, 255, 0.02);
-}
-
-.notes-v2-search {
-  background: var(--bg-base);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-primary);
-  border-radius: var(--radius-md);
-}
-
-.notes-v2-search:focus {
-  border-color: var(--accent-primary);
-}
-
-/* .notes-v2-new-btn visual rules unified in styles.css (.btn-primary group) */
-
-.notes-v2-main {
-  background: var(--bg-base);
-}
-
-.notes-v2-empty-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  background: transparent;
-  border: none;
-  box-shadow: none;
-}
-
-/* .notes-v2-create-btn visual rules unified in styles.css (.btn-primary group) */
-
-.notes-v2-close {
-  color: var(--text-muted);
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-}
-
-.notes-v2-close:hover {
-  color: var(--text-primary);
-  background: var(--bg-hover);
-}
-
-/* ===========================================
    Bookmark Modal
    =========================================== */
 

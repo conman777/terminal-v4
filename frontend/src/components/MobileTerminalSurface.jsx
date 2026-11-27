@@ -24,7 +24,7 @@ export function MobileTerminalSurface({
   onAddCustomAiProvider,
 }) {
   const [refreshToken, setRefreshToken] = useState(0);
-  const [triggerImageUpload, setTriggerImageUpload] = useState(null);
+  const [, setTriggerImageUpload] = useState(null);
   const [triggerHistoryPanel, setTriggerHistoryPanel] = useState(null);
   const [triggerScrollToBottom, setTriggerScrollToBottom] = useState(null);
   const [isTerminalScrolledUp, setIsTerminalScrolledUp] = useState(false);

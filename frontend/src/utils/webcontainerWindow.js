@@ -1,4 +1,4 @@
-import { captureAuthScope, getAccessToken, getRefreshToken, getUser } from './auth';
+import { captureAuthScope, getAccessToken, getRefreshToken } from './auth';
 import { getActiveEnvironment } from './remoteEnvironments';
 
 export const WEB_CONTAINER_PATH = '/webcontainer';

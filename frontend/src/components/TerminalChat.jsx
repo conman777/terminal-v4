@@ -190,7 +190,7 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
   const [isScrollMode, setIsScrollMode] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [isCopyMode, setIsCopyMode] = useState(false);
-  const [ptyOwnerState, setPtyOwnerState] = useState({
+  const [, setPtyOwnerState] = useState({
     isOwner: null,
     ownerClientId: null,
     appliedCols: null,
@@ -454,7 +454,6 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
 
   // Idle detection with audio feedback
   const {
-    hasUserInputRef,
     markUserInput,
     resetUserInput,
     resetIdleTimer,
@@ -467,8 +466,6 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
     isScrollingRef,
     scrollUp,
     scrollDown,
-    scrollInTmux,
-    sendCopyModeKeys,
     scrollByLines,
     scrollByWheel,
     jumpToLive,
@@ -581,10 +578,6 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
     }
     setMobileInputEnabled(true);
   }, [isMobile, jumpToLive, setMobileInputEnabled]);
-
-  const toggleScrollMode = useCallback(() => {
-    setScrollMode(!scrollModeRef.current);
-  }, [setScrollMode]);
 
   // Image upload handling
   const {
@@ -2085,12 +2078,6 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
         return receipt;
       }
       return sendAfterCopyModeExit(copyModeExit);
-    };
-    const clearExternalInputTimer = () => {
-      if (externalInputTimerRef.current) {
-        clearTimeout(externalInputTimerRef.current);
-        externalInputTimerRef.current = null;
-      }
     };
     const scheduleExternalInputDrain = () => {
       if (disposed || externalInputFramesRef.current.length === 0 || externalInputTimerRef.current) {
@@ -4135,27 +4122,6 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
     }
     setMobileInputEnabled(keybarOpen);
   }, [isMobile, keybarOpen, setMobileInputEnabled]);
-
-  const shouldShowMirrorBadge = (
-    viewMode === 'terminal'
-    && (
-      syncPtySize === false
-      || ptyOwnerState.isOwner === false
-    )
-  );
-  const shouldShowOwnerBadge = (
-    viewMode === 'terminal'
-    && !shouldShowMirrorBadge
-    && ptyOwnerState.isOwner === true
-    && !isPrimary
-  );
-  const ptyBadgeLabel = shouldShowMirrorBadge ? 'Mirror mode' : (shouldShowOwnerBadge ? 'PTY owner' : '');
-  const ptyBadgeDims = (
-    Number.isFinite(ptyOwnerState.appliedCols)
-    && Number.isFinite(ptyOwnerState.appliedRows)
-  )
-    ? `${ptyOwnerState.appliedCols}x${ptyOwnerState.appliedRows}`
-    : '';
 
   return (
     <div

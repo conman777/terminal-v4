@@ -1,6 +1,6 @@
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ports, resetFixture, cleanFixture, nativeBoundary, snapshot, intent, accepted, response, deferred, A, B, L1, L2, R1, R2, RAW, CANONICAL, SESSION, Socket } from '../test/userImagesJoinFixture';
+import { ports, resetFixture, cleanFixture, nativeBoundary, snapshot, intent, accepted, response, deferred, A, L1, L2, R1, R2, RAW, CANONICAL, SESSION, Socket } from '../test/userImagesJoinFixture';
 vi.mock('../utils/api', () => ({ apiFetch: vi.fn() }));
 vi.mock('../utils/windowActivity', () => ({ isWindowActive: () => true, subscribeWindowActivity: () => () => {} }));
 import { apiFetch } from '../utils/api';

@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 // Fixed module-start configuration, equivalent to a configured build/reload.
 // This does not claim VITE_API_URL can switch in place in a running app.
 vi.hoisted(() => { vi.stubEnv('VITE_API_URL', 'https://synthetic-home.invalid/v4/home/'); });
-import { ports, resetFixture, cleanFixture, SESSION, OWNER, CATALOG, snapshot, file, A, response, deferred, R2 } from '../test/userImagesJoinFixture';
+import { ports, resetFixture, cleanFixture, SESSION, OWNER, CATALOG, snapshot, file, response, deferred, R2 } from '../test/userImagesJoinFixture';
 vi.mock('../utils/api', () => ({ apiFetch: vi.fn() }));
 vi.mock('../utils/userImageDraftStore', () => ({ createUserImageDraftStore: (...args) => ports.nativeFactory(...args) }));
 import { apiFetch } from '../utils/api';

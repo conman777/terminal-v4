@@ -58,7 +58,7 @@ export function WebContainerPreview({
   const [status, setStatus] = useState(STATUS.CHECKING);
   const [statusMessage, setStatusMessage] = useState(STATUS_MESSAGES[STATUS.CHECKING]);
   const [serverUrl, setServerUrl] = useState(null);
-  const [serverPort, setServerPort] = useState(null);
+  const [, setServerPort] = useState(null);
   const [logs, setLogs] = useState([]);
   const [errorDetails, setErrorDetails] = useState(null);
   const [installProgress, setInstallProgress] = useState('');

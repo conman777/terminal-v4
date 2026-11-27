@@ -87,6 +87,12 @@ enum StopOutcome {
     Target(StopTarget),
 }
 
+impl Default for ProcessManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ProcessManager {
     pub fn new() -> Self {
         Self {
@@ -457,7 +463,7 @@ fn evict_exited(processes: &mut HashMap<u32, ManagedProcess>, now: Instant) {
                 .map(|at| (proc.owner_id.clone(), at, *pid))
         })
         .collect::<Vec<_>>();
-    exited.sort_by(|a, b| b.1.cmp(&a.1));
+    exited.sort_by_key(|entry| std::cmp::Reverse(entry.1));
     let mut kept: HashMap<String, usize> = HashMap::new();
     for (owner, _, pid) in exited {
         let count = kept.entry(owner).or_default();

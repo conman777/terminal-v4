@@ -235,7 +235,7 @@ describe('ThreadsSidebar', () => {
   it('keeps configured custom agents available in project knowledge defaults', async () => {
     render(<ThreadsSidebar {...buildProps({ aiOptions: [{ id: 'custom-provider', label: 'Configured custom agent' }] })} />);
     fireEvent.click(screen.getByRole('button', { name: 'Project tools' }));
-    fireEvent.click(screen.getByRole('tab', { name: 'Memory' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Memory' }));
     const defaults = await screen.findByRole('combobox', { name: 'Default agent for new tasks' });
     expect(defaults).toContainElement(screen.getByRole('option', { name: 'Configured custom agent' }));
   });
@@ -321,7 +321,7 @@ describe('ThreadsSidebar', () => {
   it('uses the active session as the default task parent and leaves insertion disabled without a callback', async () => {
     render(<ThreadsSidebar {...buildProps()} />);
     fireEvent.click(screen.getByRole('button', { name: 'Project tools' }));
-    fireEvent.click(screen.getByRole('tab', { name: 'Tasks & schedules' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Tasks & schedules' }));
     expect(await screen.findByText('Task parent: session-1')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Add task context' })).toBeDisabled();
   });
@@ -331,7 +331,7 @@ describe('ThreadsSidebar', () => {
     render(<ThreadsSidebar {...buildProps({ onInsertPrompt })} />);
     const knowledge = screen.getByRole('button', { name: 'Project tools' });
     fireEvent.click(knowledge);
-    fireEvent.click(screen.getByRole('tab', { name: 'Memory' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Memory' }));
     expect(await screen.findByLabelText('Project knowledge')).toHaveValue('Keep project conventions.');
     fireEvent.click(screen.getByRole('button', { name: 'Add to prompt' }));
     expect(onInsertPrompt.mock.calls).toEqual([['Workspace knowledge:\nKeep project conventions.']]);

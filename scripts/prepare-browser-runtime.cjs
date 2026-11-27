@@ -144,7 +144,7 @@ async function stageOfficialNode(root) {
 
 function stagePackages(repoRoot, root, run) {
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'terminal-v4-browser-runtime', private: true, version: '1.0.0', dependencies: { playwright: PLAYWRIGHT_VERSION, 'playwright-core': PLAYWRIGHT_VERSION } }, null, 2));
-  const sources = ['', 'backend', 'frontend'].map((prefix) => path.join(repoRoot, prefix, 'node_modules'));
+  const sources = ['', 'frontend'].map((prefix) => path.join(repoRoot, prefix, 'node_modules'));
   const source = sources.find((modules) => ['playwright', 'playwright-core'].every((name) => {
     try { return json(path.join(modules, name, 'package.json')).version === PLAYWRIGHT_VERSION; } catch { return false; }
   }));
@@ -167,7 +167,7 @@ function managedCacheRoots(repoRoot) {
   if (override && override !== '0') roots.push(path.resolve(override));
   const home = os.homedir();
   roots.push(process.platform === 'darwin' ? path.join(home, 'Library/Caches/ms-playwright') : process.platform === 'win32' ? path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData/Local'), 'ms-playwright') : path.join(process.env.XDG_CACHE_HOME || path.join(home, '.cache'), 'ms-playwright'));
-  for (const prefix of ['', 'backend', 'frontend']) roots.push(path.join(repoRoot, prefix, 'node_modules/playwright-core/.local-browsers'));
+  for (const prefix of ['', 'frontend']) roots.push(path.join(repoRoot, prefix, 'node_modules/playwright-core/.local-browsers'));
   return roots;
 }
 

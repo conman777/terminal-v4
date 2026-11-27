@@ -547,7 +547,7 @@ fn configuration_hash(
     tools: &[Value],
     reasoning: Option<&str>,
 ) -> String {
-    digest(&json!({"version":2,"provider":session.provider,"model":session.model,"transport":transport,"system":system,"tools":tools,"reasoning":reasoning}).to_string())
+    digest(json!({"version":2,"provider":session.provider,"model":session.model,"transport":transport,"system":system,"tools":tools,"reasoning":reasoning}).to_string())
 }
 #[cfg(test)]
 fn note_usage(session: &mut Session, body: &Value, context: &str) {

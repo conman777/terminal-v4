@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { OrchestraIdeasButton, OrchestraIdeasPanel } from './OrchestraIdeasPanel';
+import { OrchestraIdeasPanel } from './OrchestraIdeasPanel';
+import { OrchestraIdeasButton } from './OrchestraIdeasButton';
 
 function makeIdeas(overrides = {}) {
   return {

@@ -55,30 +55,9 @@
 .ui-utility-dialog .bookmark-category-badge { font-size: 11px; background: transparent; padding: 0; color: var(--text-secondary); text-transform: none; letter-spacing: 0; }
 .ui-utility-dialog .bookmark-form-container { padding: 12px; background: var(--bg-base); box-shadow: none; border-bottom: 1px solid var(--border-subtle); }
 .ui-utility-dialog .bookmark-form textarea { font-family: var(--font-mono); }
-.ui-utility-dialog.notes-v2 { display: flex; flex-direction: column; width: min(900px, calc(100% - 32px)); height: min(700px, calc(100dvh - 32px)); max-height: calc(100dvh - 32px); }
-.ui-utility-dialog .notes-v2-layout { position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
-.ui-utility-dialog .notes-v2-header .notes-v2-close { position: static; width: 28px; height: 28px; min-width: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-secondary); font-size: 22px; }
-.ui-utility-dialog .notes-v2-sidebar { width: 240px; background: var(--bg-base); border-color: var(--border-subtle); }
-.ui-utility-dialog .notes-v2-sidebar-header { padding: 12px; border-color: var(--border-subtle); }
-.ui-utility-dialog .notes-v2-search { min-width: 0; min-height: 32px; padding: 7px 10px; border: 1px solid var(--border-default); background: var(--bg-surface); font-size: 13px; }
 .ui-utility-dialog :is(.notes-v2-new-btn, .notes-v2-create-btn, .notes-v2-save-btn, .notes-v2-cancel-btn) { border: 1px solid var(--border-default); border-radius: 6px; background: var(--bg-surface); color: var(--text-primary); min-height: 32px; padding: 6px 12px; font-size: 13px; box-shadow: none; transform: none; }
-.ui-utility-dialog .notes-v2-new-btn { width: 32px; height: 32px; padding: 0; font-size: 20px; }
 .ui-utility-dialog :is(.notes-v2-new-btn, .notes-v2-create-btn, .notes-v2-save-btn, .notes-v2-cancel-btn):hover { background: var(--bg-hover); transform: none; }
-.ui-utility-dialog .notes-v2-item { border-radius: 6px; padding: 10px; }
-.ui-utility-dialog .notes-v2-item.active, .ui-utility-dialog .notes-v2-item:hover { background: var(--bg-hover); }
-.ui-utility-dialog .notes-v2-item-category { background: var(--bg-surface); font-size: 11px; overflow-wrap: anywhere; }
-.ui-utility-dialog .notes-v2-item-meta { flex-wrap: wrap; }
-.ui-utility-dialog .notes-v2-editor { padding: 16px; min-height: 0; min-width: 0; }
-.ui-utility-dialog .notes-v2-editor-header { gap: 12px; margin-bottom: 12px; }
-.ui-utility-dialog .notes-v2-title-input { box-sizing: border-box; width: 100%; min-width: 0; flex-basis: 100%; font-size: 16px; min-height: 32px; line-height: 1.5; padding: 6px 8px; border: 1px solid var(--border-default); border-radius: 6px; background: var(--bg-base); }
-.ui-utility-dialog .notes-v2-editor-actions { flex-wrap: wrap; min-width: 0; width: 100%; }
-.ui-utility-dialog .notes-v2-category-input { box-sizing: border-box; width: 140px; min-width: 0; min-height: 32px; padding: 6px 8px; background: var(--bg-base); border: 1px solid var(--border-default); }
-.ui-utility-dialog .notes-v2-content-input { box-sizing: border-box; min-height: 160px; padding: 10px; border: 1px solid var(--border-default); border-radius: 6px; background: var(--bg-base); font: 14px/1.6 var(--font-ui); }
 .ui-utility-dialog .notes-v2-editor-hint { border-color: var(--border-subtle); margin-top: 12px; padding-top: 12px; flex-wrap: wrap; }
-.ui-utility-dialog .notes-v2-save-status.saving { color: var(--text-secondary); }
-.ui-utility-dialog .notes-v2-delete-btn { min-height: 32px; border: 1px solid var(--border-default); color: var(--error); padding: 6px 10px; }
-.ui-utility-dialog .notes-v2-main > [role="alert"] { padding: 12px 16px; }
-.ui-utility-dialog .notes-v2-back-btn { min-height: 32px; padding: 8px 16px; }
 .ui-utility-dialog.process-modal { width: min(640px, calc(100% - 32px)); max-height: calc(100dvh - 32px); overflow: hidden; }
 .ui-utility-dialog .process-item { padding: 12px; background: var(--bg-surface); border-color: var(--border-subtle); }
 .ui-utility-dialog .process-status.running { background: var(--success); box-shadow: none; }
@@ -91,12 +70,6 @@
 .ui-utility-dialog .process-stop-btn { color: var(--error); }
 .ui-utility-dialog :is(.process-start-btn, .process-stop-btn):hover:not(:disabled) { background: var(--bg-hover); }
 .ui-utility-dialog .process-error { background: var(--bg-base); border-color: var(--border-default); color: var(--error); margin: 12px 16px 0; padding: 10px 12px; }
-@media (max-width: 768px) {
-  .ui-utility-dialog.notes-v2 { width: calc(100% - 24px); height: calc(100dvh - 24px); max-height: calc(100dvh - 24px); border-radius: 8px; }
-  .ui-utility-dialog .notes-v2-sidebar { width: 100%; }
-  .ui-utility-dialog .notes-v2-editor { overflow-y: auto; }
-  .ui-utility-dialog .notes-v2-content-input { min-height: 200px; }
-}
 @media (max-width: 560px) {
   .ui-utility-dialog.bookmark-modal { width: calc(100% - 24px); }
   .ui-utility-dialog .bookmark-modal-body { flex-direction: column; }
@@ -112,5 +85,4 @@
   .ui-utility-dialog :is(button, .btn-small, .modal-close) { min-height: 44px; }
   .ui-utility-dialog :is(.modal-close, .notes-v2-close, .notes-v2-new-btn, .bookmark-execute-btn, .bookmark-edit-btn, .bookmark-delete-btn) { min-width: 44px; height: 44px; }
   .ui-utility-dialog :is(input:not([type="checkbox"]):not([type="range"]), textarea, select) { min-height: 44px; font-size: 16px; }
-  .ui-utility-dialog .notes-v2-header .notes-v2-close { min-width: 44px; width: 44px; height: 44px; }
 }

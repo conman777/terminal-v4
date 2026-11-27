@@ -1,4 +1,4 @@
-import { useRef, useEffect, useCallback } from 'react';
+import { useRef, useEffect } from 'react';
 
 // Swipe detection thresholds
 const MIN_SWIPE_DISTANCE = 50;  // Minimum pixels to count as swipe

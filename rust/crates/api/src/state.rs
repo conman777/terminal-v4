@@ -620,7 +620,7 @@ impl AppState {
             .map_err(|_| "Owner cleanup installation unavailable")?
         {
             0 => Ok(false),
-            1 | 2 | 3 | 4 => Ok(true),
+            1..=4 => Ok(true),
             _ => Err("Unsupported owner cleanup installation".into()),
         }
     }

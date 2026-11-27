@@ -104,7 +104,7 @@ See [Windows Desktop Development](docs/development/WINDOWS_DESKTOP_DEVELOPMENT.m
 
 ```
 terminal-v4/
-├── backend/              # Legacy Fastify migration reference
+├── backend/              # Legacy Fastify server (reference only; not used at runtime)
 │   ├── src/
 │   │   ├── index.ts      # Main server entry point
 │   │   ├── terminal/     # Terminal manager with PTY

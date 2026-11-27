@@ -161,10 +161,7 @@ fn model_value(options: &StructuredSpawnOptions) -> Result<Option<&str>, String>
     )
 }
 
-fn reasoning_value<'a>(
-    kind: Kind,
-    options: &'a StructuredSpawnOptions,
-) -> Result<Option<&'a str>, String> {
+fn reasoning_value(kind: Kind, options: &StructuredSpawnOptions) -> Result<Option<&str>, String> {
     match flag_value(options.reasoning.as_deref(), "reasoning level")? {
         Some(level) if accepts_reasoning(kind.id(), level) => Ok(Some(level)),
         Some(_) => Err("Unsupported reasoning level".into()),

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import App from './App.jsx';
 import { installSelectionPaneR1Fixture, R1 } from './test/selectionPaneR1Fixture.js';
 import { getEnvironmentStorage } from './utils/remoteEnvironments.js';
@@ -46,10 +46,6 @@ async function openWorkspace(split = false) {
   fireEvent.click(screen.getByRole('button', { name: 'Initialize Session' }));
   await screen.findAllByRole('textbox', { name: 'Command composer' });
   return view;
-}
-function layoutSnapshot() {
-  const state = JSON.parse(getEnvironmentStorage().getItem('desktops'));
-  return state.desktops.find(item => item.id === state.activeDesktopId).paneLayout;
 }
 function deletedIds() {
   return fixture.fetchCalls.filter(call => call.method === 'DELETE').map(call => call.path);

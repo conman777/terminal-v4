@@ -313,7 +313,6 @@
 .environment-workspace .layout:not(.mobile) .ph-bar:has(.session-header-status) .ph-btn:hover { background: var(--bg-hover); border-color: transparent; color: var(--text-primary); }
 .environment-workspace .layout:not(.mobile) .ph-bar:has(.session-header-status) .ph-btn-close:hover { color: var(--error); }
 .environment-workspace .layout:not(.mobile) .ph-bar:has(.session-header-status) .ph-btn svg { width: 14px; height: 14px; }
-.environment-workspace .layout:not(.mobile) .ph-bar:has(.session-header-status) .ph-divider { display: none; }
 .desktop-conversation-view { background: var(--bg-base); }
 .desktop-conversation-view .desktop-thread { padding-inline: 0; }
 .desktop-conversation-view .desktop-thread-inner,

@@ -1,6 +1,6 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ports, resetFixture, cleanFixture, SESSION, A, B, L1, L2, R1, R2, CATALOG, RAW, CANONICAL, file, snapshot, intent, accepted, response, deferred, Socket } from '../test/userImagesJoinFixture';
+import { ports, resetFixture, cleanFixture, SESSION, A, B, L2, R2, CATALOG, RAW, CANONICAL, file, snapshot, intent, accepted, response, deferred, Socket } from '../test/userImagesJoinFixture';
 vi.mock('../utils/api', () => ({ apiFetch: vi.fn(), uploadScreenshot: vi.fn(async () => { throw new Error('Legacy upload must not run in this owned-image test'); }), apiGet: vi.fn(), apiPost: vi.fn(), apiPut: vi.fn(), apiDelete: vi.fn() }));
 vi.mock('../utils/userImageDraftStore', () => ({ createUserImageDraftStore: (...args) => ports.nativeFactory(...args) }));
 vi.mock('./TerminalMicButton', () => ({ TerminalMicButton: () => null }));

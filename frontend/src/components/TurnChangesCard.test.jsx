@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiFetch, apiGet } from '../utils/api';
 import { closeWorkspaceToolsPanel, registerWorkspaceToolsHost, useWorkspaceToolsRequest } from '../utils/workspaceToolsPanel';
 import { TurnChangesCard } from './TurnChangesCard';
-import { WorkspaceToolsPanel } from './WorkspaceToolsButton';
+import { WorkspaceToolsPanel } from './WorkspaceToolsPanels';
 
 vi.mock('../utils/api', async importOriginal => ({ ...await importOriginal(), apiFetch: vi.fn(), apiGet: vi.fn() }));
 

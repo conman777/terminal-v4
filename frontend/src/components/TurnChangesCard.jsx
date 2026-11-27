@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { hasWorkspaceToolsHost, openWorkspaceToolsPanel } from '../utils/workspaceToolsPanel';
 import { openDiffPane } from '../utils/diffPane';
-import { DiffPane } from './DiffPane';
+import { ErrorBoundary } from './ErrorBoundary';
+import { LazyDiffPane } from './LazyDiffPane';
 import { WorkspacePanel } from './WorkspacePanel';
 import './TurnChangesCard.css';
 
@@ -52,7 +53,7 @@ export function TurnChangesCard({ changes, workspacePath, onComment }) {
       </ul>}
       {sheet && createPortal(
         <WorkspacePanel kind="tools" forceSheet expanded label="Diff" onClose={() => setSheet(null)}>
-          <DiffPane workspacePath={workspacePath} turnRange={turnRange} initialFile={sheet.initialFile} onComment={onComment} onClose={() => setSheet(null)} />
+          <ErrorBoundary name="diff"><LazyDiffPane workspacePath={workspacePath} turnRange={turnRange} initialFile={sheet.initialFile} onComment={onComment} onClose={() => setSheet(null)} /></ErrorBoundary>
         </WorkspacePanel>,
         document.body,
       )}

@@ -1,6 +1,6 @@
 import './SystemResourcesView.css';
 import { resolveWebSocketUrl } from '../utils/apiBase';
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { apiGet } from '../utils/api';
 import { getAccessToken } from '../utils/auth';
 import { useSystemStatsPolling } from '../hooks/useSystemStatsPolling';
@@ -84,24 +84,6 @@ function CircularProgress({ value, size = 80, strokeWidth = 8, color }) {
 }
 
 // Metric card component
-function MetricCard({ title, value, subtitle, icon, color, trend, trendData, children }) {
-  return (
-    <div className="metric-card">
-      <div className="metric-header">
-        <span className="metric-icon" style={{ color }}>{icon}</span>
-        <span className="metric-title">{title}</span>
-      </div>
-      <div className="metric-value" style={{ color }}>{value}</div>
-      {subtitle && <div className="metric-subtitle">{subtitle}</div>}
-      {trendData && trendData.length > 1 && (
-        <div className="metric-trend">
-          <Sparkline data={trendData} color={color} height={32} width={100} />
-        </div>
-      )}
-      {children}
-    </div>
-  );
-}
 
 export function SystemResourcesView({ onClose } = {}) {
   const [windowActive, setWindowActive] = useState(() => isWindowActive());
@@ -112,7 +94,7 @@ export function SystemResourcesView({ onClose } = {}) {
   const [latencyHistory, setLatencyHistory] = useState([]);
   const [wsLatencyMs, setWsLatencyMs] = useState(null);
   const [wsLatencyHistory, setWsLatencyHistory] = useState([]);
-  const [wsTarget, setWsTarget] = useState(null);
+  const [, setWsTarget] = useState(null);
   const [clientFrameMs, setClientFrameMs] = useState(null);
   const [clientFrameHistory, setClientFrameHistory] = useState([]);
   const wsRef = useRef(null);

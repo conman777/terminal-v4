@@ -1,6 +1,5 @@
 import './utils/abortCompatibility';
 import { applyAppearance, loadAppearance } from './utils/appearance';
-import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { isWebContainerRoute } from './utils/webcontainerWindow';
 import { installBuildFreshnessReloader } from './utils/buildFreshness';

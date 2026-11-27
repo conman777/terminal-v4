@@ -1,5 +1,5 @@
 import { apiFetch } from '../../utils/api';
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import './WebSocketTab.css';
 
 /**

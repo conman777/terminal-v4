@@ -1592,6 +1592,7 @@ impl TerminalManager {
         )))
     }
 
+    #[cfg(test)]
     async fn spawn_session(
         &self,
         user_id: &str,
@@ -2128,12 +2129,12 @@ fn build_project_info(cwd: &str, git_branch: Option<String>) -> SessionProjectIn
         start_command = package_json
             .get("scripts")
             .and_then(|value| value.get("dev"))
-            .and_then(|_| Some("npm run dev".to_string()))
+            .map(|_| "npm run dev".to_string())
             .or_else(|| {
                 package_json
                     .get("scripts")
                     .and_then(|value| value.get("start"))
-                    .and_then(|_| Some("npm start".to_string()))
+                    .map(|_| "npm start".to_string())
             });
     } else if cwd_path.join("requirements.txt").is_file() && cwd_path.join("app.py").is_file() {
         project_type = Some("python-flask".to_string());

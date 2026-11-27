@@ -32,7 +32,7 @@ test('actual production app loads opaque preview modules through the identity ga
   }
   assert.equal(ready, true, 'synthetic API started');
   const require = createRequire(import.meta.url);
-  const { chromium } = require(require.resolve('playwright', { paths: [new URL('../frontend/', import.meta.url).pathname, new URL('../backend/', import.meta.url).pathname, new URL('../', import.meta.url).pathname] }));
+  const { chromium } = require(require.resolve('playwright', { paths: [new URL('../frontend/', import.meta.url).pathname, new URL('../', import.meta.url).pathname] }));
   const externalHost = 'synthetic-device.synthetic-tail.ts.net';
   const allowedLogin = 'synthetic-browser-owner';
   const gateway = await createGateway({ allowedLogin, externalHost, upstreamPort: Number(api.port), port: 0 });

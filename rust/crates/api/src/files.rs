@@ -616,11 +616,11 @@ pub fn detect_image_mime(data: &[u8]) -> Option<&'static str> {
 
 /// Resolve and validate a path, preventing directory traversal.
 pub(crate) fn resolve_safe_path(path: &str) -> Result<PathBuf, String> {
-    let expanded = if path.starts_with('~') {
+    let expanded = if let Some(rest) = path.strip_prefix('~') {
         let home = std::env::var("HOME")
             .or_else(|_| std::env::var("USERPROFILE"))
             .map_err(|_| "Cannot resolve home directory".to_string())?;
-        PathBuf::from(home).join(path.strip_prefix("~/").unwrap_or(&path[1..]))
+        PathBuf::from(home).join(rest.strip_prefix('/').unwrap_or(rest))
     } else {
         PathBuf::from(path)
     };

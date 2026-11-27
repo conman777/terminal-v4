@@ -411,6 +411,15 @@
 }
 
 @media (max-width: 640px) {
+  .workspace-start-view .workspace-start-retry {
+    align-self: flex-start;
+    margin-inline: var(--workspace-gutter);
+  }
+
+  .workspace-start-view .workspace-start-hint {
+    padding-inline: var(--workspace-gutter);
+  }
+
   .workspace-start-view .workspace-start-base-fields {
     grid-template-columns: minmax(0, 1fr);
   }

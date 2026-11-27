@@ -1270,6 +1270,7 @@ impl StructuredSessionManager {
             .map(|receipt| confirm(&receipt).map_err(StructuredControlError::internal))
             .transpose()
     }
+    #[cfg(test)]
     pub(crate) async fn queue_snapshot(
         &self,
         owner: &str,
@@ -1834,6 +1835,7 @@ impl StructuredSessionManager {
         }
         Ok(receipt)
     }
+    #[cfg(test)]
     pub(crate) async fn queue_operation_receipt(
         &self,
         owner: &str,

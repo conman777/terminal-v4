@@ -60,3 +60,5 @@
 @media (pointer: coarse) {
   .main-content > .workspace-preview-resizer { width: 16px; }
 }
+
+.lazy-loading-note { margin: 0; padding: 12px 16px; color: var(--text-muted); font: 13px/1.4 var(--font-ui); }

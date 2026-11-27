@@ -1,7 +1,6 @@
 // UNAPPLIED test-only controlled native port. No IndexedDB, hashes, migration,
 // quota, CAS or durability is modeled. `commits` means only this synthetic
 // pre-commit guard allowed the explicitly authored ready publication.
-import { vi } from 'vitest';
 import { getComposerDraftStore } from '../utils/composerDraftStore';
 import { A, B, L1, L2, R1, R2, SESSION, REQUEST, deferred, nativePort, ports, snapshot } from './userImagesJoinFixture';
 import { L3, NEWER_TEXT, originalFile } from './userImagesOriginalsRecoveryFixture';

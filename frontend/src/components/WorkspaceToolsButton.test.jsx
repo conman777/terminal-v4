@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { WorkspaceToolsButton } from './WorkspaceToolsButton';
 import { useState } from 'react';
 
@@ -24,23 +24,25 @@ vi.mock('./FileManager', () => ({
   ),
 }));
 describe('WorkspaceToolsButton', () => {
-  it('reads the latest completed response when navigation opens the tools', () => {
+  it('reads the latest completed response when navigation opens the tools', async () => {
     let response = 'Earlier answer';
     const readLatestAssistantText = vi.fn(() => response);
     render(<WorkspaceToolsButton workspacePath="/project" initialTool="learning" readLatestAssistantText={readLatestAssistantText} />);
     expect(readLatestAssistantText).not.toHaveBeenCalled();
     response = 'Current completed answer';
     fireEvent.click(screen.getByRole('button', { name: 'Workspace tools' }));
-    expect(screen.getByRole('button', { name: 'Current completed answer' })).toBeInTheDocument();
+    await screen.findByRole('dialog');
+    expect(await screen.findByRole('button', { name: 'Current completed answer' })).toBeInTheDocument();
   });
-  it('uses a named direct tool trigger and selects the requested desktop panel', () => {
+  it('uses a named direct tool trigger and selects the requested desktop panel', async () => {
     render(<WorkspaceToolsButton workspacePath="/project" initialTool="history" label="Search history" />);
     const trigger = screen.getByRole('button', { name: 'Search history' });
     expect(trigger).toHaveAttribute('aria-haspopup', 'dialog');
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(trigger);
+    await screen.findByRole('dialog');
     expect(trigger).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByRole('tabpanel')).toHaveAccessibleName('History');
+    expect(await screen.findByRole('tabpanel')).toHaveAccessibleName('History');
     fireEvent.click(screen.getByRole('button', { name: 'Close workspace tools' }));
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
     expect(trigger).toHaveFocus();
@@ -61,13 +63,16 @@ describe('WorkspaceToolsButton', () => {
     render(<WorkspaceToolsButton workspacePath="/project" currentSessionId="parent-session" latestAssistantText="Actual response"
       onStartTask={onStartTask} onSelectSession={onSelectSession} onInsertPrompt={onInsertPrompt} />);
     fireEvent.click(screen.getByRole('button', { name: 'Workspace tools' }));
+    await screen.findByRole('dialog');
     fireEvent.click(await screen.findByText('Open managed task'));
     expect(onStartTask).toHaveBeenCalledWith('/worktree');
     fireEvent.click(screen.getByRole('button', { name: 'Workspace tools' }));
+    await screen.findByRole('dialog');
     fireEvent.click(screen.getByRole('tab', { name: 'History' }));
     fireEvent.click(screen.getByText('Open saved conversation'));
     expect(onSelectSession).toHaveBeenCalledWith('saved-session');
     fireEvent.click(screen.getByRole('button', { name: 'Workspace tools' }));
+    await screen.findByRole('dialog');
     fireEvent.click(screen.getByRole('tab', { name: 'Tasks & schedules' }));
     expect(await screen.findByText('Task parent: parent-session')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('tab', { name: 'Memory' }));
@@ -77,12 +82,13 @@ describe('WorkspaceToolsButton', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  it('disables unavailable workspaces and restores trigger focus after Escape', () => {
+  it('disables unavailable workspaces and restores trigger focus after Escape', async () => {
     const { rerender } = render(<WorkspaceToolsButton />);
     expect(screen.getByRole('button', { name: 'Workspace tools' })).toBeDisabled();
     rerender(<WorkspaceToolsButton workspacePath="/project" />);
     const trigger = screen.getByRole('button', { name: 'Workspace tools' });
     fireEvent.click(trigger);
+    await screen.findByRole('dialog');
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
@@ -91,6 +97,7 @@ describe('WorkspaceToolsButton', () => {
   it('retains an unsent task draft while switching tools and exposes only the active panel', async () => {
     render(<WorkspaceToolsButton workspacePath="/project" />);
     fireEvent.click(screen.getByRole('button', { name: 'Workspace tools' }));
+    await screen.findByRole('dialog');
     fireEvent.click(screen.getByRole('tab', { name: 'Tasks & schedules' }));
     fireEvent.change(await screen.findByRole('textbox', { name: 'Task prompt' }), { target: { value: 'Keep this unsent task' } });
     fireEvent.click(screen.getByRole('tab', { name: 'History' }));
@@ -101,9 +108,10 @@ describe('WorkspaceToolsButton', () => {
     expect(screen.getByRole('tabpanel')).toHaveAccessibleName('Tasks & schedules');
   });
 
-  it('wraps dialog focus around visible controls after another tool has been mounted', () => {
+  it('wraps dialog focus around visible controls after another tool has been mounted', async () => {
     render(<WorkspaceToolsButton workspacePath="/project" />);
     fireEvent.click(screen.getByRole('button', { name: 'Workspace tools' }));
+    await screen.findByRole('dialog');
     fireEvent.click(screen.getByRole('tab', { name: 'Tasks & schedules' }));
     fireEvent.click(screen.getByRole('tab', { name: 'History' }));
     const close = screen.getByRole('button', { name: 'Close workspace tools' });
@@ -130,10 +138,11 @@ describe('WorkspaceToolsButton direct mobile tools', () => {
     window.visualViewport.width = originalVisualWidth;
   });
 
-  it('opens Git directly, keeps the full tool index reachable and restores header focus on dismissal', () => {
+  it('opens Git directly, keeps the full tool index reachable and restores header focus on dismissal', async () => {
     render(<WorkspaceToolsButton workspacePath="/project" initialTool="git" label="Git" />);
     const trigger = screen.getByRole('button', { name: 'Git' });
     fireEvent.click(trigger);
+    await screen.findByRole('dialog');
     expect(screen.getByRole('dialog')).toHaveAccessibleName('Git & worktrees');
     expect(screen.getByRole('tabpanel')).toHaveAccessibleName('Git & worktrees');
     expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
@@ -149,6 +158,7 @@ describe('WorkspaceToolsButton direct mobile tools', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
     fireEvent.click(trigger);
+    await screen.findByRole('dialog');
     expect(screen.getByRole('dialog')).toHaveAccessibleName('Git & worktrees');
     fireEvent.click(screen.getByRole('dialog').parentElement);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -158,6 +168,7 @@ describe('WorkspaceToolsButton direct mobile tools', () => {
   it('retains a task draft after navigating back to the index from a direct tool', async () => {
     render(<WorkspaceToolsButton workspacePath="/project" initialTool="tasks" label="Project tasks" currentSessionId="parent-session" />);
     fireEvent.click(screen.getByRole('button', { name: 'Project tasks' }));
+    await screen.findByRole('dialog');
     expect(await screen.findByText('Task parent: parent-session')).toBeInTheDocument();
     fireEvent.change(await screen.findByRole('textbox', { name: 'Task prompt' }), { target: { value: 'Keep mobile draft' } });
     fireEvent.click(screen.getByRole('button', { name: 'All tools' }));
@@ -167,9 +178,10 @@ describe('WorkspaceToolsButton direct mobile tools', () => {
     expect(await screen.findByRole('textbox', { name: 'Task prompt' })).toHaveValue('Keep mobile draft');
   });
 
-  it('falls back to the grouped index when the requested initial tool is unavailable', () => {
+  it('falls back to the grouped index when the requested initial tool is unavailable', async () => {
     render(<WorkspaceToolsButton workspacePath="/project" initialTool="unknown-tool" />);
     fireEvent.click(screen.getByRole('button', { name: 'Workspace tools' }));
+    await screen.findByRole('dialog');
     expect(screen.getByRole('tablist', { name: 'Workspace tools' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Git & worktrees' })).toHaveFocus();
     expect(screen.queryByRole('tabpanel')).not.toBeInTheDocument();
@@ -180,15 +192,17 @@ describe('WorkspaceToolsButton direct mobile tools', () => {
 it('keeps workspace tools open when restoring a saved conversation fails', async () => {
   render(<WorkspaceToolsButton workspacePath="/project" onSelectSession={() => Promise.reject(new Error('Restore failed'))} />);
   fireEvent.click(screen.getByRole('button', { name: 'Workspace tools' }));
+  await screen.findByRole('dialog');
   fireEvent.click(screen.getByRole('tab', { name: 'History' }));
   fireEvent.click(screen.getByText('Open saved conversation'));
   expect(await screen.findByRole('alert')).toHaveTextContent('Restore failed');
   expect(screen.getByRole('dialog')).toBeInTheDocument();
 });
 
-it('offers five project tools and opens Share and session replay with the current session',()=>{
+it('offers five project tools and opens Share and session replay with the current session',async () => {
  render(<WorkspaceToolsButton workspacePath="/project" currentSessionId="current-session" />);
  fireEvent.click(screen.getByRole('button',{name:'Workspace tools'}));
+ await screen.findByRole('dialog');
  expect(screen.getAllByRole('tab').map(tab=>tab.getAttribute('aria-label'))).toEqual(['Git & worktrees','History','Tasks & schedules','Memory','Share']);
  fireEvent.click(screen.getByRole('tab',{name:'Share'}));expect(screen.getByText('Share session: current-session')).toBeInTheDocument();
  fireEvent.click(screen.getByRole('tab',{name:'History'}));
@@ -203,9 +217,10 @@ it.each([
  ['rewind','Git & worktrees','Restore','Rewind workspace'],
  ['replays','History','Replays','Replay session: s1'],
  ['collaboration','Share',null,'Share session: s1'],
-])('opens the retired %s tool id inside %s',(initialTool,tab,section,text)=>{
+])('opens the retired %s tool id inside %s',async(initialTool,tab,section,text)=>{
  render(<WorkspaceToolsButton workspacePath="/project" currentSessionId="s1" initialTool={initialTool} onInsertPrompt={()=>{}} />);
  fireEvent.click(screen.getByRole('button',{name:'Workspace tools'}));
+ await screen.findByRole('dialog');
  const panel=screen.getAllByRole('tabpanel').find(node=>!node.hidden);
  expect([
   screen.getByRole('tab',{name:tab}).getAttribute('aria-selected'),
@@ -214,13 +229,14 @@ it.each([
  ]).toEqual(['true',section?'true':null,true]);
 });
 
-it('shows grouped tool navigation and restores focus when returning to the index', () => {
+it('shows grouped tool navigation and restores focus when returning to the index', async () => {
   const originalWidth = window.innerWidth;
   const originalVisualWidth = window.visualViewport.width;
   window.visualViewport.width = 390;
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
   render(<WorkspaceToolsButton workspacePath="/project" />);
   fireEvent.click(screen.getByRole('button', { name: 'Workspace tools' }));
+  await screen.findByRole('dialog');
   expect(screen.getByRole('tablist', { name: 'Workspace tools' })).toHaveAttribute('aria-orientation', 'vertical');
   expect(screen.getByRole('heading', { name: 'Code & history' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('tab', { name: 'History' }));
@@ -233,7 +249,7 @@ it('shows grouped tool navigation and restores focus when returning to the index
 describe('Project tools beside the conversation', () => {
   it('opens in the app side panel on desktop with segmented Changes/Files/Project navigation instead of a full-screen window', async () => {
     const { registerWorkspaceToolsHost, useWorkspaceToolsRequest } = await import('../utils/workspaceToolsPanel');
-    const { WorkspaceToolsPanel } = await import('./WorkspaceToolsButton');
+    const { WorkspaceToolsPanel } = await import('./WorkspaceToolsPanels');
     function Shell() {
       const request = useWorkspaceToolsRequest();
       return <>
@@ -270,7 +286,7 @@ describe('Project tools beside the conversation', () => {
   });
 
   it('mounts embedded FileManager for Files, supports initialTool routing, optional Browser action, and keyboard section switching', async () => {
-    const { WorkspaceToolsPanel } = await import('./WorkspaceToolsButton');
+    const { WorkspaceToolsPanel } = await import('./WorkspaceToolsPanels');
     const onNavigateTerminal = vi.fn();
     const onOpenBrowser = vi.fn();
     const onClose = vi.fn();

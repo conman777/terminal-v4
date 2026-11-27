@@ -6,8 +6,8 @@ This document describes how to run and extend the project’s automated tests.
 
 | Scope | Location | Command | Notes |
 | --- | --- | --- | --- |
-| Legacy Fastify unit/integration | `backend/` | `npm test` | Vitest + Supertest |
-| Legacy Fastify type checks/build | `backend/` | `npm run build` | `tsup` compile (type errors fail) |
+| Legacy Fastify unit/integration | `backend/` | `npm test` | Vitest + Supertest; reference only, not run in CI |
+| Legacy Fastify type checks/build | `backend/` | `npm run build` | `tsup` compile (type errors fail); reference only, not run in CI |
 | Active Rust API unit/integration | `rust/` | `cargo test` | Axum route/store tests |
 | Rust API formatting | `rust/` | `cargo fmt --all --check` | Required before commits |
 | Frontend unit tests | `frontend/` | `npm test` | Vitest + React Testing Library (jsdom); excludes real-Chromium files |

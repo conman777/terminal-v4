@@ -604,7 +604,7 @@ mod recovery_tests {
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::write(&path, b"synthetic unreadable corrupt history").unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
             let unreadable = SystemStatsCollector::new(data.path());
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
             assert!(!unreadable.history_persistence_enabled());
