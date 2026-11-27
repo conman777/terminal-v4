@@ -524,6 +524,14 @@ pub(crate) struct StructuredSpawnOptions {
     pub browser: Option<crate::workspace_browser::AgentBrowserConnection>,
 }
 
+/// Cleanup workers re-check at this cadence while an owner hold or a cleanup job is pending.
+#[cfg(unix)]
+const OWNER_CLEANUP_BUSY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+/// With nothing held they wait on their wake signal, with this safety timer for
+/// holds written by another process.
+#[cfg(unix)]
+const OWNER_CLEANUP_IDLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
 const CLAUDE_EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// How long a Claude approval card waits for the user. It is only a memory
 /// bound: an unanswered request expires visibly instead of being declined.
@@ -1073,6 +1081,15 @@ impl StructuredSessionManager {
         Ok(Some(
             serde_json::json!({"state":state,"requestId":request.map(|value| value.id()),"backgroundReview":if reviewed {"user_attested"} else {"none"},"delegationReview":if delegation_reviewed {"user_attested"} else {"none"},"resources":{"structured":structured,"delegation":delegation,"background":background}}),
         ))
+    }
+
+    /// Wakes the cleanup workers so a hold published in this process is serviced
+    /// at once instead of waiting for their safety timer.
+    #[cfg(unix)]
+    pub(crate) fn wake_cleanup_workers(&self) {
+        for wake in &self.inner.owner_cleanup_wake {
+            wake.notify_one();
+        }
     }
 
     #[cfg(unix)]
@@ -4295,16 +4312,20 @@ impl StructuredSessionManager {
         let manager = Arc::downgrade(&self.inner);
         let wake = self.inner.owner_cleanup_wake[0].clone();
         Ok(tokio::spawn(async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_millis(250));
             let mut jobs = tokio::task::JoinSet::new();
             let mut cursor = 0usize;
+            let mut deadline = tokio::time::Instant::now();
             loop {
                 tokio::select! {
-                    _ = async { tokio::select! { _ = interval.tick() => {}, _ = wake.notified() => {} } } => {
+                    _ = async { tokio::select! { _ = tokio::time::sleep_until(deadline) => {}, _ = wake.notified() => {} } } => {
+                        deadline = tokio::time::Instant::now() + OWNER_CLEANUP_BUSY_INTERVAL;
                         let Some(inner) = manager.upgrade() else { break; };
                         let Some(cleanup) = inner.owner_cleanup.get() else { break; };
                         let owners = match cleanup.pending_owners() { Ok(owners) => owners, Err(error) => { tracing::warn!(%error, "Owner cleanup monitor unavailable"); continue; } };
                         let len = owners.len();
+                        if len == 0 && jobs.is_empty() {
+                            deadline = tokio::time::Instant::now() + OWNER_CLEANUP_IDLE_INTERVAL;
+                        }
                         let start = cursor;
                         let mut started = 0;
                         for offset in 0..len {
@@ -4367,16 +4388,20 @@ impl StructuredSessionManager {
         let manager = Arc::downgrade(&self.inner);
         let wake = self.inner.owner_cleanup_wake[1].clone();
         Ok(tokio::spawn(async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_millis(250));
             let mut jobs = tokio::task::JoinSet::new();
             let mut cursor = 0usize;
+            let mut deadline = tokio::time::Instant::now();
             loop {
                 tokio::select! {
-                    _ = async { tokio::select! { _ = interval.tick() => {}, _ = wake.notified() => {} } } => {
+                    _ = async { tokio::select! { _ = tokio::time::sleep_until(deadline) => {}, _ = wake.notified() => {} } } => {
+                        deadline = tokio::time::Instant::now() + OWNER_CLEANUP_BUSY_INTERVAL;
                         let Some(inner) = manager.upgrade() else { break; };
                         let Some(cleanup) = inner.owner_cleanup.get() else { break; };
                         let requests = match cleanup.requests() { Ok(requests) => requests, Err(error) => { tracing::warn!(%error, "Delegation cleanup monitor unavailable"); continue; } };
                         let len = requests.len();
+                        if len == 0 && jobs.is_empty() {
+                            deadline = tokio::time::Instant::now() + OWNER_CLEANUP_IDLE_INTERVAL;
+                        }
                         let start = cursor;
                         let mut started = 0;
                         for offset in 0..len {

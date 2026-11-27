@@ -65,7 +65,8 @@ Note: Browser-related preferences are stored in the existing user settings flow 
 
 These are JSON files stored under `<data dir>/users/<userId>/`:
 
-- `sessions/*.json` (terminal session history + metadata)
+- `sessions/*.json` (terminal session history + metadata snapshot)
+- `sessions/<id>.log` (output appended since the snapshot, one JSON event per line; replayed on load and folded into the snapshot within a few seconds, at 512 KB, or on any finalizing write)
 - `sessions-metadata.json` (lightweight title/cwd index for recovery)
 - `claude-code/*.json` (Claude Code session events + metadata)
 - `bookmarks.json` (command bookmarks)

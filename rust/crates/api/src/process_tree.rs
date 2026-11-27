@@ -5,8 +5,66 @@ use std::time::Duration;
 mod unix {
     use super::*;
     use std::collections::{HashMap, HashSet, VecDeque};
-    use std::sync::{Arc, Mutex};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Instant;
+    use tokio::sync::Notify;
+
+    /// How often the background guard re-reads a tree that is changing or
+    /// carrying terminal traffic.
+    const GUARD_FAST_INTERVAL: Duration = Duration::from_millis(50);
+    /// How often it re-reads a tree that has been quiet for `GUARD_QUIET_AFTER`.
+    const GUARD_SLOW_INTERVAL: Duration = Duration::from_millis(500);
+    const GUARD_QUIET_AFTER: Duration = Duration::from_secs(2);
+    /// Safety net for `wait`: child exit normally arrives as SIGCHLD.
+    const WAIT_FALLBACK_INTERVAL: Duration = Duration::from_secs(2);
+
+    /// The guard polls quickly while the tree changed or the PTY carried I/O
+    /// recently, and slowly once both have been quiet for a while.
+    fn guard_interval(since_change: Duration, since_activity: Duration) -> Duration {
+        if since_change.min(since_activity) < GUARD_QUIET_AFTER {
+            GUARD_FAST_INTERVAL
+        } else {
+            GUARD_SLOW_INTERVAL
+        }
+    }
+
+    /// Terminal traffic marker. `touch` is cheap enough for every PTY chunk and
+    /// wakes the guard task only when it is sleeping on the slow interval.
+    struct Activity {
+        last: AtomicU64,
+        slow: AtomicBool,
+        wake: Notify,
+    }
+
+    impl Activity {
+        fn new() -> Self {
+            Self {
+                last: AtomicU64::new(0),
+                slow: AtomicBool::new(false),
+                wake: Notify::new(),
+            }
+        }
+
+        fn now_ms() -> u64 {
+            static EPOCH: OnceLock<Instant> = OnceLock::new();
+            EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+        }
+
+        fn touch(&self) {
+            self.last.store(Self::now_ms(), Ordering::Relaxed);
+            if self.slow.load(Ordering::Relaxed) {
+                self.wake.notify_one();
+            }
+        }
+
+        fn idle_for(&self) -> Duration {
+            match self.last.load(Ordering::Relaxed) {
+                0 => Duration::MAX,
+                last => Duration::from_millis(Self::now_ms().saturating_sub(last)),
+            }
+        }
+    }
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     struct Identity {
@@ -46,6 +104,12 @@ mod unix {
     }
 
     impl Tracked {
+        fn member_pids(&self) -> Vec<i32> {
+            let mut pids: Vec<i32> = self.members.keys().copied().collect();
+            pids.sort_unstable();
+            pids
+        }
+
         fn refresh(&mut self) {
             if let Some(group) = self.owned_group {
                 let leader_now = inspect_process(group.id);
@@ -134,6 +198,9 @@ mod unix {
     struct Guard {
         tracked: Mutex<Tracked>,
         stopping: Mutex<()>,
+        activity: Arc<Activity>,
+        #[cfg(test)]
+        guard_refreshes: AtomicU64,
     }
 
     impl Drop for Guard {
@@ -207,6 +274,31 @@ mod unix {
                     .ok_or_else(|| io::Error::other("Process ID unavailable"))?,
                 true,
             )
+        }
+
+        /// Records terminal traffic so the guard keeps its fast cadence while the
+        /// tree may be spawning processes.
+        pub(crate) fn note_activity(&self) {
+            self.guard.activity.touch();
+        }
+
+        /// Blocks until the PTY child has exited, then reaps it. The exit is
+        /// awaited without the tracking lock so the guard and `stop` stay live;
+        /// the final `try_wait_pty` refreshes the group before the PID is released.
+        pub(crate) fn wait_pty(
+            &self,
+            child: &mut dyn portable_pty::Child,
+        ) -> io::Result<portable_pty::ExitStatus> {
+            let pid = child
+                .process_id()
+                .ok_or_else(|| io::Error::other("Process ID unavailable"))?;
+            loop {
+                block_until_exited(pid as i32)?;
+                if let Some(status) = self.try_wait_pty(child)? {
+                    return Ok(status);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
 
         pub(crate) fn try_wait_pty(
@@ -283,6 +375,9 @@ mod unix {
                     }),
                 }),
                 stopping: Mutex::new(()),
+                activity: Arc::new(Activity::new()),
+                #[cfg(test)]
+                guard_refreshes: AtomicU64::new(0),
             });
             guard
                 .tracked
@@ -291,23 +386,37 @@ mod unix {
                 .refresh();
             let weak = Arc::downgrade(&guard);
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let activity = guard.activity.clone();
                 runtime.spawn(async move {
-                    let mut tick = tokio::time::interval(Duration::from_millis(50));
+                    let mut last_change = Instant::now();
                     loop {
-                        tick.tick().await;
+                        let interval = guard_interval(last_change.elapsed(), activity.idle_for());
+                        activity
+                            .slow
+                            .store(interval == GUARD_SLOW_INTERVAL, Ordering::Relaxed);
+                        tokio::select! {
+                            _ = tokio::time::sleep(interval) => {}
+                            _ = activity.wake.notified() => {}
+                        }
                         let Some(guard) = weak.upgrade() else {
                             break;
                         };
-                        let empty = guard
+                        #[cfg(test)]
+                        guard.guard_refreshes.fetch_add(1, Ordering::Relaxed);
+                        let (empty, changed) = guard
                             .tracked
                             .lock()
                             .map(|mut state| {
+                                let before = state.member_pids();
                                 state.refresh();
-                                state.members.is_empty()
+                                (state.members.is_empty(), before != state.member_pids())
                             })
-                            .unwrap_or(true);
+                            .unwrap_or((true, false));
                         if empty {
                             break;
+                        }
+                        if changed {
+                            last_change = Instant::now();
                         }
                     }
                 });
@@ -363,6 +472,9 @@ mod unix {
                     }),
                 }),
                 stopping: Mutex::new(()),
+                activity: Arc::new(Activity::new()),
+                #[cfg(test)]
+                guard_refreshes: AtomicU64::new(0),
             });
             Some(Self {
                 guard,
@@ -394,11 +506,24 @@ mod unix {
             &self,
             child: &mut tokio::process::Child,
         ) -> io::Result<std::process::ExitStatus> {
+            // Subscribe before the first check so an exit cannot slip between
+            // the check and the wait. try_wait still observes the group before
+            // the PID is released.
+            let mut exited =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child()).ok();
             loop {
                 if let Some(status) = self.try_wait(child)? {
                     return Ok(status);
                 }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                match exited.as_mut() {
+                    Some(exited) => {
+                        tokio::select! {
+                            _ = exited.recv() => {}
+                            _ = tokio::time::sleep(WAIT_FALLBACK_INTERVAL) => {}
+                        }
+                    }
+                    None => tokio::time::sleep(Duration::from_millis(20)).await,
+                }
             }
         }
 
@@ -471,6 +596,29 @@ mod unix {
             })
             .await
             .map_err(io::Error::other)?
+        }
+    }
+
+    /// Waits for `pid` to exit without reaping it, retrying when a signal
+    /// interrupts the wait.
+    fn block_until_exited(pid: i32) -> io::Result<()> {
+        loop {
+            let mut exited: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let observed = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    &mut exited,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            };
+            if observed == 0 {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
         }
     }
 
@@ -795,6 +943,85 @@ while True: time.sleep(1)
         }
 
         #[test]
+        fn guard_polls_fast_after_recent_change_or_activity_and_slowly_when_quiet() {
+            let recent = GUARD_QUIET_AFTER - Duration::from_millis(1);
+            let quiet = Duration::MAX;
+            assert_eq!(
+                [
+                    guard_interval(Duration::ZERO, quiet),
+                    guard_interval(quiet, Duration::ZERO),
+                    guard_interval(recent, quiet),
+                    guard_interval(quiet, recent),
+                    guard_interval(GUARD_QUIET_AFTER, GUARD_QUIET_AFTER),
+                    guard_interval(quiet, quiet),
+                ],
+                [
+                    GUARD_FAST_INTERVAL,
+                    GUARD_FAST_INTERVAL,
+                    GUARD_FAST_INTERVAL,
+                    GUARD_FAST_INTERVAL,
+                    GUARD_SLOW_INTERVAL,
+                    GUARD_SLOW_INTERVAL,
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn quiet_tree_backs_off_and_terminal_activity_restores_the_fast_cadence() {
+            use std::process::Stdio;
+            let mut child = tokio::process::Command::new("sleep")
+                .arg("30")
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let tree = ProcessTree::attach(&child).unwrap();
+            let refreshes = || tree.guard.guard_refreshes.load(Ordering::Relaxed);
+            tokio::time::sleep(GUARD_QUIET_AFTER + Duration::from_millis(300)).await;
+            let before_quiet = refreshes();
+            tokio::time::sleep(Duration::from_millis(2000)).await;
+            let quiet_refreshes = refreshes() - before_quiet;
+            tree.note_activity();
+            let before_active = refreshes();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let active_refreshes = refreshes() - before_active;
+            let _ = tree.stop(Duration::from_millis(200)).await;
+            let _ = child.wait().await;
+            assert!(
+                quiet_refreshes <= 6,
+                "quiet tree refreshed {quiet_refreshes} times in 2 s"
+            );
+            assert!(
+                active_refreshes >= 5,
+                "activity left the guard slow: {active_refreshes} refreshes in 500 ms"
+            );
+        }
+
+        #[tokio::test]
+        async fn wait_returns_the_status_promptly_after_exit_without_polling() {
+            use std::process::Stdio;
+            let mut child = tokio::process::Command::new("sh")
+                .args(["-c", "sleep 0.3; exit 7"])
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let tree = ProcessTree::attach(&child).unwrap();
+            let started = Instant::now();
+            let status = tokio::time::timeout(Duration::from_secs(5), tree.wait(&mut child))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (
+                    status.code(),
+                    started.elapsed() < Duration::from_millis(1200)
+                ),
+                (Some(7), true)
+            );
+        }
+
+        #[test]
         fn reused_pid_identity_is_never_owned_or_signalled() {
             let current = process_info(std::process::id() as i32).unwrap();
             let stale = Identity {
@@ -890,6 +1117,8 @@ impl ProcessTree {
             Ok(Self(std::sync::Arc::new(WindowsJob(job))))
         }
     }
+
+    pub(crate) fn note_activity(&self) {}
 
     pub(crate) async fn stop(&self, _grace: Duration) -> io::Result<()> {
         if unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0 .0, 1) } == 0

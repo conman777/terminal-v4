@@ -413,3 +413,140 @@ async fn missing_installable_app_files_are_not_replaced_by_the_app_document() {
         ]
     );
 }
+
+#[tokio::test]
+async fn precompressed_assets_are_served_by_accepted_encoding_and_plain_otherwise() {
+    let fixture = Fixture::new();
+    let assets = fixture.root.path().join("frontend/dist/assets");
+    std::fs::write(assets.join("app-fixture.js.br"), b"synthetic-brotli").unwrap();
+    std::fs::write(assets.join("app-fixture.js.gz"), b"synthetic-gzip").unwrap();
+    let mut seen = Vec::new();
+    for accept in [Some("br, gzip"), Some("gzip"), Some("identity"), None] {
+        let mut request = Request::builder().uri("/assets/app-fixture.js");
+        if let Some(accept) = accept {
+            request = request.header("accept-encoding", accept);
+        }
+        let response = fixture
+            .router
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let headers = response.headers().clone();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        seen.push((
+            header(&headers, "content-encoding").map(str::to_owned),
+            String::from_utf8(bytes.to_vec()).unwrap(),
+            header(&headers, "content-type").map(str::to_owned),
+            header(&headers, "cache-control").map(str::to_owned),
+            headers.get_all("vary").iter().any(|value| {
+                value
+                    .to_str()
+                    .unwrap()
+                    .to_ascii_lowercase()
+                    .contains("accept-encoding")
+            }),
+        ));
+    }
+    let javascript = Some("text/javascript".to_owned());
+    let immutable = Some("public, max-age=31536000, immutable".to_owned());
+    assert_eq!(
+        seen,
+        vec![
+            (
+                Some("br".into()),
+                "synthetic-brotli".into(),
+                javascript.clone(),
+                immutable.clone(),
+                true
+            ),
+            (
+                Some("gzip".into()),
+                "synthetic-gzip".into(),
+                javascript.clone(),
+                immutable.clone(),
+                true
+            ),
+            (
+                None,
+                SCRIPT.into(),
+                javascript.clone(),
+                immutable.clone(),
+                true
+            ),
+            (None, SCRIPT.into(), javascript, immutable, true),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn compressed_variants_leave_html_policy_and_fallbacks_unchanged() {
+    let fixture = Fixture::new();
+    let dist = fixture.root.path().join("frontend/dist");
+    std::fs::write(dist.join("index.html.br"), b"synthetic-index-brotli").unwrap();
+    std::fs::write(dist.join("index.html.gz"), b"synthetic-index-gzip").unwrap();
+    let mut seen = Vec::new();
+    for path in [
+        "/",
+        "/index.html",
+        "/some/client/route",
+        "/assets/missing.js",
+    ] {
+        let response = fixture
+            .router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header("accept-encoding", "br, gzip")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        seen.push((
+            path,
+            status,
+            header(&headers, "content-encoding").map(str::to_owned),
+            header(&headers, "cache-control").map(str::to_owned),
+            String::from_utf8_lossy(&bytes).contains("Trusted synthetic app"),
+        ));
+    }
+    let no_store = Some("no-cache, no-store, must-revalidate".to_owned());
+    assert_eq!(
+        seen,
+        vec![
+            (
+                "/",
+                StatusCode::OK,
+                Some("br".into()),
+                no_store.clone(),
+                false
+            ),
+            (
+                "/index.html",
+                StatusCode::OK,
+                Some("br".into()),
+                no_store.clone(),
+                false
+            ),
+            (
+                "/some/client/route",
+                StatusCode::NOT_FOUND,
+                None,
+                no_store,
+                true
+            ),
+            (
+                "/assets/missing.js",
+                StatusCode::NOT_FOUND,
+                None,
+                None,
+                false
+            ),
+        ]
+    );
+}

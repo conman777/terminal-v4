@@ -530,7 +530,9 @@ fn retain_completion(data_dir: &FsPath, owner: &str, record: TaskRecord) -> std:
         }
         Ok(())
     };
-    save()
+    save()?;
+    notify_store_changed(data_dir);
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -583,6 +585,7 @@ fn append_outcome_journal(
     file.sync_all()?;
     #[cfg(unix)]
     std::fs::File::open(path.parent().unwrap())?.sync_all()?;
+    notify_store_changed(data_dir);
     Ok(())
 }
 
@@ -658,7 +661,19 @@ fn read_store(data_dir: &FsPath, user_id: &str) -> Result<TaskStore, ApiError> {
     }
     let bytes =
         std::fs::read(path).map_err(|_| ApiError::internal("Saved task storage unavailable"))?;
-    let (mut store, needs_storage_migration) = decode_store(&bytes, user_id)?;
+    let (store, needs_storage_migration) = decode_store(&bytes, user_id)?;
+    settle_loaded_store(data_dir, user_id, store, needs_storage_migration)
+}
+
+/// Merges completion receipts into a decoded store and applies a pending
+/// storage migration. Shared by `read_store` and the owner scan, which has
+/// already parsed the file once.
+fn settle_loaded_store(
+    data_dir: &FsPath,
+    user_id: &str,
+    mut store: TaskStore,
+    needs_storage_migration: bool,
+) -> Result<TaskStore, ApiError> {
     for record in completion_records(data_dir, user_id) {
         if let Some(task) = store.tasks.iter_mut().find(|task| task.id == record.id) {
             if (task.child_session_id.is_some() || record.child_session_id.is_some())
@@ -691,8 +706,17 @@ fn read_store(data_dir: &FsPath, user_id: &str) -> Result<TaskStore, ApiError> {
 }
 
 fn decode_store(bytes: &[u8], user_id: &str) -> Result<(TaskStore, bool), ApiError> {
-    let mut value: serde_json::Value = serde_json::from_slice(bytes)
+    #[cfg(test)]
+    count_store_parse();
+    let value: serde_json::Value = serde_json::from_slice(bytes)
         .map_err(|_| ApiError::internal("Saved task storage is unreadable; data was preserved"))?;
+    decode_store_value(value, user_id)
+}
+
+fn decode_store_value(
+    mut value: serde_json::Value,
+    user_id: &str,
+) -> Result<(TaskStore, bool), ApiError> {
     let mut needs_storage_migration = false;
     if let Some(tasks) = value.get_mut("tasks").and_then(|v| v.as_array_mut()) {
         for task in tasks {
@@ -1501,6 +1525,7 @@ fn write_store(data_dir: &FsPath, store: &TaskStore) -> Result<(), ApiError> {
     {
         let _ = std::fs::remove_file(receipt_path(data_dir, &store.owner_id, task.id));
     }
+    notify_store_changed(data_dir);
     Ok(())
 }
 
@@ -3629,6 +3654,171 @@ static WORKERS: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<PathBuf, tokio::sync::watch::Sender<bool>>>,
 > = std::sync::OnceLock::new();
 
+#[cfg(test)]
+thread_local! {
+    static STORE_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn count_store_parse() {
+    STORE_PARSES.with(|count| count.set(count.get() + 1));
+}
+
+/// Per data directory, bumped by every task-store write made by this process.
+/// The worker waits on it instead of re-reading the stores on a fixed timer.
+static STORE_CHANGED: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, tokio::sync::watch::Sender<u64>>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn store_channel(data_dir: &FsPath) -> tokio::sync::watch::Sender<u64> {
+    let key = data_dir
+        .canonicalize()
+        .unwrap_or_else(|_| data_dir.to_path_buf());
+    STORE_CHANGED
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entry(key)
+        .or_insert_with(|| tokio::sync::watch::channel(0).0)
+        .clone()
+}
+
+fn notify_store_changed(data_dir: &FsPath) {
+    store_channel(data_dir).send_modify(|version| *version = version.wrapping_add(1));
+}
+
+/// How often the worker stats the store files to notice writes from other
+/// processes. Writes made by this process wake it immediately.
+const STORE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(1500);
+/// Retry cadence for a schedule that is due but cannot be queued yet, and for a
+/// pass whose save failed.
+const DUE_RETRY_MS: u64 = 500;
+
+fn retry_soon(due_at: Option<u64>, now: u64) -> u64 {
+    let retry = now.saturating_add(DUE_RETRY_MS);
+    due_at.map_or(retry, |due| due.min(retry))
+}
+/// A scan that parsed the stores is never followed by another within this
+/// span, so a write the scan itself made cannot turn into a tight loop.
+const MIN_RESCAN_GAP: std::time::Duration = std::time::Duration::from_millis(200);
+
+type FileStamp = (PathBuf, u64, Option<std::time::SystemTime>, u64);
+
+/// Cheap identity of everything `claim_tasks` and `claim_deliveries` read from
+/// disk: owner stores, completion receipts and the outcome journal.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct StoreFingerprint(Vec<FileStamp>);
+
+fn file_stamp(path: PathBuf, metadata: &std::fs::Metadata) -> FileStamp {
+    #[cfg(unix)]
+    let identity = std::os::unix::fs::MetadataExt::ino(metadata);
+    #[cfg(not(unix))]
+    let identity = 0;
+    (path, metadata.len(), metadata.modified().ok(), identity)
+}
+
+fn store_fingerprint(data_dir: &FsPath) -> StoreFingerprint {
+    let directory = data_dir.join("workspace-tasks");
+    let mut stamps = Vec::new();
+    let mut stamp_directory = |directory: &FsPath, only_json: bool| {
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if only_json && path.extension().and_then(|value| value.to_str()) != Some("json") {
+                continue;
+            }
+            if let Some(metadata) = entry.metadata().ok().filter(|metadata| metadata.is_file()) {
+                stamps.push(file_stamp(path, &metadata));
+            }
+        }
+    };
+    stamp_directory(&directory, true);
+    stamp_directory(&directory.join("completions"), false);
+    if let Ok(metadata) = std::fs::metadata(journal_path(data_dir)) {
+        stamps.push(file_stamp(journal_path(data_dir), &metadata));
+    }
+    stamps.sort_by(|left, right| left.0.cmp(&right.0));
+    StoreFingerprint(stamps)
+}
+
+/// Remembers what the last full scan saw so an idle worker can skip parsing
+/// every store again. A scan is only skipped when nothing it reads changed and
+/// no schedule deadline it computed has arrived.
+#[derive(Default)]
+struct ClaimGate {
+    seen: Option<(StoreFingerprint, Vec<PathBuf>, usize)>,
+    due_at: Option<u64>,
+}
+
+impl ClaimGate {
+    fn unchanged(
+        &self,
+        fingerprint: &StoreFingerprint,
+        active: &[PathBuf],
+        capacity: usize,
+        now: u64,
+    ) -> bool {
+        self.seen.as_ref().is_some_and(|(seen, busy, room)| {
+            seen == fingerprint && busy == active && *room == capacity
+        }) && self.due_at.is_none_or(|due| now < due)
+    }
+
+    /// How long the worker may sleep before it has to look again.
+    fn next_wait(&self, now: u64, poll: std::time::Duration) -> std::time::Duration {
+        match self.due_at {
+            Some(due) => poll.min(std::time::Duration::from_millis(
+                due.saturating_sub(now).max(1),
+            )),
+            None => poll,
+        }
+    }
+}
+
+type ClaimedTask = (String, TaskRecord);
+
+/// Task and delivery claims fail independently: a claimed task must still run
+/// when the delivery queue could not be read, and the reverse.
+struct ClaimedWork {
+    tasks: Result<Vec<ClaimedTask>, ApiError>,
+    deliveries: Result<Vec<delivery::PendingDelivery>, ApiError>,
+}
+
+/// One worker pass. Returns `None` without touching the stores when nothing
+/// they depend on changed since the previous scan.
+fn claim_pass(
+    data_dir: &FsPath,
+    gate: &mut ClaimGate,
+    recover: bool,
+    recover_deliveries: bool,
+    active: &std::collections::HashSet<PathBuf>,
+    capacity: usize,
+) -> Option<ClaimedWork> {
+    let fingerprint = store_fingerprint(data_dir);
+    let mut busy: Vec<PathBuf> = active.iter().cloned().collect();
+    busy.sort();
+    if !recover && !recover_deliveries && gate.unchanged(&fingerprint, &busy, capacity, now_ms()) {
+        return None;
+    }
+    let tasks = claim_tasks_with_deadline(data_dir, recover, active, capacity);
+    let deliveries = delivery::claim_deliveries_checked(data_dir, recover_deliveries);
+    match (&tasks, &deliveries) {
+        (Ok((_, due_at)), Ok((_, saved_all))) => {
+            gate.seen = Some((fingerprint, busy, capacity));
+            gate.due_at = if *saved_all {
+                *due_at
+            } else {
+                Some(retry_soon(*due_at, now_ms()))
+            };
+        }
+        _ => *gate = ClaimGate::default(),
+    }
+    Some(ClaimedWork {
+        tasks: tasks.map(|(claimed, _)| claimed),
+        deliveries: deliveries.map(|(claimed, _)| claimed),
+    })
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -4768,6 +4958,8 @@ fn load_owner_stores(data_dir: &FsPath) -> Result<Vec<TaskStore>, ApiError> {
         let Ok(bytes) = std::fs::read(entry.path()) else {
             continue;
         };
+        #[cfg(test)]
+        count_store_parse();
         let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
             continue;
         };
@@ -4777,7 +4969,10 @@ fn load_owner_stores(data_dir: &FsPath) -> Result<Vec<TaskStore>, ApiError> {
         if store_path(data_dir, owner) != entry.path() {
             continue;
         }
-        match read_store(data_dir, owner) {
+        let owner = owner.to_owned();
+        match decode_store_value(value, &owner)
+            .and_then(|(store, migrate)| settle_loaded_store(data_dir, &owner, store, migrate))
+        {
             Ok(store) => stores.push(store),
             Err(error) => {
                 tracing::warn!(error = %error.message, "Task owner storage is unavailable; other owners remain available")
@@ -4797,12 +4992,25 @@ fn workspace_key(path: &str) -> PathBuf {
     }
 }
 
+#[cfg(test)]
 fn claim_tasks(
     data_dir: &FsPath,
     recover: bool,
     active: &std::collections::HashSet<PathBuf>,
     capacity: usize,
 ) -> Result<Vec<(String, TaskRecord)>, ApiError> {
+    claim_tasks_with_deadline(data_dir, recover, active, capacity).map(|(claimed, _)| claimed)
+}
+
+/// Claims queued tasks and also reports when the next schedule needs a look:
+/// its `next_run_at`, or a short retry for a schedule that is already due.
+fn claim_tasks_with_deadline(
+    data_dir: &FsPath,
+    recover: bool,
+    active: &std::collections::HashSet<PathBuf>,
+    capacity: usize,
+) -> Result<(Vec<ClaimedTask>, Option<u64>), ApiError> {
+    let mut due_at: Option<u64> = None;
     let _guard = STORE_LOCK
         .lock()
         .map_err(|_| ApiError::internal("Task storage unavailable"))?;
@@ -4850,6 +5058,16 @@ fn claim_tasks(
             transition(task, TaskStatus::Running, "Native agent task started", now);
             claimed.push((key, task.clone()));
         }
+        for schedule in store.schedules.iter().filter(|schedule| schedule.enabled) {
+            if let Some(next) = schedule.next_run_at {
+                let look_at = if next <= now {
+                    now.saturating_add(DUE_RETRY_MS)
+                } else {
+                    next
+                };
+                due_at = Some(due_at.map_or(look_at, |earliest| earliest.min(look_at)));
+            }
+        }
         if !completion_records(data_dir, &store.owner_id).is_empty()
             || serde_json::to_vec(&store).ok().as_deref() != Some(original.as_slice())
         {
@@ -4857,6 +5075,7 @@ fn claim_tasks(
                 for (key, _) in claimed {
                     occupied.remove(&key);
                 }
+                due_at = Some(retry_soon(due_at, now));
                 tracing::warn!(owner = %store.owner_id, error = %error.message, "Task owner store could not be saved; other owners remain available");
                 continue;
             }
@@ -4874,9 +5093,10 @@ fn claim_tasks(
         );
     }
     if let Err(error) = settle_outcome_journal(data_dir, &settled) {
+        due_at = Some(retry_soon(due_at, now_ms()));
         tracing::warn!(error = %error, "Applied task outcomes could not be cleared from the journal; they are idempotent");
     }
-    Ok(selected)
+    Ok((selected, due_at))
 }
 
 #[cfg(test)]
@@ -5802,6 +6022,9 @@ pub fn start_worker(state: AppState) -> bool {
         let mut occupied = std::collections::HashSet::new();
         let mut recover = true;
         let mut recover_deliveries = true;
+        let mut gate = ClaimGate::default();
+        let mut store_changes = store_channel(&data_dir).subscribe();
+        let mut last_scan = std::time::Instant::now() - MIN_RESCAN_GAP;
         loop {
             while let Some(result) = running.try_join_next() {
                 if let Ok(key) = result {
@@ -5817,47 +6040,82 @@ pub fn start_worker(state: AppState) -> bool {
             let path = data_dir.clone();
             let active = occupied.clone();
             let capacity = 3usize.saturating_sub(running.len());
-            match tokio::task::spawn_blocking(move || {
-                claim_tasks(&path, recover, &active, capacity)
+            let scanned = tokio::task::spawn_blocking(move || {
+                let claimed = claim_pass(
+                    &path,
+                    &mut gate,
+                    recover,
+                    recover_deliveries,
+                    &active,
+                    capacity,
+                );
+                (gate, claimed)
             })
-            .await
-            {
-                Ok(Ok(tasks)) => {
-                    recover = false;
-                    for (owner, task) in tasks {
-                        let key = workspace_key(&task.input.workspace_path);
-                        occupied.insert(key.clone());
-                        let data_dir = data_dir.clone();
-                        let shutdown = shutdown.clone();
-                        running.spawn(async move {
-                            use futures_util::FutureExt;
-                            let mut interrupted = task.clone(); let saved_dir = data_dir.clone(); let saved_owner = owner.clone();
-                            if std::panic::AssertUnwindSafe(execute_task(data_dir, owner, task, shutdown)).catch_unwind().await.is_err() {
-                                interrupted.error = Some("Task execution stopped unexpectedly. Review workspace changes before running again.".into());
-                                transition(&mut interrupted, TaskStatus::Interrupted, "Task worker stopped unexpectedly", now_ms());
-                                persist_final_record(saved_dir, saved_owner, interrupted).await;
-                            }
-                            key
-                        });
+            .await;
+            let work = match scanned {
+                Ok((returned, work)) => {
+                    gate = returned;
+                    work
+                }
+                Err(_) => {
+                    gate = ClaimGate::default();
+                    None
+                }
+            };
+            if let Some(work) = work {
+                last_scan = std::time::Instant::now();
+                match work.tasks {
+                    Ok(tasks) => {
+                        recover = false;
+                        for (owner, task) in tasks {
+                            let key = workspace_key(&task.input.workspace_path);
+                            occupied.insert(key.clone());
+                            let data_dir = data_dir.clone();
+                            let shutdown = shutdown.clone();
+                            running.spawn(async move {
+                                use futures_util::FutureExt;
+                                let mut interrupted = task.clone(); let saved_dir = data_dir.clone(); let saved_owner = owner.clone();
+                                if std::panic::AssertUnwindSafe(execute_task(data_dir, owner, task, shutdown)).catch_unwind().await.is_err() {
+                                    interrupted.error = Some("Task execution stopped unexpectedly. Review workspace changes before running again.".into());
+                                    transition(&mut interrupted, TaskStatus::Interrupted, "Task worker stopped unexpectedly", now_ms());
+                                    persist_final_record(saved_dir, saved_owner, interrupted).await;
+                                }
+                                key
+                            });
+                        }
+                    }
+                    Err(_) => tracing::warn!("Workspace task queue could not be read"),
+                }
+                match work.deliveries {
+                    Ok(items) => {
+                        recover_deliveries = false;
+                        for item in items {
+                            deliveries.spawn(delivery::deliver(data_dir.clone(), item));
+                        }
+                    }
+                    Err(_) => {
+                        tracing::warn!("Schedule result delivery queue could not be read")
                     }
                 }
-                _ => tracing::warn!("Workspace task queue could not be read"),
             }
-            let path = data_dir.clone();
-            match tokio::task::spawn_blocking(move || {
-                delivery::claim_deliveries(&path, recover_deliveries)
-            })
-            .await
-            {
-                Ok(Ok(items)) => {
-                    recover_deliveries = false;
-                    for item in items {
-                        deliveries.spawn(delivery::deliver(data_dir.clone(), item));
+            let wait = gate.next_wait(now_ms(), STORE_POLL_INTERVAL);
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => {}
+                _ = store_changes.changed() => {}
+                Some(result) = running.join_next(), if !running.is_empty() => {
+                    if let Ok(key) = result {
+                        occupied.remove(&key);
                     }
                 }
-                _ => tracing::warn!("Schedule result delivery queue could not be read"),
+                Some(_) = deliveries.join_next(), if !deliveries.is_empty() => {}
+                _ = shutdown.changed() => {}
             }
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            if let Some(rest) = MIN_RESCAN_GAP.checked_sub(last_scan.elapsed()) {
+                tokio::select! {
+                    _ = tokio::time::sleep(rest) => {}
+                    _ = shutdown.changed() => {}
+                }
+            }
         }
     });
     true
@@ -7713,3 +7971,224 @@ mod schedule_cron_tests;
 #[cfg(all(test, unix))]
 #[path = "workspace_tasks/worker_process_tests.rs"]
 mod worker_process_tests;
+
+#[cfg(test)]
+mod worker_gate_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn input(workspace: &FsPath) -> TaskInput {
+        TaskInput {
+            workspace_path: workspace.to_string_lossy().into_owned(),
+            provider: "codex".into(),
+            prompt: "Gate fixture".into(),
+            model: None,
+            parent_session_id: None,
+            parent_task_id: None,
+        }
+    }
+
+    fn queue_task(data_dir: &FsPath, workspace: &FsPath) {
+        let mut store = read_store(data_dir, "owner").unwrap();
+        store.owner_id = "owner".into();
+        enqueue(&mut store, input(workspace), None, now_ms()).unwrap();
+        write_store(data_dir, &store).unwrap();
+    }
+
+    fn parses() -> usize {
+        STORE_PARSES.with(|count| count.get())
+    }
+
+    fn pass(
+        data_dir: &FsPath,
+        gate: &mut ClaimGate,
+        capacity: usize,
+    ) -> Option<Vec<(String, TaskRecord)>> {
+        claim_pass(data_dir, gate, false, false, &Default::default(), capacity)
+            .map(|work| work.tasks.unwrap())
+    }
+
+    #[test]
+    fn loading_an_owner_store_parses_the_file_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        queue_task(dir.path(), workspace.path());
+        let before = parses();
+        let stores = load_owner_stores(dir.path()).unwrap();
+        assert_eq!(
+            (stores.len(), stores[0].tasks.len(), parses() - before),
+            (1, 1, 1)
+        );
+    }
+
+    #[test]
+    fn an_unchanged_store_is_not_parsed_again_and_a_write_is_noticed() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        queue_task(dir.path(), workspace.path());
+        let mut gate = ClaimGate::default();
+        let first = pass(dir.path(), &mut gate, 3).unwrap();
+        // The claim rewrote the store, so one more scan confirms the new state.
+        let settle = pass(dir.path(), &mut gate, 3);
+        let before = parses();
+        let idle: Vec<_> = (0..5).map(|_| pass(dir.path(), &mut gate, 3)).collect();
+        let idle_parses = parses() - before;
+        queue_task(dir.path(), other.path());
+        let noticed = pass(dir.path(), &mut gate, 3).unwrap();
+        assert_eq!(
+            (
+                first.len(),
+                settle.is_some(),
+                idle.iter().all(Option::is_none),
+                idle_parses,
+                noticed.len()
+            ),
+            (1, true, true, 0, 1)
+        );
+    }
+
+    #[test]
+    fn a_capacity_change_forces_a_rescan_so_blocked_tasks_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        queue_task(dir.path(), workspace.path());
+        let mut gate = ClaimGate::default();
+        let blocked = pass(dir.path(), &mut gate, 0).unwrap();
+        let skipped = pass(dir.path(), &mut gate, 0);
+        let freed = pass(dir.path(), &mut gate, 1).unwrap();
+        assert_eq!(
+            (blocked.len(), skipped.is_none(), freed.len()),
+            (0, true, 1)
+        );
+    }
+
+    #[test]
+    fn a_scheduled_task_starts_at_its_deadline_without_polling_the_stores() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let due = now_ms() + 700;
+        let mut store = TaskStore {
+            owner_id: "owner".into(),
+            ..Default::default()
+        };
+        store.schedules.push(ScheduleRecord {
+            id: Uuid::new_v4(),
+            name: "Soon".into(),
+            input: input(workspace.path()),
+            interval_seconds: 3600,
+            at: None,
+            run_once_at: None,
+            enabled: true,
+            next_run_at: Some(due),
+            last_run_at: None,
+            last_task_id: None,
+            created_at: 1,
+            missed_runs: 0,
+            last_missed_at: None,
+            skill: None,
+            last_status: None,
+            last_error: None,
+            deliver_to: None,
+        });
+        write_store(dir.path(), &store).unwrap();
+        let mut gate = ClaimGate::default();
+        let early = pass(dir.path(), &mut gate, 3).unwrap();
+        let wait = gate.next_wait(now_ms(), Duration::from_secs(60));
+        let before = parses();
+        let still_early = pass(dir.path(), &mut gate, 3);
+        let early_parses = parses() - before;
+        tokio_free_sleep_until(due + 20);
+        let on_time = pass(dir.path(), &mut gate, 3).unwrap();
+        assert_eq!(
+            (
+                early.len(),
+                wait <= Duration::from_millis(700),
+                wait > Duration::from_millis(100),
+                still_early.is_none(),
+                early_parses,
+                on_time.len(),
+            ),
+            (0, true, true, true, 0, 1)
+        );
+    }
+
+    fn tokio_free_sleep_until(at_ms: u64) {
+        while now_ms() < at_ms {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pass_whose_save_failed_is_retried_soon_instead_of_skipped() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        queue_task(dir.path(), workspace.path());
+        let tasks = dir.path().join("workspace-tasks");
+        drop(store_file_lock(dir.path()).unwrap());
+        std::fs::set_permissions(&tasks, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let mut gate = ClaimGate::default();
+        let failed = pass(dir.path(), &mut gate, 3);
+        let wait = gate.next_wait(now_ms(), Duration::from_secs(60));
+        std::fs::set_permissions(&tasks, std::fs::Permissions::from_mode(0o755)).unwrap();
+        tokio_free_sleep_until(now_ms() + DUE_RETRY_MS + 50);
+        let retried = pass(dir.path(), &mut gate, 3);
+        assert_eq!(
+            (
+                failed.map(|claimed| claimed.len()),
+                wait <= Duration::from_millis(DUE_RETRY_MS),
+                retried.map(|claimed| claimed.len()),
+            ),
+            (Some(0), true, Some(1))
+        );
+    }
+
+    #[test]
+    fn next_wait_never_exceeds_the_poll_interval_or_the_nearest_deadline() {
+        let poll = Duration::from_millis(1500);
+        let gate = |due_at| ClaimGate { seen: None, due_at };
+        assert_eq!(
+            [
+                gate(None).next_wait(1000, poll),
+                gate(Some(1200)).next_wait(1000, poll),
+                gate(Some(9000)).next_wait(1000, poll),
+                gate(Some(900)).next_wait(1000, poll),
+            ],
+            [
+                poll,
+                Duration::from_millis(200),
+                poll,
+                Duration::from_millis(1),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_store_write_wakes_a_waiting_worker_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let mut changes = store_channel(dir.path()).subscribe();
+        changes.borrow_and_update();
+        let waiter = tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            tokio::time::timeout(Duration::from_secs(5), changes.changed())
+                .await
+                .unwrap()
+                .unwrap();
+            started.elapsed()
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let path = dir.path().to_owned();
+        let workspace = workspace.path().to_owned();
+        tokio::task::spawn_blocking(move || queue_task(&path, &workspace))
+            .await
+            .unwrap();
+        let woke_after = waiter.await.unwrap();
+        assert!(
+            woke_after < Duration::from_millis(500),
+            "worker woke after {woke_after:?}"
+        );
+    }
+}

@@ -221,6 +221,7 @@ pub fn routes() -> Router<AppState> {
             "/api/workspace/git/checkpoints/restore",
             axum::routing::post(restore_route),
         )
+        .layer(axum::middleware::from_fn(scope_git_request))
 }
 
 struct GitOutput {
@@ -267,12 +268,66 @@ fn git_command(repo: &Path) -> tokio::process::Command {
         .kill_on_drop(true);
     command
 }
-async fn filtered_git_command(
-    repo: &Path,
-    index: Option<&Path>,
-) -> Result<tokio::process::Command, ApiError> {
-    let mut command = git_command(repo);
-    // Repository-defined filters execute programs during index reads and checkout.
+/// Git facts that cannot change within one HTTP request, remembered for its
+/// duration so a status call does not repeat the same inspection in a dozen
+/// processes. A request outside this scope inspects every time.
+#[derive(Default)]
+struct RequestGit {
+    filter_overrides: std::sync::Mutex<std::collections::HashMap<PathBuf, Vec<String>>>,
+    repositories: std::sync::Mutex<std::collections::HashMap<PathBuf, PathBuf>>,
+}
+tokio::task_local! {
+    static REQUEST_GIT: RequestGit;
+}
+#[cfg(test)]
+thread_local! {
+    static GIT_SPAWNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
+fn count_git_spawn() {
+    GIT_SPAWNS.with(|count| count.set(count.get() + 1));
+}
+/// Only reads are scoped. Commit, push, checkout and worktree routes can wait
+/// on locks, scripts or the network between git calls, so they inspect afresh.
+async fn scope_git_request(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if request.method() != axum::http::Method::GET {
+        return next.run(request).await;
+    }
+    REQUEST_GIT
+        .scope(RequestGit::default(), next.run(request))
+        .await
+}
+fn remembered<T: Clone>(
+    pick: impl FnOnce(&RequestGit) -> &std::sync::Mutex<std::collections::HashMap<PathBuf, T>>,
+    key: &Path,
+) -> Option<T> {
+    REQUEST_GIT
+        .try_with(|cache| pick(cache).lock().ok()?.get(key).cloned())
+        .ok()
+        .flatten()
+}
+fn remember<T>(
+    pick: impl FnOnce(&RequestGit) -> &std::sync::Mutex<std::collections::HashMap<PathBuf, T>>,
+    key: &Path,
+    value: T,
+) {
+    let _ = REQUEST_GIT.try_with(|cache| {
+        if let Ok(mut map) = pick(cache).lock() {
+            map.insert(key.to_path_buf(), value);
+        }
+    });
+}
+/// `-c` values that neutralise repository-defined filters, which would
+/// otherwise execute programs during index reads and checkout.
+async fn filter_overrides(repo: &Path) -> Result<Vec<String>, ApiError> {
+    if let Some(overrides) = remembered(|cache| &cache.filter_overrides, repo) {
+        return Ok(overrides);
+    }
+    #[cfg(test)]
+    count_git_spawn();
     let filter_output = tokio::time::timeout(
         Duration::from_secs(10),
         git_command(repo)
@@ -292,17 +347,30 @@ async fn filtered_git_command(
             "Unable to inspect Git filter configuration",
         ));
     }
-    for key in String::from_utf8_lossy(&filter_output.stdout).lines() {
-        if key.starts_with("filter.") && !key.chars().any(char::is_control) {
-            command.arg("-c").arg(format!(
+    let overrides: Vec<String> = String::from_utf8_lossy(&filter_output.stdout)
+        .lines()
+        .filter(|key| key.starts_with("filter.") && !key.chars().any(char::is_control))
+        .map(|key| {
+            format!(
                 "{key}={}",
                 if key.ends_with(".required") {
                     "false"
                 } else {
                     ""
                 }
-            ));
-        }
+            )
+        })
+        .collect();
+    remember(|cache| &cache.filter_overrides, repo, overrides.clone());
+    Ok(overrides)
+}
+async fn filtered_git_command(
+    repo: &Path,
+    index: Option<&Path>,
+) -> Result<tokio::process::Command, ApiError> {
+    let mut command = git_command(repo);
+    for neutralised in filter_overrides(repo).await? {
+        command.arg("-c").arg(neutralised);
     }
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
@@ -316,6 +384,8 @@ async fn git_run(
     limit: usize,
 ) -> Result<GitOutput, ApiError> {
     let mut command = filtered_git_command(repo, index).await?;
+    #[cfg(test)]
+    count_git_spawn();
     let mut child = command
         .args(args)
         .stdout(Stdio::piped())
@@ -376,9 +446,14 @@ pub(crate) async fn repository(path: &str) -> Result<PathBuf, ApiError> {
     if !cwd.is_dir() {
         return Err(ApiError::bad_request("Workspace must be a directory"));
     }
+    if let Some(top) = remembered(|cache| &cache.repositories, &cwd) {
+        return Ok(top);
+    }
     let root = git_text(&cwd, &["rev-parse", "--show-toplevel"], None).await?;
-    std::fs::canonicalize(root)
-        .map_err(|_| ApiError::bad_request("Workspace is not an available Git repository"))
+    let top = std::fs::canonicalize(root)
+        .map_err(|_| ApiError::bad_request("Workspace is not an available Git repository"))?;
+    remember(|cache| &cache.repositories, &cwd, top.clone());
+    Ok(top)
 }
 fn forbidden_workspace() -> ApiError {
     ApiError {
@@ -3906,6 +3981,117 @@ mod checkpoint_integration_tests {
                 "before-staged\n".into(),
                 vec![0, 1, 2],
                 "before-staged".into()
+            )
+        );
+    }
+    fn git_spawns() -> usize {
+        GIT_SPAWNS.with(|count| count.get())
+    }
+    #[tokio::test]
+    async fn only_get_requests_share_a_git_cache() {
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+        let app = axum::Router::new()
+            .route(
+                "/probe",
+                axum::routing::any(|| async {
+                    if REQUEST_GIT.try_with(|_| ()).is_ok() {
+                        "scoped"
+                    } else {
+                        "fresh"
+                    }
+                }),
+            )
+            .layer(axum::middleware::from_fn(scope_git_request));
+        let mut seen = Vec::new();
+        for method in ["GET", "POST"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method(method)
+                        .uri("/probe")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            seen.push(String::from_utf8(bytes.to_vec()).unwrap());
+        }
+        assert_eq!(seen, ["scoped", "fresh"]);
+    }
+    #[tokio::test]
+    async fn one_request_inspects_filters_and_the_repository_once() {
+        let repo = super::integration_tests::repository();
+        let path = repo.path().to_str().unwrap().to_owned();
+        let calls = |scoped: bool| {
+            let path = path.clone();
+            async move {
+                let before = git_spawns();
+                let run = async {
+                    let top = repository(&path).await.unwrap();
+                    repository(&path).await.unwrap();
+                    git_text(&top, &["branch", "--show-current"], None)
+                        .await
+                        .unwrap();
+                    git_text(&top, &["status", "--short"], None).await.unwrap();
+                };
+                if scoped {
+                    REQUEST_GIT.scope(RequestGit::default(), run).await;
+                } else {
+                    run.await;
+                }
+                git_spawns() - before
+            }
+        };
+        let unscoped = calls(false).await;
+        let scoped = calls(true).await;
+        // rev-parse, branch and status are one process each; the filter
+        // inspection joins each of them unscoped and runs once when scoped.
+        assert_eq!((unscoped, scoped), (8, 4));
+    }
+    #[tokio::test]
+    async fn remembered_filter_overrides_keep_neutralising_every_configured_filter() {
+        let repo = super::integration_tests::repository();
+        super::integration_tests::git(
+            repo.path(),
+            &["config", "filter.danger.smudge", "touch ran"],
+        );
+        super::integration_tests::git(repo.path(), &["config", "filter.danger.required", "true"]);
+        let ours = |overrides: &[String]| -> Vec<String> {
+            let mut ours: Vec<String> = overrides
+                .iter()
+                .filter(|key| key.starts_with("filter.danger.") || key.starts_with("filter.other."))
+                .cloned()
+                .collect();
+            ours.sort();
+            ours
+        };
+        let (first, second) = REQUEST_GIT
+            .scope(RequestGit::default(), async {
+                let first = filter_overrides(repo.path()).await.unwrap();
+                super::integration_tests::git(
+                    repo.path(),
+                    &["config", "filter.other.clean", "cat"],
+                );
+                (first, filter_overrides(repo.path()).await.unwrap())
+            })
+            .await;
+        let fresh = filter_overrides(repo.path()).await.unwrap();
+        assert_eq!(
+            (ours(&first), second, ours(&fresh)),
+            (
+                vec![
+                    "filter.danger.required=false".to_string(),
+                    "filter.danger.smudge=".to_string()
+                ],
+                first,
+                vec![
+                    "filter.danger.required=false".to_string(),
+                    "filter.danger.smudge=".to_string(),
+                    "filter.other.clean=".to_string()
+                ]
             )
         );
     }
