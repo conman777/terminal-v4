@@ -6777,6 +6777,15 @@ impl StructuredSessionManager {
         Ok((state.events.clone(), subscription))
     }
 
+    /// Whether a provider process is still working on the session's current turn.
+    pub(crate) async fn has_live_turn(&self, user_id: &str, id: &str) -> Result<bool, String> {
+        let Some(session) = self.owned_session(user_id, id).await? else {
+            return Ok(false);
+        };
+        let live = session.state.lock().await.process.is_some();
+        Ok(live)
+    }
+
     async fn clear_generation(
         &self,
         user_id: &str,
@@ -6800,7 +6809,7 @@ impl StructuredSessionManager {
     }
 
     #[cfg(test)]
-    async fn record_event(
+    pub(crate) async fn record_event(
         &self,
         user_id: &str,
         id: &str,

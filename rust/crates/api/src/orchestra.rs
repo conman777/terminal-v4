@@ -58,6 +58,8 @@ pub(crate) trait Host: Send + Sync {
         reasoning: Option<&str>,
         title: &str,
     ) -> Result<StructuredSessionSnapshot, String>;
+    /// Whether a provider process is still working on the session's turn.
+    async fn live(&self, owner: &str, id: &str) -> Result<bool, String>;
     async fn set_access(&self, owner: &str, id: &str, mode: &str) -> Result<(), String>;
     async fn send(&self, owner: &str, id: &str, text: &str, request_id: &str)
         -> Result<(), String>;
@@ -102,6 +104,9 @@ impl Host for ManagerHost {
             )
             .await
     }
+    async fn live(&self, owner: &str, id: &str) -> Result<bool, String> {
+        self.0.has_live_turn(owner, id).await
+    }
     async fn set_access(&self, owner: &str, id: &str, mode: &str) -> Result<(), String> {
         #[cfg(unix)]
         return self
@@ -143,6 +148,16 @@ struct Handle {
     driver: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
+impl Handle {
+    fn new(run: Run) -> Arc<Self> {
+        Arc::new(Self {
+            run: Mutex::new(run),
+            notify: Notify::new(),
+            driver: std::sync::Mutex::new(None),
+        })
+    }
+}
+
 pub(crate) struct Coordinator {
     data_dir: PathBuf,
     host: Arc<dyn Host>,
@@ -167,13 +182,8 @@ impl Coordinator {
     async fn handles_for(&self, owner: &str) -> Vec<Arc<Handle>> {
         let mut runs = self.runs.lock().await;
         for run in run::load_owner(&self.data_dir, owner) {
-            runs.entry(run.id.clone()).or_insert_with(|| {
-                Arc::new(Handle {
-                    run: Mutex::new(run),
-                    notify: Notify::new(),
-                    driver: std::sync::Mutex::new(None),
-                })
-            });
+            runs.entry(run.id.clone())
+                .or_insert_with(|| Handle::new(run));
         }
         let handles: Vec<_> = runs.values().cloned().collect();
         drop(runs);
@@ -239,11 +249,7 @@ impl Coordinator {
         let run = Run::new(owner, &snapshot, plan, repository);
         run::save(&self.data_dir, &run).map_err(Failure::Internal)?;
         let view = run.view();
-        let handle = Arc::new(Handle {
-            run: Mutex::new(run.clone()),
-            notify: Notify::new(),
-            driver: std::sync::Mutex::new(None),
-        });
+        let handle = Handle::new(run.clone());
         self.runs.lock().await.insert(run.id, handle.clone());
         self.ensure_driver(&handle, false);
         Ok(view)
@@ -286,11 +292,7 @@ impl Coordinator {
             if run.status != RunStatus::Running || runs.contains_key(&run.id) {
                 continue;
             }
-            let handle = Arc::new(Handle {
-                run: Mutex::new(run.clone()),
-                notify: Notify::new(),
-                driver: std::sync::Mutex::new(None),
-            });
+            let handle = Handle::new(run.clone());
             runs.insert(run.id, handle.clone());
             resumed.push(handle);
         }
@@ -703,7 +705,8 @@ impl Coordinator {
             self.mark_reported(handle).await?;
             return Ok(true);
         }
-        if run::is_busy(&lead) {
+        let live = self.host.live(&run.owner, &run.lead_id).await?;
+        if run::is_busy(&lead, live) {
             return Ok(false);
         }
         // The lead checks the team's work next, so it needs to be able to ask before running checks.

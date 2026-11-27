@@ -355,8 +355,9 @@ pub(crate) fn worker_outcome(snapshot: &StructuredSessionSnapshot) -> Outcome {
     }
 }
 
-pub(crate) fn is_busy(snapshot: &StructuredSessionSnapshot) -> bool {
-    matches!(snapshot.status.as_deref(), Some("accepted" | "running"))
+/// Claude turns record no turn events, so a live provider process is what shows a busy lead.
+pub(crate) fn is_busy(snapshot: &StructuredSessionSnapshot, live: bool) -> bool {
+    live || matches!(snapshot.status.as_deref(), Some("accepted" | "running"))
 }
 
 /// Whether the session already holds this exact user message (a send that was cut short).

@@ -129,6 +129,7 @@ struct FakeHost {
     sent: SyncMutex<Vec<(String, String, String)>>,
     access: SyncMutex<Vec<(String, String)>>,
     refuse_provider: SyncMutex<Option<String>>,
+    live: SyncMutex<HashSet<String>>,
 }
 
 impl FakeHost {
@@ -224,6 +225,9 @@ impl Host for FakeHost {
         let session = snapshot(&id, cwd, provider, Vec::new());
         self.put(session.clone());
         Ok(session)
+    }
+    async fn live(&self, _: &str, id: &str) -> Result<bool, String> {
+        Ok(self.live.lock().unwrap().contains(id))
     }
     async fn set_access(&self, _: &str, id: &str, mode: &str) -> Result<(), String> {
         self.access.lock().unwrap().push((id.into(), mode.into()));
@@ -946,6 +950,28 @@ async fn the_results_wait_for_a_busy_lead() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(host.sent_to(LEAD).is_empty());
     host.sessions.lock().unwrap().get_mut(LEAD).unwrap().status = Some("completed".into());
+    host.push(LEAD, |seq| turn_end(seq, "completed"));
+    until_status(&coordinator, "reported").await;
+    assert_eq!(host.sent_to(LEAD).len(), 1);
+    coordinator.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_results_wait_for_a_lead_whose_provider_process_is_still_running() {
+    let data = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let host = FakeHost::with_lead(
+        folder.path(),
+        lead_events(json!([{"title":"Only","agent":"builder-1"}])),
+    );
+    host.live.lock().unwrap().insert(LEAD.into());
+    let coordinator = Coordinator::new(data.path().into(), host.clone());
+    coordinator.start(OWNER, LEAD).await.ok().unwrap();
+    eventually("worker", || host.sent_to("ss-w1").pop()).await;
+    host.finish("ss-w1", "Done.");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(host.sent_to(LEAD).is_empty());
+    host.live.lock().unwrap().remove(LEAD);
     host.push(LEAD, |seq| turn_end(seq, "completed"));
     until_status(&coordinator, "reported").await;
     assert_eq!(host.sent_to(LEAD).len(), 1);
