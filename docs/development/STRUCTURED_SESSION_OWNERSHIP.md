@@ -365,6 +365,11 @@ Gate status for this exposure ("Verification gates before exposure" above):
   the shared queue-store tests); Windows (off); a real Claude or Codex CLI;
   Codex through the default-build path (covered by the scripted provider in
   `cfg(test)` builds only).
+- Behavior to know: Stop, or a failed or interrupted turn, holds a native queue only
+  when an item is pending or in flight. With nothing waiting there is nothing to
+  protect, so the queue keeps running and the next follow-up is sent when idle
+  (logout, delete and shutdown still always hold). A restart hold on an empty
+  native queue likewise releases when the next item is queued.
 - Behavior to know: a restart hold with items blocks direct sends until the
   queue is reviewed (resume or remove in the Queue panel); unproven items are
   sent as the owner in default builds (see above).

@@ -5759,7 +5759,11 @@ impl StructuredSessionManager {
             }
         }
         close_resources(resources).await?;
-        queue::hold_session(self, owner, id).await?;
+        if kill {
+            queue::hold_session(self, owner, id).await?;
+        } else {
+            queue::hold_session_after_stop(self, owner, id).await?;
+        }
         let mut state = session.state.lock().await;
         if state.generation != target {
             return Err("Session generation changed during cleanup".into());

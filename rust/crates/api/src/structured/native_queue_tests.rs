@@ -302,6 +302,28 @@ async fn clean_idle_boundary_dispatches_the_next_item_with_its_durable_request_i
 }
 
 #[tokio::test]
+async fn stop_or_a_failed_turn_with_nothing_queued_does_not_pause_later_followups() {
+    for status in ["interrupted", "failed"] {
+        let fx = fixture(false).await;
+        fx.start_turn().await;
+        fx.enqueue("first follow-up");
+        fx.provider.finish("completed");
+        eventually(|| fx.provider.starts() == 2).await;
+        fx.provider.finish(status);
+        idle(&fx).await;
+        eventually(|| fx.on_disk().items[0].state == ItemState::Accepted).await;
+        fx.start_turn().await;
+        fx.manager.interrupt("owner", &fx.id).await.unwrap();
+        idle(&fx).await;
+        assert_eq!(fx.on_disk().mode, QueueMode::Running, "{status}");
+        fx.start_turn().await;
+        fx.enqueue("second follow-up");
+        fx.provider.finish("completed");
+        eventually(|| fx.provider.starts() == 5).await;
+    }
+}
+
+#[tokio::test]
 async fn interrupted_or_failed_turns_hold_the_queue_on_disk() {
     for status in ["interrupted", "failed"] {
         let fx = fixture(false).await;

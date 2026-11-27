@@ -310,6 +310,7 @@ fn queue_file(
         owner: envelope.owner.clone(),
         workspace: PathBuf::from(&envelope.workspace),
         parent_session_id: envelope.parent_session_id.clone(),
+        native: false,
     };
     if validate_envelope(&envelope, &scope, Limits::default()).is_err() {
         return Ok(QueueFile::Damaged);

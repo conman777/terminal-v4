@@ -40,6 +40,7 @@ pub(crate) struct QueueScope {
     owner: String,
     workspace: PathBuf,
     parent_session_id: String,
+    native: bool,
 }
 impl QueueScope {
     pub(crate) fn workspace(&self) -> &Path {
@@ -104,6 +105,8 @@ impl QueueScope {
             owner: owner.into(),
             workspace,
             parent_session_id: parent_session_id.into(),
+            // Only native Claude/Codex scopes accept hyphenated parent IDs.
+            native: allow_hyphenated,
         })
     }
 }
@@ -661,6 +664,12 @@ impl QueueStore {
                 if queue.items.len() >= self.limits.items {
                     return Err(capacity("Queue item capacity reached"));
                 }
+                // A native restart hold protects only items that were waiting at restart.
+                let restart_hold_is_empty = scope.native
+                    && queue.hold_reason == Some(HoldReason::Restart)
+                    && !queue.items.iter().any(|item| {
+                        matches!(item.state, ItemState::Pending | ItemState::Dispatching)
+                    });
                 let timestamp = now_ms();
                 let input_request_id = loop {
                     let id = Uuid::new_v4();
@@ -698,7 +707,7 @@ impl QueueStore {
                 changed_item = Some((item_id, 1));
                 if run_when_idle
                     && queue.mode == QueueMode::Held
-                    && queue.hold_reason == Some(HoldReason::New)
+                    && (queue.hold_reason == Some(HoldReason::New) || restart_hold_is_empty)
                 {
                     queue.mode = QueueMode::Running;
                     queue.hold_reason = None;
@@ -2247,9 +2256,75 @@ mod tests {
             owner: "account-A".into(),
             workspace: workspace.path().canonicalize().unwrap(),
             parent_session_id: SESSION.into(),
+            native: false,
         };
         let store = QueueStore::new(data.path(), id(1));
         (data, workspace, scope, store)
+    }
+
+    #[test]
+    fn a_native_restart_hold_with_nothing_waiting_runs_the_next_followup() {
+        // (native scope, item left pending across the restart) -> queue stays held
+        for (native, pending, held) in [
+            (true, false, false),
+            (true, true, true),
+            (false, false, true),
+        ] {
+            let data = tempfile::tempdir().unwrap();
+            let workspace = tempfile::tempdir().unwrap();
+            let scope = if native {
+                QueueScope::new_native("account-A", workspace.path(), SESSION)
+            } else {
+                QueueScope::new("account-A", workspace.path(), SESSION)
+            }
+            .unwrap();
+            let mutate = |store: &QueueStore, operation: QueueOperation| {
+                let revision = store.load(&scope).unwrap().revision;
+                store
+                    .mutate(
+                        &scope,
+                        Mutation {
+                            operation_id: Uuid::new_v4(),
+                            expected_queue_revision: revision,
+                            operation,
+                        },
+                    )
+                    .unwrap();
+            };
+            let enqueue = |item: u128| QueueOperation::Enqueue {
+                item_id: id(item),
+                text: "later".into(),
+                run_when_idle: true,
+            };
+            let before = QueueStore::new(data.path(), id(1));
+            mutate(&before, enqueue(10));
+            if !pending {
+                mutate(
+                    &before,
+                    QueueOperation::Remove {
+                        item_id: id(10),
+                        expected_item_revision: 1,
+                    },
+                );
+            }
+            let after = QueueStore::new(data.path(), id(2));
+            assert_eq!(
+                after.load(&scope).unwrap().hold_reason,
+                Some(HoldReason::Restart)
+            );
+            mutate(&after, enqueue(11));
+            let queue = after.load(&scope).unwrap();
+            let expected = if held {
+                (QueueMode::Held, Some(HoldReason::Restart))
+            } else {
+                (QueueMode::Running, None)
+            };
+            assert_eq!(
+                (queue.mode, queue.hold_reason),
+                expected,
+                "native={native} pending={pending}"
+            );
+        }
     }
 
     #[cfg(all(unix, feature = "queued-authority-preview"))]
@@ -5091,6 +5166,7 @@ mod tests {
             owner: "account-B".into(),
             workspace: workspace.path().canonicalize().unwrap(),
             parent_session_id: SESSION.into(),
+            native: false,
         };
         assert!(store.load(&other).unwrap().items.is_empty());
         let target = snapshot_path(&store, &other);
