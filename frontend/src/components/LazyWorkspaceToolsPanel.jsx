@@ -5,7 +5,7 @@ const WorkspaceToolsPanel = lazyWithChunkRecovery(() => import('./WorkspaceTools
 
 export function LazyWorkspaceToolsPanel(props) {
   return (
-    <Suspense fallback={<p role="status" className="workspace-tools-loading">Loading tools…</p>}>
+    <Suspense fallback={<p role="status" className="lazy-loading-note">Loading tools…</p>}>
       <WorkspaceToolsPanel {...props} />
     </Suspense>
   );

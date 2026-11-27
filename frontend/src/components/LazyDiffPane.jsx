@@ -5,7 +5,7 @@ const DiffPane = lazyWithChunkRecovery(() => import('./DiffPane'), 'DiffPane', (
 
 export function LazyDiffPane(props) {
   return (
-    <Suspense fallback={<p role="status" className="diff-pane-loading">Loading diff…</p>}>
+    <Suspense fallback={<p role="status" className="lazy-loading-note">Loading diff…</p>}>
       <DiffPane {...props} />
     </Suspense>
   );

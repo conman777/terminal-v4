@@ -5,7 +5,7 @@ const OrchestraView = lazyWithChunkRecovery(() => import('./OrchestraView'), 'Or
 
 export function LazyOrchestraView(props) {
   return (
-    <Suspense fallback={<p role="status" className="orc-loading">Loading Orchestra…</p>}>
+    <Suspense fallback={<p role="status" className="lazy-loading-note">Loading Orchestra…</p>}>
       <OrchestraView {...props} />
     </Suspense>
   );
