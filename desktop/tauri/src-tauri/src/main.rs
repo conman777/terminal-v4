@@ -38,6 +38,15 @@ struct BackendProcess {
 /// True while the window is hidden, so a page that reloads in the meantime is told again.
 static WINDOW_HIDDEN: AtomicBool = AtomicBool::new(false);
 
+/// Set once the Windows tray icon exists.
+static TRAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
+
+/// Closing the window only hides it when there is a way to bring it back: the macOS dock icon,
+/// or the Windows tray icon. Without the tray icon, closing the window quits the app.
+fn close_hides_window(windows: bool, tray_available: bool) -> bool {
+    !windows || tray_available
+}
+
 /// The page (see `frontend/src/utils/desktopVisibility.js`) turns this into a hidden-tab state.
 fn visibility_script(visible: bool) -> String {
     format!("window.__v4DesktopVisibility && window.__v4DesktopVisibility({visible});")
@@ -88,6 +97,7 @@ fn build_tray<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
         tray = tray.icon(icon.clone());
     }
     tray.build(app)?;
+    TRAY_AVAILABLE.store(true, Ordering::SeqCst);
     Ok(())
 }
 
@@ -1038,8 +1048,10 @@ fn main() {
         // Like T3 Code: closing the window keeps the app (and its server) running until you quit.
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                set_window_visible(window.app_handle(), false);
+                if close_hides_window(cfg!(windows), TRAY_AVAILABLE.load(Ordering::SeqCst)) {
+                    api.prevent_close();
+                    set_window_visible(window.app_handle(), false);
+                }
             }
         })
         .build(tauri::generate_context!())
@@ -1351,6 +1363,18 @@ mod tests {
                 status.map(|s| s.code())
             ),
             (true, Some(Some(0)))
+        );
+    }
+
+    #[test]
+    fn closing_the_window_quits_on_windows_when_the_tray_icon_failed() {
+        assert_eq!(
+            [
+                super::close_hides_window(false, false),
+                super::close_hides_window(true, true),
+                super::close_hides_window(true, false),
+            ],
+            [true, true, false]
         );
     }
 
