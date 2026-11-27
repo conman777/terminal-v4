@@ -10,6 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
 const DESKTOP_LOOPBACK_HOST: &str = "127.0.0.1";
@@ -30,6 +33,62 @@ struct BackendProcess {
     server: Mutex<Option<Child>>,
     gateway: Mutex<Option<Child>>,
     stopping: AtomicBool,
+}
+
+/// True while the window is hidden, so a page that reloads in the meantime is told again.
+static WINDOW_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// The page (see `frontend/src/utils/desktopVisibility.js`) turns this into a hidden-tab state.
+fn visibility_script(visible: bool) -> String {
+    format!("window.__v4DesktopVisibility && window.__v4DesktopVisibility({visible});")
+}
+
+/// The one way the window is shown or hidden: the close button, the macOS dock icon and the
+/// Windows tray icon all come through here, so the page always learns about it.
+fn set_window_visible<R: tauri::Runtime>(app: &AppHandle<R>, visible: bool) {
+    WINDOW_HIDDEN.store(!visible, Ordering::SeqCst);
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if visible {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    } else {
+        let _ = window.hide();
+    }
+    let _ = window.eval(visibility_script(visible));
+}
+
+/// Windows has no dock icon to reopen the hidden window from, so it gets a tray icon.
+fn build_tray<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", "Show V4", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit V4", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let mut tray = TrayIconBuilder::with_id("main")
+        .tooltip("V4")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "show" => set_window_visible(app, true),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                set_window_visible(tray.app_handle(), true);
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
 }
 
 fn io_error(message: impl Into<String>) -> Error {
@@ -809,14 +868,22 @@ fn gateway_settings(
     })
 }
 
+/// Where the Tailscale app installs its CLI; `tailscale` on the PATH is the fallback.
+fn tailscale_cli_locations() -> Vec<PathBuf> {
+    if cfg!(windows) {
+        vec![PathBuf::from(r"C:\Program Files\Tailscale\tailscale.exe")]
+    } else {
+        vec![PathBuf::from(
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        )]
+    }
+}
+
 fn tailscale_json(args: &[&str]) -> Option<serde_json::Value> {
-    let cli = [
-        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
-        r"C:\Program Files\Tailscale\tailscale.exe",
-        "tailscale",
-    ]
-    .into_iter()
-    .find(|candidate| !Path::new(candidate).is_absolute() || Path::new(candidate).is_file())?;
+    let cli = tailscale_cli_locations()
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| PathBuf::from("tailscale"));
     let mut command = Command::new(cli);
     let output = hide_console(&mut command)
         .args(args)
@@ -916,8 +983,18 @@ fn main() {
             gateway: Mutex::new(None),
             stopping: AtomicBool::new(false),
         })
+        .on_page_load(|webview, payload| {
+            if matches!(payload.event(), PageLoadEvent::Finished) && WINDOW_HIDDEN.load(Ordering::SeqCst) {
+                let _ = webview.eval(visibility_script(false));
+            }
+        })
         .setup(|app| {
             let app_handle = app.handle().clone();
+            if cfg!(windows) {
+                if let Err(error) = build_tray(app) {
+                    eprintln!("[tauri] The tray icon could not be created: {error}");
+                }
+            }
             if desktop_backend_mode(env::var("TERMINAL_V4_BACKEND_MODE").ok().as_deref())? {
                 wait_for_backend()?;
                 eprintln!("[tauri] Attached to existing backend; desktop exit leaves it running");
@@ -962,7 +1039,7 @@ fn main() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = window.hide();
+                set_window_visible(window.app_handle(), false);
             }
         })
         .build(tauri::generate_context!())
@@ -973,12 +1050,7 @@ fn main() {
                 stop_backend(&state);
             }
             #[cfg(target_os = "macos")]
-            RunEvent::Reopen { .. } => {
-                if let Some(window) = app_handle.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-            }
+            RunEvent::Reopen { .. } => set_window_visible(app_handle, true),
             _ => {}
         });
 }
@@ -1279,6 +1351,20 @@ mod tests {
                 status.map(|s| s.code())
             ),
             (true, Some(Some(0)))
+        );
+    }
+
+    #[test]
+    fn the_page_is_told_whether_the_window_is_visible() {
+        assert_eq!(
+            [
+                super::visibility_script(false),
+                super::visibility_script(true)
+            ],
+            [
+                "window.__v4DesktopVisibility && window.__v4DesktopVisibility(false);",
+                "window.__v4DesktopVisibility && window.__v4DesktopVisibility(true);",
+            ]
         );
     }
 
