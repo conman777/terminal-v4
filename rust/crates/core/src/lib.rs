@@ -99,6 +99,26 @@ impl Default for AppConfig {
     }
 }
 
+/// The user's home folder: `HOME`, then `USERPROFILE` on Windows. Empty values count as unset.
+pub fn home_dir() -> Option<PathBuf> {
+    home_dir_from(|key| env::var_os(key), cfg!(windows))
+}
+
+fn home_dir_from(
+    lookup: impl Fn(&str) -> Option<std::ffi::OsString>,
+    windows: bool,
+) -> Option<PathBuf> {
+    let keys: &[&str] = if windows {
+        &["HOME", "USERPROFILE"]
+    } else {
+        &["HOME"]
+    };
+    keys.iter()
+        .filter_map(|key| lookup(key))
+        .find(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
 fn default_data_dir() -> PathBuf {
     platform_data_root()
         .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
@@ -602,6 +622,65 @@ impl StructuredSessionEvent {
 
 #[cfg(test)]
 mod tests {
+
+    mod home_dir {
+        use super::super::home_dir_from;
+        use std::ffi::OsString;
+        use std::path::PathBuf;
+
+        fn lookup<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+            move |key| {
+                pairs
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| OsString::from(value))
+            }
+        }
+
+        #[test]
+        fn prefers_home_over_userprofile_on_every_platform() {
+            let env = [("HOME", "/home/me"), ("USERPROFILE", r"C:\Users\me")];
+            assert_eq!(
+                [
+                    home_dir_from(lookup(&env), true),
+                    home_dir_from(lookup(&env), false)
+                ],
+                [
+                    Some(PathBuf::from("/home/me")),
+                    Some(PathBuf::from("/home/me"))
+                ]
+            );
+        }
+
+        #[test]
+        fn windows_falls_back_to_userprofile_but_unix_does_not() {
+            let env = [("USERPROFILE", r"C:\Users\me")];
+            assert_eq!(
+                [
+                    home_dir_from(lookup(&env), true),
+                    home_dir_from(lookup(&env), false)
+                ],
+                [Some(PathBuf::from(r"C:\Users\me")), None]
+            );
+        }
+
+        #[test]
+        fn an_empty_home_counts_as_unset() {
+            let env = [("HOME", ""), ("USERPROFILE", r"C:\Users\me")];
+            assert_eq!(
+                [
+                    home_dir_from(lookup(&env), true),
+                    home_dir_from(lookup(&env), false)
+                ],
+                [Some(PathBuf::from(r"C:\Users\me")), None]
+            );
+        }
+
+        #[test]
+        fn nothing_set_means_no_home() {
+            assert_eq!(home_dir_from(lookup(&[]), true), None);
+        }
+    }
     use super::*;
 
     #[test]

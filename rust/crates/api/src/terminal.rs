@@ -2679,7 +2679,7 @@ async fn update_cwd_from_input(session: &Arc<LiveSession>, input: &str) {
     }
 
     let cwd_update = if trimmed == "cd" {
-        env::var("HOME").ok()
+        terminal_v4_core::home_dir().map(|home| home.to_string_lossy().into_owned())
     } else {
         parse_cd_target(trimmed)
     };
@@ -3009,8 +3009,8 @@ fn shell_command(shell: &str) -> (String, Vec<String>) {
 }
 
 fn resolve_cwd(candidate: Option<&str>) -> Result<String, String> {
-    let default = env::var("HOME")
-        .ok()
+    let default = terminal_v4_core::home_dir()
+        .map(|home| home.to_string_lossy().into_owned())
         .or_else(|| {
             env::current_dir()
                 .ok()
@@ -3516,12 +3516,14 @@ mod tests {
 
     #[test]
     fn resolve_cwd_preserves_the_default_only_when_no_directory_is_requested() {
-        let expected = std::env::var("HOME").ok().unwrap_or_else(|| {
-            std::env::current_dir()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
-        });
+        let expected = terminal_v4_core::home_dir()
+            .map(|home| home.to_string_lossy().into_owned())
+            .unwrap_or_else(|| {
+                std::env::current_dir()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            });
         assert_eq!(super::resolve_cwd(None), Ok(expected));
     }
 

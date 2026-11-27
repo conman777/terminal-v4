@@ -617,10 +617,9 @@ pub fn detect_image_mime(data: &[u8]) -> Option<&'static str> {
 /// Resolve and validate a path, preventing directory traversal.
 pub(crate) fn resolve_safe_path(path: &str) -> Result<PathBuf, String> {
     let expanded = if let Some(rest) = path.strip_prefix('~') {
-        let home = std::env::var("HOME")
-            .or_else(|_| std::env::var("USERPROFILE"))
-            .map_err(|_| "Cannot resolve home directory".to_string())?;
-        PathBuf::from(home).join(rest.strip_prefix('/').unwrap_or(rest))
+        let home = terminal_v4_core::home_dir()
+            .ok_or_else(|| "Cannot resolve home directory".to_string())?;
+        home.join(rest.strip_prefix('/').unwrap_or(rest))
     } else {
         PathBuf::from(path)
     };
@@ -723,8 +722,8 @@ pub(crate) fn allowed_file_roots() -> Result<Vec<PathBuf>, String> {
         roots.extend(std::env::split_paths(&configured_roots));
     }
 
-    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-        roots.push(PathBuf::from(home));
+    if let Some(home) = terminal_v4_core::home_dir() {
+        roots.push(home);
     }
 
     roots.push(

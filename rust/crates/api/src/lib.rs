@@ -6929,9 +6929,7 @@ fn filesystem_list_path(
 }
 
 fn default_filesystem_list_path() -> PathBuf {
-    std::env::var_os("USERPROFILE")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+    terminal_v4_core::home_dir()
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."))
 }
