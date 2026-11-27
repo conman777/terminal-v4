@@ -435,7 +435,7 @@ defaults to the platform app data directory plus `terminal-v4`, overridden by
 
 ### File-Based Stores (JSON)
 Under `<data_dir>/users/<userId>/` in the active Rust runtime:
-- `sessions/*.json` (terminal history with metadata)
+- `sessions/*.json` (terminal history with metadata) plus an optional `sessions/<id>.log` of output appended since that snapshot (see DATABASE_SCHEMA.md)
 - `bookmarks.json` (command bookmarks with cwd)
 - `notes.json` (project notes)
 

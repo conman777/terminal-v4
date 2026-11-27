@@ -37,6 +37,9 @@ const PERSIST_MIN_INTERVAL: Duration = Duration::from_millis(250);
 /// New output is appended to a `<id>.log` beside the journal snapshot; once the
 /// log grows past this the next write compacts it into a fresh snapshot.
 const JOURNAL_COMPACT_BYTES: usize = 512 * 1024;
+/// A log is also compacted this long after its first append, so the snapshot
+/// that history search reads is never more than a few seconds behind.
+const JOURNAL_COMPACT_AFTER: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone)]
 pub struct TerminalCreateOptions {
@@ -206,6 +209,7 @@ struct LiveSession {
 struct PersistState {
     last_write: Option<std::time::Instant>,
     trailing_scheduled: bool,
+    compaction_scheduled: bool,
     /// What this process knows is on disk. None until a full snapshot is written.
     tail: Option<JournalTail>,
 }
@@ -2862,9 +2866,9 @@ async fn write_session_output(
         persist.last_write = Some(std::time::Instant::now());
         return Ok(());
     };
-    let config = config.clone();
+    let writer_config = config.clone();
     let written = tokio::task::spawn_blocking(move || {
-        append_persisted_events(&config, &user_id, &id, &delta, &updated_at)
+        append_persisted_events(&writer_config, &user_id, &id, &delta, &updated_at)
     })
     .await
     .map_err(|error| format!("Terminal journal write was interrupted: {error}"))??;
@@ -2873,6 +2877,27 @@ async fn write_session_output(
         tail.log_bytes += written;
     }
     persist.last_write = Some(std::time::Instant::now());
+    if !persist.compaction_scheduled {
+        persist.compaction_scheduled = true;
+        let config = config.clone();
+        let session = session.clone();
+        tokio::spawn(async move {
+            sleep(JOURNAL_COMPACT_AFTER).await;
+            let mut persist = session.persist.lock().await;
+            persist.compaction_scheduled = false;
+            // Finalizing paths write the snapshot themselves; a deleted
+            // journal must not be recreated.
+            if session.closed.load(Ordering::SeqCst)
+                || session.delete_requested.load(Ordering::SeqCst)
+                || persist.tail.as_ref().is_none_or(|tail| tail.log_bytes == 0)
+            {
+                return;
+            }
+            if let Err(error) = write_session_snapshot(&config, &session, &mut persist).await {
+                tracing::warn!(%error, "Terminal journal could not be compacted");
+            }
+        });
+    }
     Ok(())
 }
 
@@ -3850,6 +3875,105 @@ mod tests {
                 after_close
             ),
             (true, true, (true, false))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_crash_image_with_an_unfinalized_log_restores_in_order_without_duplicates() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = |name: &str| terminal_v4_core::AppConfig {
+            data_dir: folder.path().join(name),
+            ..Default::default()
+        };
+        let first = super::TerminalManager::new(config("app-1"));
+        let created = first
+            .create_session(
+                "owner",
+                super::TerminalCreateOptions {
+                    cwd: Some(folder.path().to_string_lossy().into_owned()),
+                    cols: None,
+                    rows: None,
+                    title: None,
+                    shell: Some("/bin/sh".into()),
+                    sandbox_mode: None,
+                    sandbox_workspace_root: None,
+                    initial_command: Some("echo crash-alpha; sleep 30".into()),
+                },
+            )
+            .await
+            .unwrap();
+        let first_dir = super::sessions_dir(&first.inner.config, "owner").unwrap();
+        let log_name = format!("{}.log", created.id);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let seen = super::load_persisted_session(&first.inner.config, "owner", &created.id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|session| {
+                        session
+                            .history
+                            .iter()
+                            .any(|event| event.text.contains("crash-alpha"))
+                    });
+                if seen && first_dir.join(&log_name).exists() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("output reached the appended log");
+        // The image a crash would leave: snapshot plus an uncompacted log.
+        let second_config = config("app-2");
+        let second_dir = super::sessions_dir(&second_config, "owner").unwrap();
+        std::fs::create_dir_all(&second_dir).unwrap();
+        for name in [format!("{}.json", created.id), log_name.clone()] {
+            std::fs::copy(first_dir.join(&name), second_dir.join(&name)).unwrap();
+        }
+        first.close("owner", &created.id).await.unwrap();
+        let text_of = |config: &terminal_v4_core::AppConfig| -> String {
+            super::load_persisted_session(config, "owner", &created.id)
+                .unwrap()
+                .unwrap()
+                .history
+                .iter()
+                .map(|event| event.text.as_str())
+                .collect()
+        };
+        let image_text = text_of(&second_config);
+        let alpha_before = image_text.matches("crash-alpha").count();
+        let second = super::TerminalManager::new(second_config.clone());
+        second
+            .restore_session("owner", &created.id, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let log_after_restore = second_dir.join(&log_name).exists();
+        second
+            .write("owner", &created.id, "echo crash-beta\n")
+            .await
+            .unwrap();
+        let text = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let text = text_of(&second_config);
+                if text.matches("crash-beta").count() >= 2 {
+                    return text;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("post-restore output reached the journal");
+        second.close("owner", &created.id).await.unwrap();
+        assert_eq!(
+            (
+                alpha_before >= 1,
+                log_after_restore,
+                text.matches("crash-alpha").count(),
+                text.find("crash-alpha") < text.rfind("crash-beta"),
+                text.starts_with(&image_text),
+            ),
+            (true, false, alpha_before, true, true)
         );
     }
 
@@ -7907,6 +8031,52 @@ mod thread_terminal_admission_tests {
                 vec![format!("{}.json", created.id)],
                 true
             )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_quiet_journal_log_is_compacted_within_a_few_seconds() {
+        let fixture = fixture();
+        let created = fixture
+            .manager
+            .create_session(OWNER, fixture.options())
+            .await
+            .unwrap();
+        let live = live_session(&fixture, &created.id).await;
+        fixture
+            .manager
+            .record_output(live.clone(), "first".into())
+            .await
+            .unwrap();
+        sleep(super::PERSIST_MIN_INTERVAL + Duration::from_millis(100)).await;
+        fixture
+            .manager
+            .record_output(live.clone(), "second".into())
+            .await
+            .unwrap();
+        let appended = fixture.journals().len();
+        let compacted = tokio::time::timeout(super::JOURNAL_COMPACT_AFTER * 3, async {
+            loop {
+                let journals = fixture.journals();
+                if journals.len() == 1 {
+                    return journals;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the log was never compacted");
+        let text: String = load_persisted_session(fixture.config(), OWNER, &created.id)
+            .unwrap()
+            .unwrap()
+            .history
+            .iter()
+            .map(|event| event.text.as_str())
+            .collect();
+        fixture.manager.close(OWNER, &created.id).await.unwrap();
+        assert_eq!(
+            (appended, compacted, text.ends_with("firstsecond")),
+            (2, vec![format!("{}.json", created.id)], true)
         );
     }
 
