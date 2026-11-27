@@ -132,8 +132,11 @@ fn load(data: &Path, owner: &str, session_id: &str) -> Result<Stored, Failure> {
     }
     let bytes =
         std::fs::read(&path).map_err(|_| Failure::Storage("Draft storage is unavailable"))?;
-    let stored: Stored =
-        serde_json::from_slice(&bytes).map_err(|_| Failure::Storage("Draft storage is invalid"))?;
+    // Drafts are saved without a flush, so a power cut can leave a torn file;
+    // the browser keeps its own copy, so start the draft afresh.
+    let Ok(stored) = serde_json::from_slice::<Stored>(&bytes) else {
+        return Ok(fresh(owner, session_id));
+    };
     if stored.version != 1 || stored.owner != owner || stored.session_id != session_id {
         return Err(Failure::Storage("Draft storage owner mismatch"));
     }
@@ -354,6 +357,25 @@ mod tests {
             draft_revision: None,
         });
         assert_eq!((plain, requires_fsync(&stored)), (false, true));
+    }
+
+    #[test]
+    fn a_draft_torn_by_power_loss_reads_as_empty_and_can_be_saved_again() {
+        let data = tempfile::tempdir().unwrap();
+        let path = file_path(data.path(), "owner", "session");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"{\"version\":1,\"own").unwrap();
+
+        let loaded = load(data.path(), "owner", "session").ok();
+        let mut replacement = fresh("owner", "session");
+        replacement.text = "typed again".into();
+        let saved = save(data.path(), &replacement).is_ok();
+        let reloaded = load(data.path(), "owner", "session").ok().map(|s| s.text);
+
+        assert_eq!(
+            (loaded.map(|s| s.revision), saved, reloaded),
+            (Some(0), true, Some("typed again".to_string()))
+        );
     }
 
     const SESSION: &str = "structured-1234";
