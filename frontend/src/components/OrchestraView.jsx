@@ -402,7 +402,7 @@ function teamTasks(step, team) {
     const snapshot = worker ? team.snapshots[worker.sessionId] : null;
     const failure = team.failures[task.index];
     const status = TEAM_STATUS[team.states[task.index]] || 'waiting';
-    const note = failure ? `Couldn't start: ${failure}` : snapshot?.approval ? 'Waiting for your OK'
+    const note = failure ? (failure.startsWith('Not started') ? failure : `Couldn't start: ${failure}`) : snapshot?.approval ? 'Waiting for your OK'
       : snapshot?.activity || (worker || status === 'working' ? 'Starting…' : '');
     return { ...task, status, note, reply: snapshot?.reply || '', helpers: snapshot?.helpers || [] };
   });
@@ -434,6 +434,7 @@ function BuildCanvas({ step, isStreaming, selectedKey, onSelect, onSend, renderI
       {step.text && <div className="orc-say"><OrchestraMark /><span>{firstLine(step.text)}</span></div>}
       <TaskTree tasks={tasks} current={step.current} live={live} finished={step.finished} selectedKey={selectedKey} onSelect={onSelect}
         attach={attached ? asks : null} renderInline={renderInline} lane={team ? teamLane(team) : null} />
+      {team?.notice && !step.finished && <><div className="orc-link" /><div className="orc-needs" role="status"><span className="orc-needs-label">Team</span>{team.notice}</div></>}
       {!step.tracked && !step.finished && (!team || reviewing) && (step.latest || step.hasWork || live) && <><div className="orc-link" />
         <div className="orc-build-latest">
           {live && <span className="orc-dot is-running" />}

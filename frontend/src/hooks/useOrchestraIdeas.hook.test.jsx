@@ -203,7 +203,7 @@ describe('useOrchestraIdeas', () => {
 
   it.each([
     ['claude', 'claude', true],
-    ['v4', 'v4', false],
+    ['v4', 'v4', true],
   ])('breaks down %s thoughts in a hidden scratch session and deletes it after', async (provider, runtime, planned) => {
     const server = createIdeasServer({ thoughts: [thought('t1', 'Bigger diff font')], tasks: [] });
     server.doc.revision = 'r0';

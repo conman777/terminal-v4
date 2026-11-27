@@ -433,14 +433,12 @@ export function useOrchestraIdeas({ workspacePath, sessionId, currentSession, en
         body: JSON.stringify({ archived: true, ...(sessionId ? { companionOf: sessionId } : {}) }),
       }).catch(() => {});
 
-      // Plan turns run read-only (Claude plan mode, Codex read-only sandbox, CLI plan modes).
-      // V4 has no per-turn plan mode, so it keeps its normal tool approvals.
-      const isV4 = created.runtime === 'v4' || chosen.provider === 'v4';
+      // Plan turns run read-only (Claude plan mode, Codex read-only sandbox, V4 read-only tools, CLI plan modes).
       const sendRes = await apiFetch(`/api/structured/sessions/${encodeURIComponent(tempId)}/message`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
-        body: JSON.stringify({ content: `${isV4 ? '' : PLAN_MARKER}${buildIdeasBreakdownPrompt(unused)}` }),
+        body: JSON.stringify({ content: `${PLAN_MARKER}${buildIdeasBreakdownPrompt(unused)}` }),
       });
       if (!sendRes.ok) {
         const sendPayload = await sendRes.json().catch(() => null);

@@ -1,5 +1,5 @@
-// Orchestra teams: the lead thread plans, and V4 hands each task to its own worker thread on
-// the model the user picked. The team rides in the lead's hidden instructions (a `Team:` line),
+// Orchestra teams: the lead thread plans, and the server hands each task to its own worker thread on
+// the model the user picked (rust/crates/api/src/orchestra.rs mirrors this protocol). The team rides in the lead's hidden instructions (a `Team:` line),
 // so every device reads the same team from the conversation.
 const TEAM_LINE = /\nTeam: (\{.*\})\n<\/orchestra-mode>$/;
 const WORKER_TITLE = /^Task (\d{1,2}) · /;
@@ -45,7 +45,7 @@ export function teamInstructionLines(team) {
     '```',
     'Your team (V4 starts each member as its own agent):',
     ...members,
-    `- Propose a short plan and give each task to one team member with "agent". Keep each title to a few words and put what the member needs to know in "brief". Read the code first so each brief is precise. Mark tasks that can run at the same time with "parallel": true, but only when they change different files: everyone shares one project folder.${reviewer ? ' End with a task for the reviewer that checks everything works together.' : ''} Wait for the user to agree, and do not change files yourself.`,
+    `- Propose a short plan and give each task to one team member with "agent". Keep each title to a few words and put what the member needs to know in "brief". Read the code first so each brief is precise. Mark tasks that can run at the same time with "parallel": true, but only when they change different files: in a Git project each member works in its own worktree and V4 merges their branches back in plan order, so overlapping edits conflict; in other folders the tasks run one at a time.${reviewer ? ' End with a task for the reviewer that checks everything works together.' : ''} Wait for the user to agree, and do not change files yourself.`,
     '```orchestra',
     `{"type":"plan","tasks":[{"title":"Add filter buttons","brief":"Add All, Active and Done buttons in index.html and filter in render() in app.js.","agent":"builder-1","parallel":true},{"title":"Write the README","brief":"Describe every feature in README.md.","agent":"${team.members[1]?.role === 'builder' ? 'builder-2' : 'builder-1'}","parallel":true}${reviewer ? ',{"title":"Check it all works","brief":"Try every feature together and report problems.","agent":"reviewer"}' : ''}]}`,
     '```',
@@ -74,12 +74,6 @@ export function readTeam(messages) {
   return null;
 }
 
-// Claude's Auto-edit refuses commands without asking, so team agents on Claude ask instead.
-export function teamAccessMode(provider, mode) {
-  const current = mode || 'auto-edit';
-  return provider === 'claude' && current === 'auto-edit' ? 'supervised' : current;
-}
-
 export function memberFor(team, task, index) {
   const named = team.members.find(member => member.name === task?.agent);
   if (named) return named;
@@ -99,39 +93,6 @@ export function workerTitle(index, title) {
 export function workerTaskNumber(title) {
   const match = typeof title === 'string' ? WORKER_TITLE.exec(title) : null;
   return match ? Number(match[1]) : null;
-}
-
-// Neighbouring parallel tasks run together; every other task waits for the ones before it.
-export function teamWaves(tasks) {
-  const waves = [];
-  tasks.forEach((task, index) => {
-    const last = waves.at(-1);
-    if (task.parallel && last && tasks[last[0]].parallel) last.push(index); else waves.push([index]);
-  });
-  return waves;
-}
-
-// The tasks to start now: the unstarted ones in the first unfinished wave, once every task
-// before that wave is done. states maps task index to 'working', 'needs', 'done' or 'failed'.
-export function nextTeamWave(tasks, states) {
-  for (const wave of teamWaves(tasks)) {
-    if (wave.every(index => states[index] === 'done' || states[index] === 'failed')) continue;
-    return wave.filter(index => !states[index]);
-  }
-  return [];
-}
-
-export function workerPrompt({ request, tasks, index }) {
-  const plan = tasks.map((task, position) => `${position + 1}. ${task.title}${position === index ? ' ← your task' : ''}`).join('\n');
-  return [
-    'You are one agent in a team working on a request. A lead agent made the plan below and gave you one task.',
-    `Request: ${request}`,
-    `Plan:\n${plan}`,
-    `Your task: ${index + 1}. ${tasks[index].title}${tasks[index].brief ? `\n${tasks[index].brief}` : ''}`,
-    'Other agents share this project folder and may be editing other files right now. Change only what your task needs and never undo changes you did not make.',
-    ...CHECK_LINES,
-    'Do the task fully, check your own work, then end with a short summary: what you changed, how you checked it, and anything you could not do.',
-  ].join('\n\n');
 }
 
 export function teamResultsText(results) {

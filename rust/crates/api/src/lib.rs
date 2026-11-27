@@ -56,6 +56,7 @@ mod structured_share;
 mod system_rebuild;
 pub mod system_stats;
 mod terminal;
+mod orchestra;
 mod thread_lineage;
 mod thread_order;
 pub mod tmux;
@@ -136,6 +137,7 @@ pub fn start_services(state: &AppState) {
     state.stats_collector().start_background_collection();
     device_relay::start(state);
     telegram_gateway::start_workers(state);
+    orchestra::start(state);
     tokio::task::spawn_blocking(|| {
         let removed = v4_agent::reap_leftover_execution_containers();
         if removed > 0 {
@@ -148,6 +150,8 @@ pub fn start_services(state: &AppState) {
 }
 
 pub async fn shutdown_services(state: &AppState) {
+    // Team runs stop first, so they never read the sessions' shutdown as failed work.
+    orchestra::shutdown(state).await;
     workspace_browser::shutdown(state).await;
     state.stats_collector().shutdown().await;
     device_relay::shutdown(state).await;
@@ -285,6 +289,7 @@ pub fn app(state: AppState) -> Router {
         .merge(agent_catalog::routes())
         .merge(provider_connections::routes())
         .merge(agent_mcp::routes())
+        .merge(orchestra::routes())
         .merge(thread_lineage::routes())
         .merge(thread_order::routes())
         .merge(agent_mcp_apps::routes())

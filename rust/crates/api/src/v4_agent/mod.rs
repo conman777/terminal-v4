@@ -145,8 +145,28 @@ enum ToolPolicy {
     #[default]
     Standard,
     ReadOnlyChild,
+    /// A plan turn in an ordinary conversation: the same read-only tools as a child.
+    ReadOnlyTurn,
+}
+/// Appended to the system prompt of a plan turn, like Codex's plan instructions.
+pub(crate) const PLAN_TURN_INSTRUCTIONS: &str = "Plan mode: investigate the request and reply with a concise, numbered implementation plan. This turn is read-only: only the reading and searching tools are available, so do not try to change files or run commands.";
+pub(crate) const PLAN_TURN_DENIAL: &str = "Tool denied: this is a read-only plan turn";
+/// Messages sent in Plan mode start with the plan marker and run read-only.
+fn turn_policy(prompt: &str) -> ToolPolicy {
+    if crate::structured::is_plan_request(prompt) {
+        ToolPolicy::ReadOnlyTurn
+    } else {
+        ToolPolicy::Standard
+    }
 }
 impl ToolPolicy {
+    fn denial(self) -> &'static str {
+        if self == Self::ReadOnlyTurn {
+            PLAN_TURN_DENIAL
+        } else {
+            "Tool denied by read-only child policy"
+        }
+    }
     fn allows(self, name: &str) -> bool {
         self == Self::Standard
             || matches!(
@@ -988,6 +1008,45 @@ pub(crate) async fn test_background_provider_turn_as(
     .await
 }
 
+#[cfg(all(test, unix))]
+async fn test_provider_turn_with_policy(
+    url: String,
+    data: &Path,
+    session: &mut Session,
+    scope: ActionScope,
+    sink: &dyn Interaction,
+    prompt: &str,
+    tool_policy: ToolPolicy,
+) -> Result<String, String> {
+    let provider = Provider {
+        profile: None,
+        transport: "openai-chat".into(),
+        url,
+        secret: "fixture".into(),
+        client: reqwest::Client::new(),
+    };
+    let context = TurnContext {
+        scope,
+        cancellation: Cancellation::default(),
+        interaction: sink,
+        resources: Arc::new(interaction::TurnResources::default()),
+        attachments: &[],
+        local_authority: None,
+        tool_policy,
+    };
+    turn_with_interaction(
+        &provider,
+        data,
+        "owner",
+        session,
+        prompt,
+        None,
+        &context,
+        &mut integrations::Integrations::default(),
+    )
+    .await
+}
+
 async fn turn_with_interaction(
     provider: &Provider,
     data: &Path,
@@ -1012,7 +1071,10 @@ async fn turn_with_interaction(
     context.cancellation.check()?;
     let workspace = PathBuf::from(&session.workspace);
     let _image_lifetime = session_store::image_writer_lease(data, owner, &workspace, &session.id)?;
-    let system = workspace_context(data, owner, &workspace)?;
+    let mut system = workspace_context(data, owner, &workspace)?;
+    if context.tool_policy == ToolPolicy::ReadOnlyTurn {
+        system = format!("{system}\n\n{PLAN_TURN_INSTRUCTIONS}");
+    }
     recovery::mark_accepted(session, &context.scope.turn_id)?;
     session.messages.push(Message {
         attachments: context.attachments.to_vec(),
@@ -1243,7 +1305,7 @@ async fn turn_with_interaction(
                         return Err("Turn exceeded the 64 tool call limit".into());
                     }
                     if !context.tool_policy.allows(name) {
-                        return Err("Tool denied by read-only child policy".into());
+                        return Err(context.tool_policy.denial().into());
                     }
                     #[cfg(unix)]
                     if name == image_inspection::NAME {
@@ -2049,7 +2111,7 @@ async fn run_structured_turn_inner(
         resources: resources.clone(),
         attachments: &options.attachments,
         local_authority: options.local_authority,
-        tool_policy: ToolPolicy::Standard,
+        tool_policy: turn_policy(&options.prompt),
     };
     let mut integrations = resources.integrations.lock().await;
     resources.mark_open();

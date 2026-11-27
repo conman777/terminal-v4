@@ -1,195 +1,162 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { captureAuthScope, isAuthScopeCurrent } from '../utils/auth';
-import { getEnvironmentCacheScope, getEnvironmentSignal } from '../utils/remoteEnvironments';
 import { apiFetch } from '../utils/api';
-import { resolveAgentSessionLaunch } from '../utils/agentLauncher';
-import { recordThreadLineage } from '../utils/threadLineageApi';
-import { buildOrchestraGraph, findMatchingBuild } from '../utils/orchestraGraph';
-import { stripOrchestraInstructions, withOrchestraInstructions } from '../utils/orchestraMode';
-import { memberFor, nextTeamWave, readTeam, teamAccessMode, teamResultsText, isTeamResultsText, workerPrompt, workerTitle } from '../utils/orchestraTeam';
+import { readTeam } from '../utils/orchestraTeam';
 
-// The server records thread links as fork or worktree only, so workers are linked as forks.
-const WORKER_LINK = 'fork';
-const starting = new Set();
-const reporting = new Set();
-const taskIdentity = (build, index) => `${build.key}:task:${index}`;
+// The server runs the team (see docs/features/ORCHESTRA.md); this hook only shows its progress,
+// so every device sees the same run and closing the tab does not stop it.
+export const TEAM_REFRESH_MS = 10000;
+const START_FAILURE = 'Could not start: ';
 
-async function loadWorkerLinks(leadId) {
-  const response = await apiFetch('/api/thread-lineage', { cache: 'no-store' });
-  if (!response.ok) throw new Error('Related threads are unavailable');
-  const data = await response.json();
-  return (Array.isArray(data?.links) ? data.links : [])
-    .filter(link => link.parentId === leadId && link.kind === WORKER_LINK);
+const matchesBuild = (run, build) => Array.isArray(run?.tasks) && run.tasks.length === build.tasks.length
+  && run.tasks.every((task, index) => task.title === build.tasks[index].title);
+
+function runNotice(run) {
+  if (!run) return '';
+  if (run.status === 'interrupted') return 'The server restarted while the team was working. Retry the stopped tasks to carry on.';
+  if (run.status === 'failed') return run.error || 'The team could not deliver its results to the lead.';
+  if (run.attention?.length) return `Needs attention: ${run.attention.join(' ')}`;
+  if (run.status === 'running' && run.error) return run.error;
+  return '';
 }
 
-// Runs an Orchestra team from the lead's thread: once the plan is started, each task goes to a
-// new worker thread on its member's model, a wave at a time, and the lead gets every reply at the end.
-export function useOrchestraTeam({ lead, messages, steps, sessions, createStructuredSession, sendToSession, updateAccess, sendLeadMessage, leadBusy }) {
+// Shows an Orchestra team from the lead's thread: once the plan is started the server gives each
+// task to a worker thread on its member's model, a wave at a time, and reports to the lead at the end.
+export function useOrchestraTeam({ lead, messages, steps, sessions }) {
   const team = useMemo(() => readTeam(messages), [messages]);
   const build = useMemo(() => [...steps].reverse().find(step => step.kind === 'build') || null, [steps]);
-  const request = useMemo(() => steps.find(step => step.kind === 'user')?.text || '', [steps]);
   const active = Boolean(team && build && lead?.id);
-  const tasks = useMemo(() => build?.tasks || [], [build]);
-  const [links, setLinks] = useState(null);
-  const [inventory, setInventory] = useState([]);
+  const leadId = lead?.id;
+  const [runs, setRuns] = useState(null);
+  const [started, setStarted] = useState(null);
   const [snapshots, setSnapshots] = useState({});
-  const [failures, setFailures] = useState({});
-  // Tasks this device has started; they count as working until their thread shows up.
-  const [launched, setLaunched] = useState({});
-  const reported = useRef(null);
   const approvers = useRef(new Map());
-  const buildScope = useMemo(() => ({ auth: captureAuthScope(), environment: getEnvironmentSignal() }), [lead?.id, build?.key]);
-  const buildScopeRef = useRef(buildScope); buildScopeRef.current = buildScope;
-  const isCurrent = () => buildScopeRef.current === buildScope && isAuthScopeCurrent(buildScope.auth) && !buildScope.environment.aborted;
+  const refreshRef = useRef(() => {});
+  const runningRef = useRef(true);
+  const wantsStart = useRef(false);
+  wantsStart.current = active && !build?.finished;
+
+  const run = useMemo(() => {
+    if (!active) return null;
+    const fresh = started && runs?.find(candidate => candidate.id === started.id);
+    return fresh || started || runs?.find(candidate => matchesBuild(candidate, build)) || null;
+  }, [active, build, runs, started]);
+  runningRef.current = !run || run.status === 'running';
 
   useEffect(() => {
-    setLinks(null); setSnapshots({}); setFailures({}); setLaunched({});
+    setRuns(null); setStarted(null); setSnapshots({});
     if (!active) return undefined;
     let cancelled = false;
+    let timer = null;
+    let asked = false;
+    // Ask the server to run the plan the lead started. It runs each started plan once, so another
+    // device or a reload gets the same run back.
+    const start = async () => {
+      if (asked || !wantsStart.current) return;
+      const response = await apiFetch('/api/orchestra/runs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ leadId }),
+      });
+      const data = await response.json().catch(() => null);
+      if (cancelled) return;
+      if (response.ok && data?.run) {
+        asked = true;
+        setStarted(data.run);
+      } else if (response.status === 404 || response.status === 409) {
+        asked = true;
+      }
+    };
     const refresh = async () => {
       try {
-        const [related, response] = await Promise.all([loadWorkerLinks(lead.id), apiFetch('/api/structured/sessions?view=inventory', { cache: 'no-store' })]);
-        if (!response.ok) throw new Error('Worker threads are unavailable');
-        const all = await response.json();
-        if (!Array.isArray(all)) throw new Error('Worker inventory is invalid');
-        if (!cancelled) { setInventory(all); setLinks(related); }
-      } catch { /* Keep the last confirmed identities. */ }
+        const response = await apiFetch(`/api/orchestra/runs?${new URLSearchParams({ leadId })}`, { cache: 'no-store' });
+        if (response.ok) {
+          const data = await response.json();
+          if (!cancelled && Array.isArray(data?.runs)) setRuns(data.runs);
+        }
+        await start();
+      } catch { /* Keep the last confirmed run; the next refresh tries again. */ }
     };
+    const visible = () => globalThis.document?.visibilityState !== 'hidden';
+    const schedule = () => {
+      clearInterval(timer);
+      timer = visible() ? setInterval(() => { if (runningRef.current) void refresh(); }, TEAM_REFRESH_MS) : null;
+    };
+    const onVisibility = () => {
+      if (visible()) void refresh();
+      schedule();
+    };
+    refreshRef.current = refresh;
     void refresh();
-    const timer = setInterval(refresh, 5000);
-    return () => { cancelled = true; clearInterval(timer); };
-  }, [active, lead?.id, build?.key]);
+    schedule();
+    globalThis.document?.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      refreshRef.current = () => {};
+      globalThis.document?.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [active, leadId, build?.key]);
 
   const workers = useMemo(() => {
-    if (!active || !links) return {};
-    const known = new Map(sessions.map(session => [session.id, session]));
-    inventory.forEach(session => {
-      if ((session.statusSeq || 0) >= (known.get(session.id)?.statusSeq || 0)) known.set(session.id, session);
-    });
-    return Object.fromEntries(tasks.flatMap((task, index) => {
-      const link = links.find(link => link.orchestraKey === taskIdentity(build, index));
-      const session = link && known.get(link.childId);
-      return link ? [[index, { sessionId: link.childId, runtime: session?.runtime, status: session?.status, statusSeq: session?.statusSeq, member: memberFor(team, task, index) }]] : [];
+    if (!run) return {};
+    const known = new Map((sessions || []).map(session => [session.id, session]));
+    return Object.fromEntries(run.tasks.flatMap((task, index) => {
+      if (!task.workerId) return [];
+      const session = known.get(task.workerId);
+      return [[index, { sessionId: task.workerId, runtime: session?.runtime, status: session?.status, statusSeq: session?.statusSeq, member: task.member }]];
     }));
-  }, [active, links, inventory, sessions, tasks, team, build]);
+  }, [run, sessions]);
 
-  const states = useMemo(() => Object.fromEntries(tasks.flatMap((_, index) => {
-    if (failures[index]) return [[index, 'failed']];
-    if (workers[index]) return [[index, snapshots[workers[index].sessionId]?.state || 'working']];
-    return launched[index] ? [[index, 'working']] : [];
-  })), [tasks, workers, snapshots, failures, launched]);
+  const states = useMemo(() => {
+    if (!run) return {};
+    return Object.fromEntries(run.tasks.flatMap((task, index) => {
+      if (task.state === 'done') return [[index, 'done']];
+      if (task.state === 'failed' || task.state === 'skipped') return [[index, 'failed']];
+      if (task.state === 'starting' || task.state === 'working') {
+        return [[index, snapshots[task.workerId]?.state === 'needs' ? 'needs' : 'working']];
+      }
+      return [];
+    }));
+  }, [run, snapshots]);
+
+  const failures = useMemo(() => {
+    if (!run) return {};
+    return Object.fromEntries(run.tasks.flatMap((task, index) => {
+      if (task.state === 'skipped' && task.error) return [[index, task.error]];
+      if (task.state === 'failed' && task.error?.startsWith(START_FAILURE)) return [[index, task.error.slice(START_FAILURE.length)]];
+      return [];
+    }));
+  }, [run]);
 
   const reportWorker = useCallback((sessionId, snapshot) => {
+    let settled = false;
     setSnapshots(current => {
       const previous = current[sessionId];
       if (previous && ['state', 'activity', 'reply', 'approval', 'isApproving', 'approvalError', 'isStreaming'].every(key => previous[key] === snapshot[key])
         && JSON.stringify(previous.helpers || []) === JSON.stringify(snapshot.helpers || [])) return current;
+      settled = previous?.state !== snapshot.state && ['done', 'failed'].includes(snapshot.state);
       return { ...current, [sessionId]: snapshot };
     });
+    // A worker just finished on this device: show the server's next step without waiting for the timer.
+    if (settled) setTimeout(() => refreshRef.current(), 1500);
   }, []);
-
-  const startWorker = useCallback(async (index, replaces = null) => {
-    const current = () => buildScopeRef.current === buildScope && isAuthScopeCurrent(buildScope.auth) && !buildScope.environment.aborted;
-    const task = tasks[index];
-    const member = memberFor(team, task, index);
-    const title = workerTitle(index, task.title);
-    const identity = taskIdentity(build, index);
-    const claim = JSON.stringify([captureAuthScope().userId, getEnvironmentCacheScope(), lead.id, identity]);
-    if (starting.has(claim)) return;
-    starting.add(claim);
-    try {
-      // Check again just before creating: another tab or device may have started it.
-      const fresh = await loadWorkerLinks(lead.id);
-      if (!current()) return;
-      if (fresh.some(link => link.orchestraKey === identity && link.childId !== replaces)) { setLinks(fresh); return; }
-      const launch = await resolveAgentSessionLaunch(member.agentId, { model: member.model, reasoning: member.reasoning || undefined });
-      if (!current()) return;
-      if (launch.kind !== 'structured') throw new Error(`${member.label} can't run as a team member.`);
-      const worker = await createStructuredSession({ cwd: lead.cwd, provider: launch.provider, model: launch.model, reasoning: launch.reasoning,
-        serviceTier: launch.serviceTier, title, shouldSelectSession: () => false });
-      if (!current()) return;
-      if (!worker?.id) throw new Error('The worker thread could not be created.');
-      const recorded = await recordThreadLineage(worker.id, lead.id, WORKER_LINK, { orchestraKey: identity, ...(replaces ? { replaces } : {}) });
-      const related = await loadWorkerLinks(lead.id);
-      if (!current()) return;
-      setLinks(related);
-      if (!recorded || !related.some(link => link.childId === worker.id && link.orchestraKey === identity)) {
-        if (related.some(link => link.orchestraKey === identity)) return;
-        throw new Error('The worker identity could not be saved.');
-      }
-      setInventory(current => [...current, { ...worker, status: 'running' }]);
-      const access = teamAccessMode(launch.provider, lead.accessMode);
-      if (access !== (worker.accessMode || 'auto-edit')) await updateAccess(worker.id, access).catch(() => {});
-      if (!current()) return;
-      const receipt = await sendToSession(worker.id, workerPrompt({ request, tasks, index }));
-      if (receipt && receipt.accepted === false) throw new Error(`${member.label} did not accept the task.`);
-    } catch (error) {
-      if (current()) setFailures(current => ({ ...current, [index]: error.message || 'The worker could not start.' }));
-    } finally { starting.delete(claim); }
-  }, [build, buildScope, createStructuredSession, lead, request, sendToSession, tasks, team, updateAccess]);
-
-  useEffect(() => {
-    if (!active || build.finished || !links) return;
-    const next = nextTeamWave(tasks, states);
-    if (!next.length) return;
-    setLaunched(current => ({ ...current, ...Object.fromEntries(next.map(index => [index, true])) }));
-    next.forEach(index => { void startWorker(index); });
-  }, [active, build, links, startWorker, states, tasks]);
-
-  const allSettled = active && tasks.length > 0 && tasks.every((_, index) => states[index] === 'done' || states[index] === 'failed');
-  useEffect(() => {
-    if (!allSettled || build.finished || leadBusy) return;
-    const results = tasks.map((task, index) => ({ title: task.title, member: memberFor(team, task, index),
-      reply: failures[index] ? `Could not start: ${failures[index]}` : states[index] === 'failed' ? 'Worker failed or stopped without a complete reply.' : snapshots[workers[index]?.sessionId]?.reply || '' }));
-    const text = teamResultsText(results);
-    const claim = JSON.stringify([captureAuthScope().userId, getEnvironmentCacheScope(), lead.id, build.key, text]);
-    if (reported.current === claim || reporting.has(claim)) return;
-    reporting.add(claim);
-    reported.current = claim;
-    // The lead checks the team's work next, so it needs to be able to ask before running checks.
-    const access = teamAccessMode(lead.provider, lead.accessMode);
-    const ready = access !== (lead.accessMode || 'auto-edit') ? updateAccess(lead.id, access).catch(() => {}) : Promise.resolve();
-    // Resolves true once the results are delivered (or already were) and false when the attempt was abandoned.
-    const send = async () => {
-      const response = await apiFetch(`/api/structured/sessions/${encodeURIComponent(lead.id)}`, { cache: 'no-store' });
-      if (!response.ok) throw new Error('The lead history could not be checked.');
-      const snapshot = await response.json();
-      if (!Array.isArray(snapshot?.events)) throw new Error('The lead history is unavailable.');
-      const history = snapshot.events.flatMap(event => event.type === 'user_message_accepted' ? [{ ...event, role: 'user' }]
-        : event.type === 'message_completed' ? [event] : []);
-      const freshBuild = findMatchingBuild(buildOrchestraGraph({ messages: history }).steps, build);
-      if (!isCurrent() || !freshBuild) return false;
-      if (freshBuild.finished) return true;
-      const latestResult = [...history].reverse().find(message => message.role === 'user' && isTeamResultsText(stripOrchestraInstructions(message.content)));
-      if (freshBuild.events.some(event => event.kind === 'results') && stripOrchestraInstructions(latestResult?.content) === text) return true;
-      const freshLinks = await loadWorkerLinks(lead.id);
-      if (!isCurrent() || tasks.some((_, index) => workers[index] && !freshLinks.some(link => link.orchestraKey === taskIdentity(build, index) && link.childId === workers[index].sessionId))) return false;
-      await sendLeadMessage(withOrchestraInstructions(text, { team }));
-      return true;
-    };
-    const abandon = () => { if (reported.current === claim) reported.current = null; };
-    ready.then(() => globalThis.navigator?.locks ? navigator.locks.request(`orchestra-report:${claim}`, send) : send())
-      .then(settled => { if (!settled) abandon(); }, abandon)
-      .finally(() => reporting.delete(claim));
-  }, [allSettled, build, buildScope, failures, lead, leadBusy, sendLeadMessage, snapshots, states, tasks, team, updateAccess, workers]);
 
   const registerApprover = useCallback((sessionId, approve) => {
     if (approve) approvers.current.set(sessionId, approve); else approvers.current.delete(sessionId);
   }, []);
   const approveWorker = useCallback((sessionId, approved, answers, options) => approvers.current.get(sessionId)?.(approved, answers, options), []);
-  const retryWorker = useCallback(index => {
-    const without = current => {
-      const next = { ...current };
-      delete next[index];
-      return next;
-    };
-    setFailures(without);
-    const worker = workers[index];
-    if (worker) {
-      setSnapshots(current => ({ ...current, [worker.sessionId]: { state: 'working', activity: 'Restarting…', reply: '' } }));
-      void startWorker(index, worker.sessionId);
-    } else setLaunched(without);
-  }, [startWorker, workers]);
+  const retryWorker = useCallback(async index => {
+    if (!run) return;
+    try {
+      const response = await apiFetch(`/api/orchestra/runs/${encodeURIComponent(run.id)}/tasks/${index}/retry`, { method: 'POST' });
+      const data = await response.json().catch(() => null);
+      if (response.ok && data?.run) {
+        setStarted(current => (current?.id === data.run.id ? data.run : current));
+        setRuns(current => (current || []).map(candidate => (candidate.id === data.run.id ? data.run : candidate)));
+      }
+    } catch { /* The next refresh shows the current state. */ }
+    void refreshRef.current();
+  }, [run]);
 
-  return { team, active, workers, states, snapshots, failures, reportWorker, registerApprover, approveWorker, retryWorker };
+  return { team, active, run, workers, states, snapshots, failures, notice: runNotice(run), reportWorker, registerApprover, approveWorker, retryWorker };
 }
