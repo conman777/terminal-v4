@@ -3,7 +3,7 @@ import { withAttachedFiles } from '../utils/attachedFiles';
 import { environmentAllows } from '../utils/runtimePermissions';
 import { getActiveEnvironment } from '../utils/remoteEnvironments';
 import { newNativeFollowup } from '../utils/nativeFollowupQueue';
-import { enqueueServerFollowup } from '../utils/serverFollowupQueue';
+import { MIGRATABLE_FOLLOWUPS, enqueueServerFollowup, migrateLocalFollowups } from '../utils/serverFollowupQueue';
 import { withOrchestraInstructions } from '../utils/orchestraMode';
 import { PLAN_MARKER } from '../utils/planMode';
 
@@ -128,6 +128,26 @@ export function useStructuredComposerSubmit(options) {
   }, []);
 
   const isClaudeOrCodexSession = options.isClaudeChat || options.isCodexSession;
+  // Once the host owns the queue, unsent items saved in this tab move there (once) so every
+  // device sees them and the server sends them when the turn ends.
+  const migratingRef = useRef(false);
+  useEffect(() => {
+    if (!isClaudeOrCodexSession || serverQueue.status !== 'available' || migratingRef.current || !sessionId) return;
+    const movable = queuedMessages.filter(item => MIGRATABLE_FOLLOWUPS.has(item.status));
+    if (!movable.length || !sessionInputAllowed || !environmentAllows(getActiveEnvironment(), 'agentExecute')) return;
+    migratingRef.current = true;
+    (async () => {
+      try {
+        const moved = new Set(await migrateLocalFollowups(sessionId, movable));
+        if (moved.size) {
+          nativeQueue.update(current => current.filter(item => !moved.has(item.id)));
+          serverQueue.refresh();
+        }
+      } catch { /* Items stay in this tab; a later attempt checks their receipts first. */ }
+      finally { migratingRef.current = false; }
+    })();
+  }, [isClaudeOrCodexSession, nativeQueue, queuedMessages, serverQueue, sessionId, sessionInputAllowed]);
+
   useEffect(() => {
     const head = queuedMessages[0];
     if (!head || serverQueue.status === 'available') return;

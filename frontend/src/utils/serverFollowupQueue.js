@@ -1,6 +1,6 @@
 import { apiFetch } from './api';
 import { createUuid } from './createUuid';
-import { integer, validateSnapshot } from './followupQueueSnapshot';
+import { UUID, integer, validateSnapshot } from './followupQueueSnapshot';
 
 const endpoint = sessionId => `/api/structured/sessions/${encodeURIComponent(sessionId)}/queue`;
 const UNAVAILABLE = new Set([400, 403, 404, 409, 422]);
@@ -47,4 +47,35 @@ export async function enqueueServerFollowup(sessionId, text) {
     lastRejection = data?.error || lastRejection;
   }
   throw new Error(lastRejection);
+}
+
+// Browser-tab queue items that were never sent. Held, sending and editing items may already
+// have been delivered, so they stay in the tab for review and are never moved automatically.
+export const MIGRATABLE_FOLLOWUPS = new Set(['queued', 'waiting', 'recovered']);
+
+// Moves unsent browser-tab follow-ups into the host queue once, in order. The local id is the
+// host item id (and the first operation id), so a retry after a lost response cannot add a copy.
+// Returns the ids that are now on the host; stops at the first one it cannot confirm.
+export async function migrateLocalFollowups(sessionId, items) {
+  const moved = [];
+  for (const item of items) {
+    if (!MIGRATABLE_FOLLOWUPS.has(item.status) || !UUID.test(item.id) || typeof item.text !== 'string') continue;
+    let done = Boolean(await lookupReceipt(sessionId, item.id).catch(() => null));
+    for (let attempt = 0; attempt < 2 && !done; attempt += 1) {
+      let snapshot;
+      try { snapshot = await readSnapshot(sessionId); } catch { return moved; }
+      if (snapshot.items.some(entry => entry.itemId === item.id)) { done = true; break; }
+      const operationId = attempt === 0 ? item.id : createUuid();
+      let response;
+      try {
+        response = await apiFetch(endpoint(sessionId), { method: 'POST', body: { operationId, expectedQueueRevision: snapshot.revision,
+          operation: { kind: 'enqueue', itemId: item.id, text: item.text, runWhenIdle: true } } });
+      } catch { return moved; }
+      if (response.ok) done = true;
+      else if (response.status !== 409) return moved;
+    }
+    if (!done) return moved;
+    moved.push(item.id);
+  }
+  return moved;
 }

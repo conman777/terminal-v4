@@ -28,7 +28,7 @@ mod logout_regressions;
 #[cfg(unix)]
 mod native_launch;
 mod native_queue;
-#[cfg(all(test, unix, feature = "native-codex-queue-preview"))]
+#[cfg(all(test, unix))]
 mod native_queue_tests;
 #[cfg(all(test, unix))]
 mod owner_admission;
@@ -5759,7 +5759,11 @@ impl StructuredSessionManager {
             }
         }
         close_resources(resources).await?;
-        queue::hold_session(self, owner, id).await?;
+        if kill {
+            queue::hold_session(self, owner, id).await?;
+        } else {
+            queue::hold_session_after_stop(self, owner, id).await?;
+        }
         let mut state = session.state.lock().await;
         if state.generation != target {
             return Err("Session generation changed during cleanup".into());

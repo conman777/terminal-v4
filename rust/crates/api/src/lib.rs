@@ -6,6 +6,7 @@ mod agent_runtime;
 mod auth;
 mod browser_runtime;
 mod collaboration;
+mod composer_drafts;
 mod cors;
 mod device_relay;
 mod external_auth;
@@ -292,6 +293,7 @@ pub fn app(state: AppState) -> Router {
         .merge(orchestra::routes())
         .merge(thread_lineage::routes())
         .merge(thread_order::routes())
+        .merge(composer_drafts::routes())
         .merge(agent_mcp_apps::routes())
         .merge(agent_browser::routes())
         .merge(native_history::routes())

@@ -640,6 +640,27 @@ async fn submit_queued_with_paired_retry(
         return result;
     }
 }
+/// True for a native queue with no item waiting or in flight: holding it after Stop or an
+/// unclean turn would protect nothing and only pause the next follow-up.
+fn native_queue_has_nothing_waiting(
+    manager: &StructuredSessionManager,
+    state: &StructuredSessionState,
+) -> bool {
+    if !super::native_queue::enabled_for(state) {
+        return false;
+    }
+    let Ok(scope) = scope(state) else {
+        return false;
+    };
+    match store(manager).inspect(&scope) {
+        Ok(None) => true,
+        Ok(Some(queue)) => !queue
+            .items
+            .iter()
+            .any(|item| matches!(item.state, ItemState::Pending | ItemState::Dispatching)),
+        Err(_) => false,
+    }
+}
 /// Terminal callbacks may hold only the generation that they completed.
 pub(super) async fn hold_generation(
     manager: &StructuredSessionManager,
@@ -653,7 +674,10 @@ pub(super) async fn hold_generation(
     let queue_gate = gate(manager, owner, session_id).map_err(|error| error.message)?;
     let _gate = queue_gate.lock().await;
     let state = session.state.lock().await;
-    if state.generation != expected_generation || !queue_supported(&state) {
+    if state.generation != expected_generation
+        || !queue_supported(&state)
+        || native_queue_has_nothing_waiting(manager, &state)
+    {
         return Ok(());
     }
     store(manager)
@@ -671,13 +695,30 @@ pub(super) async fn hold_session(
     owner: &str,
     session_id: &str,
 ) -> Result<(), String> {
+    hold_session_inner(manager, owner, session_id, false).await
+}
+/// Stop: like `hold_session`, but an empty native queue keeps running so the next
+/// follow-up is still sent when idle. Logout, delete and shutdown use `hold_session`.
+pub(super) async fn hold_session_after_stop(
+    manager: &StructuredSessionManager,
+    owner: &str,
+    session_id: &str,
+) -> Result<(), String> {
+    hold_session_inner(manager, owner, session_id, true).await
+}
+async fn hold_session_inner(
+    manager: &StructuredSessionManager,
+    owner: &str,
+    session_id: &str,
+    stop: bool,
+) -> Result<(), String> {
     let Some(session) = manager.owned_session_internal(owner, session_id).await? else {
         return Ok(());
     };
     let queue_gate = gate(manager, owner, session_id).map_err(|error| error.message)?;
     let _gate = queue_gate.lock().await;
     let state = session.state.lock().await;
-    if !queue_supported(&state) {
+    if !queue_supported(&state) || (stop && native_queue_has_nothing_waiting(manager, &state)) {
         return Ok(());
     }
     store(manager)
@@ -4536,8 +4577,8 @@ mod tests {
         assert!(!data.path().join("followup-queues").exists());
     }
     #[tokio::test]
-    async fn native_session_has_no_fake_model_followup_queue() {
-        let (data, workspace, manager, _id) = setup(false).await;
+    async fn native_session_has_a_server_queue_unless_turned_off() {
+        let (_data, workspace, manager, _id) = setup(false).await;
         let native = manager
             .create_session(
                 "owner",
@@ -4548,15 +4589,26 @@ mod tests {
             )
             .await
             .unwrap();
+        assert!(manager.queue_snapshot("owner", &native.id).await.is_ok());
+        let disabled = manager
+            .create_session(
+                "owner",
+                workspace.path().to_str().unwrap(),
+                Some("claude"),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        super::super::native_queue::disable_for_test("owner", &disabled.id);
         assert_eq!(
             manager
-                .queue_snapshot("owner", &native.id)
+                .queue_snapshot("owner", &disabled.id)
                 .await
                 .unwrap_err()
                 .code,
             "conflict"
         );
-        assert!(!data.path().join("followup-queues").exists());
     }
     #[tokio::test]
     async fn queueing_during_active_turn_creates_only_durable_queue_receipt() {

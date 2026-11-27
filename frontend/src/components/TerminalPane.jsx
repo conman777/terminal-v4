@@ -9,6 +9,7 @@ import { AgentModelPicker } from './AgentModelPicker';
 import { serviceTierEntry } from '../utils/agentServiceTier';
 import { ComposerPicker } from './ComposerPicker';
 import { FollowupQueueButton } from './FollowupQueueButton';
+import { RemoteDraftNotice } from './RemoteDraftNotice';
 import { ErrorBoundary } from './ErrorBoundary';
 import { ConversationContextButton } from './ConversationContextButton';
 import { DesktopStatusBar } from './DesktopStatusBar';
@@ -1420,6 +1421,7 @@ const TerminalPaneContent = function TerminalPaneContent({
       <div className="pane-content">
         {isStructuredSession && structuredHistoryOnly && <p role="status" aria-label="Connection recovery" className="remote-readonly-notice">{structuredActionError}</p>}
         {composerDraftError && composerDraftError !== structuredActionError && <p role="alert" className="remote-readonly-notice">{composerDraftError}</p>}
+        <RemoteDraftNotice store={composerStore} />
         {attachmentDraftError && <AttachmentDraftStatus error={attachmentDraftError} conflict={attachmentConflict} currentItems={composerAttachments} onRetry={retryAttachmentDraft} onUseSaved={useSavedAttachments} />}
         {attachmentDraftSaving && <p role="status" className="remote-readonly-notice">Saving file selections…</p>}
         {restoredAttachments && !attachmentDraftError && <p role="status" className="remote-readonly-notice">Restored file selections. Check the files before sending; they may have changed.</p>}

@@ -1269,7 +1269,9 @@ export function TerminalSessionProvider({ children }) {
           const pending = store.getSnapshot().pending;
           if (pending && pending.text !== text) throw new Error('Confirm the pending Codex message in the conversation before sending different context.');
           const revision = store.getSnapshot().revision;
-          const intent = await store.prepareIntent(text);
+          const prepared = await store.prepareIntent(text);
+          const published = store.syncIntent ? store.syncIntent(prepared) : prepared;
+          const intent = published && typeof published.then === 'function' ? await published : published;
           const response = await apiFetch(`/api/structured/sessions/${sessionId}/input`, {
             method: 'POST', body: { text, fallbackToMessage: true, requestId: intent.requestId }, signal,
           });
@@ -1285,6 +1287,59 @@ export function TerminalSessionProvider({ children }) {
           return { accepted: true, ...receipt };
         } catch (error) {
           if (!signal.aborted && isAuthScopeCurrent(authority) && !store.getSnapshot().text) store.setText(text);
+          throw error;
+        } finally {
+          store.releaseSend(lease);
+        }
+      }
+
+      if (sessionsRef.current.find(session => session.id === sessionId)?.aiType === 'claude' && payload.trim()) {
+        // Same saved request id as the composer, so a retry (on any device) never starts a second turn.
+        const text = payload.trim();
+        const signal = environmentSignal.current;
+        const authority = captureAuthScope();
+        const store = getComposerDraftStore(sessionId);
+        const lease = store.claimSend();
+        if (!lease) throw new Error('A message is already being sent to Claude. Try again after it is confirmed.');
+        const stale = () => signal.aborted || !isAuthScopeCurrent(authority) || captureAuthScope().userId !== authority.userId;
+        try {
+          const pending = store.getSnapshot().pending;
+          if (pending && pending.text !== text) throw new Error('Confirm the pending Claude message in the conversation before sending different context.');
+          const revision = store.getSnapshot().revision;
+          const prepared = await store.prepareIntent(text);
+          const published = store.syncIntent ? store.syncIntent(prepared) : prepared;
+          const intent = published && typeof published.then === 'function' ? await published : published;
+          const accepted = async receipt => {
+            await store.confirmIntent(intent.requestId);
+            store.clearIfUnchanged(revision, text);
+            return { accepted: true, ...(receipt?.requestId ? receipt : {}) };
+          };
+          if (intent.reused) {
+            const lookup = await apiFetch(`/api/structured/sessions/${sessionId}/requests/${intent.requestId}`, { signal });
+            if (lookup.ok) {
+              const receipt = await lookup.json();
+              if (stale()) return { accepted: false, stale: true };
+              if (receipt?.requestId !== intent.requestId) throw new Error('The saved Claude message could not be confirmed. Check the conversation before retrying.');
+              return await accepted(receipt);
+            }
+            if (lookup.status !== 404) throw new Error('The saved Claude message could not be checked. Retry to check it again.');
+          }
+          const response = await apiFetch(`/api/structured/sessions/${sessionId}/input`, {
+            method: 'POST', body: { text: payload, fallbackToMessage: true, requestId: intent.requestId }, signal,
+          });
+          if (!response.ok) {
+            const data = await response.json().catch(() => null);
+            // A rejected send (busy, failed launch) is retried as a new request, never answered from this one.
+            if (response.status < 500) await store.confirmIntent(intent.requestId);
+            throw new Error(`${data?.error || 'The agent did not accept this task'} (${response.status}).`);
+          }
+          const receipt = await response.json();
+          if (stale() || response.status !== 202 || receipt?.status !== 'accepted' || (receipt.requestId !== undefined && receipt.requestId !== intent.requestId)) {
+            throw new Error('The agent message could not be confirmed. Check the conversation before retrying.');
+          }
+          return await accepted(receipt);
+        } catch (error) {
+          if (!stale() && !store.getSnapshot().text) store.setText(text);
           throw error;
         } finally {
           store.releaseSend(lease);

@@ -789,7 +789,11 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
       try {
         if (sendReceipts) {
           const preparation = composerStore.prepareIntent(message);
-          const intent = preparation && typeof preparation.then === 'function' ? await preparation : preparation;
+          const prepared = preparation && typeof preparation.then === 'function' ? await preparation : preparation;
+          if (!current()) return { accepted: false, stale: true };
+          // Publish the request id with the server draft first, so a retry from another device reuses it.
+          const published = composerStore.syncIntent ? composerStore.syncIntent(prepared) : prepared;
+          const intent = published && typeof published.then === 'function' ? await published : published;
           if (!current()) return { accepted: false, stale: true };
           requestId = intent.requestId;
           if (intent.reused) {

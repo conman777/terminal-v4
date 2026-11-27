@@ -41,6 +41,32 @@ describe('useServerFollowupQueue', () => {
     expect(result.current.status).toBe('available');
   });
 
+  it('polls an empty queue slowly and a queue with items at the normal rate', async () => {
+    vi.useFakeTimers();
+    probe.mockResolvedValue({ status: 'available', snapshot });
+    renderHook(() => useServerFollowupQueue('ss-1', { pollMs: 1000, idleMs: 10_000 }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(probe).toHaveBeenCalledTimes(1);
+    probe.mockResolvedValue({ status: 'available', snapshot: { ...snapshot, revision: 2, order: ['item'] } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5100); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
+    expect(probe).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not poll while the page is hidden and refreshes when it is shown', async () => {
+    vi.useFakeTimers();
+    let state = 'hidden';
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => state);
+    probe.mockResolvedValue({ status: 'available', snapshot: { ...snapshot, order: ['item'] } });
+    renderHook(() => useServerFollowupQueue('ss-1', { pollMs: 1000 }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(probe).toHaveBeenCalledTimes(1);
+    state = 'visible';
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); await vi.advanceTimersByTimeAsync(10); });
+    expect(probe).toHaveBeenCalledTimes(2);
+    vi.restoreAllMocks();
+  });
+
   it('forgets the previous session while the next one is probing', async () => {
     probe.mockResolvedValueOnce({ status: 'available', snapshot });
     const { result, rerender } = renderHook(({ id }) => useServerFollowupQueue(id, { pollMs: 0 }), { initialProps: { id: 'ss-1' } });

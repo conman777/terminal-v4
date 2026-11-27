@@ -1,5 +1,7 @@
 import { createUuid } from './createUuid';
-import { getEnvironmentSignal, getEnvironmentStorage } from './remoteEnvironments';
+import { getActiveEnvironment, getEnvironmentCacheScope, getEnvironmentSignal, getEnvironmentStorage } from './remoteEnvironments';
+import { fetchServerDraft, isComposerDraftSyncEnabled, putServerDraft, watchComposerDraftVisibility } from './composerDraftSync';
+import { isStructuredSessionId } from './structuredSessions';
 import { resolveHomeApiUrl } from './apiBase';
 import { cloneImageAttachments, sameImageInput } from './userImageInput';
 import { createUserImageDraftStore } from './userImageDraftStore';
@@ -11,9 +13,12 @@ const SAVE_ERROR = 'This draft could not be saved on this device. Your text was 
 const CHANGED_ERROR = 'A newer saved draft or request was found. Your local text was kept. Review the pending request before retrying.';
 const emptySnapshot = Object.freeze({ text: '', revision: '', pending: null, isSending: false, error: '' });
 const emptyStore = { getSnapshot: () => emptySnapshot, subscribe: () => () => {}, setText: () => {}, clearIfUnchanged: () => {} };
+const SYNC_IDLE_MS = 1000;
+const SYNC_PULL_GAP_MS = 2000;
+const SYNC_INTENT_WAIT_MS = 2000;
+const sameAttachments = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
 
-function createStore(sessionId, home, signal) {
-  const storage = getEnvironmentStorage();
+function createStore(sessionId, home, signal, storage, syncRequested) {
   const key = `composerDraft:v1:${encodeURIComponent(home)}:${sessionId}`;
   const fresh = () => ({ version: 1, home, sessionId, text: '', revision: createUuid(), pending: null });
   let record = fresh(), snapshot = emptySnapshot, savedRaw, error = '', corrupt = false, dirtyText = false, lease = null;
@@ -23,7 +28,8 @@ function createStore(sessionId, home, signal) {
     const image = imageStore?.getSnapshot();
     const source = image || record;
     snapshot = { text: source.text, revision: source.revision, pending: source.pending, isSending: Boolean(lease),
-      error: image?.error?.message || error, ...(imageLatched || corrupt ? { imageRecovery: true } : {}) };
+      error: image?.error?.message || error, ...(imageLatched || corrupt ? { imageRecovery: true } : {}),
+      ...(remote ? { remoteDraft: { text: remote.text, attachments: remote.attachments.length } } : {}) };
     listeners.forEach(listener => listener());
   }
   function read(raw) {
@@ -60,17 +66,155 @@ function createStore(sessionId, home, signal) {
       }
       const encoded = JSON.stringify(next);
       if (new TextEncoder().encode(encoded).length > MAX_RECORD_BYTES) throw new Error('Draft record is too large');
-      storage.setItem(key, encoded); savedRaw = encoded; record = next; dirtyText = false; error = ''; publish(); return true;
+      storage.setItem(key, encoded); savedRaw = encoded; record = next; dirtyText = false; error = '';
+      if (remote && remote.text === next.text) remote = null;
+      publish(); schedulePush(); return true;
     } catch {
       if (!required) record = next;
       if (!corrupt) error = SAVE_ERROR;
       publish(); return false;
     }
   }
+  // Server copy of this draft (see composerDraftSync.js). `base` is the server draft this
+  // device last saw or wrote; local text that differs from it is this device's own typing.
+  const syncKey = `composerDraftSync:v1:${encodeURIComponent(home)}:${sessionId}`;
+  let syncMode = syncRequested ? 'on' : 'off', base = readBase(), remote = null;
+  let pushTimer = null, pushing = null, pushAgain = false, pulling = false, lastPull = 0, attachments = null;
+  function readBase() {
+    const empty = { revision: 0, text: '', pendingId: null, attachments: [] };
+    if (!syncRequested) return empty;
+    try {
+      const value = JSON.parse(storage.getItem(syncKey) || 'null');
+      return value && Number.isSafeInteger(value.revision) && typeof value.text === 'string' ? { ...empty, ...value } : empty;
+    } catch { return empty; }
+  }
+  function setBase(draft) {
+    base = { revision: draft.revision, text: draft.text, pendingId: draft.pending?.requestId || null, attachments: draft.attachments || [] };
+    try { storage.setItem(syncKey, JSON.stringify(base)); } catch { /* The server copy still converges on the next change. */ }
+  }
+  const syncable = () => syncMode === 'on' && !signal.aborted && !imageLatched && !corrupt && !record.pending?.attachments;
+  const localAttachments = () => attachments?.get() ?? base.attachments;
+  const localTyped = () => record.text !== base.text && record.text.trim() !== '';
+  const unsyncedPending = () => Boolean(record.pending) && record.pending.requestId !== base.pendingId;
+  const matchesBase = () => record.text === base.text && (record.pending?.requestId || null) === base.pendingId && sameAttachments(localAttachments(), base.attachments);
+  function serverPending(pending) {
+    return pending ? Object.freeze({ requestId: pending.requestId, text: pending.text,
+      draftRevision: UUID.test(pending.draftRevision || '') ? pending.draftRevision : record.revision }) : null;
+  }
+  // Rules for a server draft that is not the one this device last saw.
+  function reconcile(draft) {
+    if (draft.text === record.text && (draft.pending?.requestId || null) === (record.pending?.requestId || null)) {
+      setBase(draft); remote = null; publish(); return false;
+    }
+    if (unsyncedPending() && draft.pending && draft.pending.text === record.pending.text) {
+      // The same message was prepared on another device: share its request id so a retry dedupes.
+      const pending = Object.freeze({ ...record.pending, requestId: draft.pending.requestId });
+      const local = dirtyText ? record : null;
+      if (!save({ ...record, pending }, true, local)) return false;
+      setBase(draft);
+      return record.text !== draft.text;
+    }
+    const keepPending = unsyncedPending();
+    if (!localTyped() && !lease) {
+      const next = { ...record, text: draft.text, revision: draft.text === record.text ? record.revision : createUuid(),
+        pending: keepPending ? record.pending : serverPending(draft.pending) };
+      if (!save(next, true)) return false;
+      if (draft.attachments.length && !localAttachments().length) attachments?.adopt(draft.attachments);
+      setBase(draft); remote = null; publish();
+      return keepPending;
+    }
+    remote = draft.text.trim() && draft.text !== record.text ? draft : null;
+    setBase(draft); publish();
+    return true;
+  }
+  function schedulePush() {
+    if (!syncable()) return;
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(() => { pushTimer = null; void push(); }, SYNC_IDLE_MS);
+  }
+  function push() {
+    clearTimeout(pushTimer); pushTimer = null;
+    if (!syncable()) return Promise.resolve('off');
+    if (pushing) { pushAgain = true; return pushing; }
+    if (matchesBase()) return Promise.resolve('ok');
+    const sent = { text: record.text, attachments: localAttachments(),
+      pending: record.pending ? { requestId: record.pending.requestId, text: record.pending.text, draftRevision: record.pending.draftRevision } : null };
+    pushing = putServerDraft(sessionId, { ...sent, expectedRevision: base.revision }, signal).then(result => {
+      if (signal.aborted) return 'off';
+      if (result.status === 'ok') setBase(result.draft);
+      else if (result.status === 'conflict') pushAgain = reconcile(result.draft) || pushAgain;
+      else if (result.status === 'local-only') syncMode = 'local-only';
+      return result.status;
+    }).finally(() => {
+      pushing = null;
+      if (pushAgain && syncable()) { pushAgain = false; void push(); } else pushAgain = false;
+    });
+    return pushing;
+  }
+  async function pull(force = false) {
+    if (!syncable() || pulling || (!force && Date.now() - lastPull < SYNC_PULL_GAP_MS)) return;
+    pulling = true; lastPull = Date.now();
+    try {
+      const result = await fetchServerDraft(sessionId, signal);
+      if (signal.aborted) return;
+      if (result.status === 'local-only') { syncMode = 'local-only'; clearTimeout(pushTimer); pushTimer = null; return; }
+      if (result.status !== 'ok') return;
+      if (result.draft.revision !== base.revision) { if (reconcile(result.draft)) schedulePush(); }
+      else if (!matchesBase()) schedulePush();
+    } finally { pulling = false; }
+  }
+  async function publishIntent(intent, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    while (syncable() && record.pending && base.pendingId !== record.pending.requestId && Date.now() < deadline) {
+      let timer;
+      const status = await Promise.race([pushing || push(), new Promise(resolve => { timer = setTimeout(() => resolve('timeout'), Math.max(0, deadline - Date.now())); })]);
+      clearTimeout(timer);
+      if (!['ok', 'conflict'].includes(status)) break;
+    }
+    const pending = record.pending;
+    if (pending && pending.requestId !== intent.requestId && pending.text === intent.text) return { ...intent, ...pending, reused: true };
+    return intent;
+  }
+  const unwatch = syncRequested ? watchComposerDraftVisibility({
+    onVisible: () => { if (listeners.size) void pull(); },
+    onHidden: () => { if (pushTimer) void push(); },
+  }) : () => {};
+  signal.addEventListener?.('abort', () => { clearTimeout(pushTimer); pushTimer = null; unwatch(); }, { once: true });
+
   const store = {
     getSnapshot: () => snapshot,
-    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    subscribe(listener) {
+      const opening = listeners.size === 0;
+      listeners.add(listener);
+      if (opening) void pull();
+      return () => listeners.delete(listener);
+    },
     refresh,
+    pullServer: force => pull(force),
+    // Waits (bounded) for a prepared send's request id to reach the server, so a retry from
+    // another device reuses it. Returns the intent to send, which may be the other device's.
+    // Synchronous (no extra tick before the send) when nothing needs publishing.
+    syncIntent(intent, timeoutMs = SYNC_INTENT_WAIT_MS) {
+      if (!intent?.requestId || !syncable() || !record.pending || base.pendingId === record.pending.requestId) return intent;
+      return publishIntent(intent, timeoutMs);
+    },
+    useRemoteDraft() {
+      if (!remote || signal.aborted || imageLatched || lease) return false;
+      const draft = remote;
+      remote = null;
+      dirtyText = true;
+      const saved = save({ ...record, text: draft.text, revision: createUuid(), pending: unsyncedPending() ? record.pending : record.pending || serverPending(draft.pending) });
+      if (saved && draft.attachments.length && !localAttachments().length) attachments?.adopt(draft.attachments);
+      publish();
+      return saved;
+    },
+    dismissRemoteDraft() { if (remote) { remote = null; publish(); } },
+    // The file attachment store reports its {name, path} list here so it syncs with the text.
+    bindAttachments(binding) {
+      attachments = binding;
+      const unsubscribe = binding.subscribe?.(() => schedulePush());
+      return () => { if (attachments === binding) attachments = null; unsubscribe?.(); };
+    },
     // A getter never creates a DB or authorizes transport from legacy metadata.
     getImageStore: () => imageStore,
     observeImages(context) {
@@ -168,7 +312,12 @@ function createStore(sessionId, home, signal) {
     releaseSend(expected) { if (lease === expected) { lease = null; publish(); } },
   };
   refresh(); if (snapshot === emptySnapshot) publish();
+  if (syncRequested) void pull();
   return store;
+}
+
+export function createComposerDraftStore(sessionId, { home, signal, storage, sync = false }) {
+  return createStore(sessionId, home, signal, storage, sync);
 }
 
 export function getComposerDraftStore(sessionId) {
@@ -178,7 +327,11 @@ export function getComposerDraftStore(sessionId) {
   const home = new URL(resolveHomeApiUrl('/'), window.location.origin).href.replace(/\/$/, '');
   const key = `${home}:${sessionId}`;
   let store = scope.get(key);
-  if (!store) { store = createStore(sessionId, home, signal); scope.set(key, store); }
+  if (!store) {
+    // Server drafts are kept by the home server for its own signed-in user's threads only.
+    const sync = isComposerDraftSyncEnabled() && isStructuredSessionId(sessionId) && !getActiveEnvironment() && Boolean(getEnvironmentCacheScope().identity);
+    store = createStore(sessionId, home, signal, getEnvironmentStorage(), sync); scope.set(key, store);
+  }
   else store.refresh();
   return store;
 }

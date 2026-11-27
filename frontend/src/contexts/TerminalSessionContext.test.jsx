@@ -1892,7 +1892,50 @@ describe('TerminalSessionContext', () => {
     expect(receipt).toEqual({ accepted: true });
     await act(async () => { await result.current.sendToSession('ss-claude-chat', '\r'); });
     const bodies = apiFetch.mock.calls.filter(([url]) => url === '/api/structured/sessions/ss-claude-chat/input').map(([, options]) => options.body);
-    expect(bodies).toEqual([{ text: 'Reply OK', fallbackToMessage: true }, { text: '\r' }]);
+    expect(bodies).toEqual([{ text: 'Reply OK', fallbackToMessage: true, requestId: expect.stringMatching(/^[0-9a-f-]{36}$/) }, { text: '\r' }]);
+  });
+
+  it('sends Claude context with a saved request id and reuses it after an uncertain send', async () => {
+    const original = apiFetch.getMockImplementation();
+    let attempt = 0;
+    apiFetch.mockImplementation(async (url, options) => {
+      if (url === '/api/structured/sessions?view=inventory') return { ok: true, json: async () => [structuredSnapshot({ id: 'ss-claude-retry', provider: 'claude' })] };
+      if (url === '/api/structured/sessions/ss-claude-retry/input') {
+        attempt += 1;
+        if (attempt === 1) throw new TypeError('network lost');
+        return { ok: true, status: 202, json: async () => ({ status: 'accepted', requestId: options.body.requestId, messageId: 'message', acceptedSeq: 2 }) };
+      }
+      if (url.startsWith('/api/structured/sessions/ss-claude-retry/requests/')) return { ok: false, status: 404, json: async () => ({}) };
+      return original(url, options);
+    });
+    const { result } = renderHook(() => useTerminalSession(), { wrapper: TerminalSessionProvider });
+    await waitFor(() => expect(result.current.sessions.some(session => session.id === 'ss-claude-retry')).toBe(true));
+    await expect(result.current.sendToSession('ss-claude-retry', 'Selected output')).rejects.toThrow();
+    let receipt;
+    await act(async () => { receipt = await result.current.sendToSession('ss-claude-retry', 'Selected output'); });
+    const ids = apiFetch.mock.calls.filter(([url]) => url === '/api/structured/sessions/ss-claude-retry/input').map(([, options]) => options.body.requestId);
+    expect({ accepted: receipt.accepted, saved: /^[0-9a-f-]{36}$/.test(ids[0]), same: ids[0] === ids[1], requestId: receipt.requestId })
+      .toEqual({ accepted: true, saved: true, same: true, requestId: ids[0] });
+  });
+
+  it('starts a fresh Claude request after the host rejects one', async () => {
+    const original = apiFetch.getMockImplementation();
+    let attempt = 0;
+    apiFetch.mockImplementation(async (url, options) => {
+      if (url === '/api/structured/sessions?view=inventory') return { ok: true, json: async () => [structuredSnapshot({ id: 'ss-claude-busy', provider: 'claude' })] };
+      if (url === '/api/structured/sessions/ss-claude-busy/input') {
+        attempt += 1;
+        if (attempt === 1) return { ok: false, status: 409, json: async () => ({ error: 'Claude is busy' }) };
+        return { ok: true, status: 202, json: async () => ({ status: 'accepted', requestId: options.body.requestId, messageId: 'message', acceptedSeq: 2 }) };
+      }
+      return original(url, options);
+    });
+    const { result } = renderHook(() => useTerminalSession(), { wrapper: TerminalSessionProvider });
+    await waitFor(() => expect(result.current.sessions.some(session => session.id === 'ss-claude-busy')).toBe(true));
+    await expect(result.current.sendToSession('ss-claude-busy', 'Selected output')).rejects.toThrow('Claude is busy');
+    await act(async () => { await result.current.sendToSession('ss-claude-busy', 'Selected output'); });
+    const ids = apiFetch.mock.calls.filter(([url]) => url === '/api/structured/sessions/ss-claude-busy/input').map(([, options]) => options.body.requestId);
+    expect(ids[0] !== ids[1] && ids.every(Boolean)).toBe(true);
   });
 
   it('does not confirm a Claude message without an acceptance response', async () => {

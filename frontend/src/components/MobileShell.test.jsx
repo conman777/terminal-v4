@@ -32,7 +32,7 @@ const mockSendRawToSession = vi.fn();
 let mockServerQueue = { status: 'unavailable', snapshot: null, reason: 'fixture', refresh: () => {} };
 const enqueueServerFollowup = vi.fn();
 vi.mock('../hooks/useServerFollowupQueue', () => ({ useServerFollowupQueue: () => mockServerQueue }));
-vi.mock('../utils/serverFollowupQueue', () => ({ enqueueServerFollowup: (...args) => enqueueServerFollowup(...args) }));
+vi.mock('../utils/serverFollowupQueue', () => ({ enqueueServerFollowup: (...args) => enqueueServerFollowup(...args), migrateLocalFollowups: async () => [], MIGRATABLE_FOLLOWUPS: new Set(['queued', 'waiting', 'recovered']) }));
 vi.mock('../hooks/useSupervisedInputCapability', () => ({ useSupervisedInputCapability: () => mockRawInputMode }));
 
 vi.mock('../hooks/useInstalledSkills', () => ({ useInstalledSkills: () => [{ name: 'project-review', description: 'Review this project' }] }));
