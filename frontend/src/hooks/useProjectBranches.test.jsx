@@ -1,6 +1,6 @@
 import { renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useProjectBranches } from './useProjectBranches';
+import { useProjectBranches, useProjectGitSummary } from './useProjectBranches';
 
 const apiFetch = vi.hoisted(() => vi.fn());
 vi.mock('../utils/api', () => ({ apiFetch }));
@@ -18,5 +18,14 @@ describe('useProjectBranches', () => {
   it('makes no request when no project folders are known', () => {
     renderHook(() => useProjectBranches([]));
     expect(apiFetch).not.toHaveBeenCalled();
+  });
+  it('asks for row details in the same request when the sidebar needs them, and waits while disabled', async () => {
+    const details = { '/work/a': { diff: { files: 1, added: 2, removed: 0 }, pullRequest: null } };
+    apiFetch.mockResolvedValue({ ok: true, json: async () => ({ branches: { '/work/a': 'feat' }, details }) });
+    const { result, rerender } = renderHook(({ enabled }) => useProjectGitSummary(['/work/a'], { enabled }), { initialProps: { enabled: false } });
+    const callsWhileDisabled = apiFetch.mock.calls.length;
+    rerender({ enabled: true });
+    await waitFor(() => expect(result.current).toEqual({ branches: { '/work/a': 'feat' }, details }));
+    expect([callsWhileDisabled, apiFetch.mock.calls]).toEqual([0, [['/api/workspace/git/branches', { method: 'POST', body: { paths: ['/work/a'], details: true } }]]]);
   });
 });

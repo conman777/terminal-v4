@@ -1,6 +1,7 @@
 import { useEffect, useCallback, useRef } from 'react';
 import { workspaceKeyboardBlocked } from '../utils/workspaceKeyboardScope';
 import { eventMatches, isMacPlatform, KEYBINDING_ACTIONS, loadBindings } from '../utils/keybindings';
+import { jumpToThread, setThreadJumpAvailable } from '../utils/threadJump';
 
 const ACTION_HANDLERS = {
   commandPalette: 'onCommandPalette',
@@ -14,7 +15,9 @@ const ACTION_HANDLERS = {
 
 /**
  * Global keyboard shortcuts for desktop. Bindings come from Settings → Keyboard shortcuts
- * (see utils/keybindings.js); Cmd/Ctrl+1-8 focuses a pane and Escape leaves full screen.
+ * (see utils/keybindings.js); Escape leaves full screen. Cmd/Ctrl+1-9 jumps to a sidebar
+ * thread while one pane is open (also from text boxes); with several panes, Cmd/Ctrl+1-8
+ * focuses a pane instead.
  */
 export function useKeyboardShortcuts({
   onCommandPalette,
@@ -58,14 +61,20 @@ export function useKeyboardShortcuts({
       return;
     }
 
-    if (!typing && cmdOrCtrl && !e.shiftKey && !e.altKey && e.key >= '1' && e.key <= '8') {
-      const paneIndex = parseInt(e.key, 10) - 1;
-      if (paneIndex < paneCount) {
+    if (cmdOrCtrl && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key)) {
+      const index = parseInt(e.key, 10) - 1;
+      if (paneCount <= 1) {
+        if (jumpToThread(index)) e.preventDefault();
+      } else if (!typing && index < Math.min(paneCount, 8)) {
         e.preventDefault();
-        handlersRef.current.onFocusPane?.(paneIndex);
+        handlersRef.current.onFocusPane?.(index);
       }
     }
   }, [isFullScreen, paneCount]);
+
+  useEffect(() => {
+    setThreadJumpAvailable(enabled && paneCount <= 1);
+  }, [enabled, paneCount]);
 
   useEffect(() => {
     if (!enabled) return;

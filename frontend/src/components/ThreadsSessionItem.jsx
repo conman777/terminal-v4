@@ -2,6 +2,7 @@ import { useState, useCallback, useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { getPreferredSessionTopic } from '../utils/sessionTopic';
 import { ProjectBadge } from './ProjectBadge';
+import { DiffCounts, JumpHint, PullRequestChip, ThreadProviderMark, WorkingDuration, workingLabel } from './ThreadRowMeta';
 import { promptCustomSnoozeSeconds, settlementUnavailableReason, snoozeChoices } from '../utils/snoozeChoices';
 
 function formatRelativeTime(isoString) {
@@ -22,6 +23,9 @@ export default function ThreadsSessionItem({
   projectName = '',
   branch = null,
   isBusy,
+  busySince = 0,
+  gitDetails = null,
+  jumpHint = null,
   isActive,
   hasActivity,
   onSelect,
@@ -189,7 +193,7 @@ export default function ThreadsSessionItem({
       onDrop={reorder?.draggable ? event => reorder.onDrop(event) : undefined}
       onDragEnd={reorder?.draggable ? event => reorder.onDragEnd(event) : undefined}
       aria-busy={Boolean(pendingAction)}
-      onClick={event => { if (!event.target.closest('button, input')) onSelect?.(session.id); }}
+      onClick={event => { if (!event.target.closest('button, input, a')) onSelect?.(session.id); }}
       onDoubleClick={event => {
         if (event.target.closest('button, input') && !event.target.closest('.threads-session-select')) return;
         event.preventDefault();
@@ -205,6 +209,7 @@ export default function ThreadsSessionItem({
       }}
     >
       <div className="threads-row-main">
+        <ThreadProviderMark session={session} />
         <div className={`threads-session-content ${actionError ? 'has-action-error' : ''}`}>
           {isEditing ? (
             <input
@@ -252,13 +257,15 @@ export default function ThreadsSessionItem({
             </div>
           )}
         </div>
-        {needsAttention || resolvedIsBusy || showReadyIndicator
-          ? <span className={`threads-session-indicator ${needsAttention ? 'attention' : resolvedIsBusy ? 'busy' : 'ready'}`} role="img" aria-label={needsAttention ? 'Needs attention' : resolvedIsBusy ? 'Working' : 'Ready to review'}>
+        {jumpHint !== null ? <JumpHint index={jumpHint} />
+          : needsAttention || resolvedIsBusy || showReadyIndicator
+          ? <span className={`threads-session-indicator ${needsAttention ? 'attention' : resolvedIsBusy ? 'busy' : 'ready'}`} role="img" aria-label={needsAttention ? 'Needs attention' : resolvedIsBusy ? workingLabel(busySince) : 'Ready to review'}>
             {resolvedIsBusy && !needsAttention ? <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.8" opacity=".2" />
               <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
             </svg> : <span className="threads-session-ready-dot" aria-hidden="true" />}
             <span aria-hidden="true">{needsAttention ? 'Needs you' : resolvedIsBusy ? 'Working' : 'New'}</span>
+            {resolvedIsBusy && !needsAttention && <span aria-hidden="true"><WorkingDuration since={busySince} /></span>}
           </span>
           : sessionAge && <time className="threads-session-time" dateTime={activityAt} title={activityAt}>{sessionAge}</time>}
         <button
@@ -276,10 +283,12 @@ export default function ThreadsSessionItem({
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.5" /><circle cx="12" cy="12" r="1.5" /><circle cx="19" cy="12" r="1.5" /></svg>
         </button>
       </div>
-      {(projectName || branch || isPinned) && <div className="threads-card-foot">
+      {(projectName || branch || isPinned || gitDetails?.pullRequest || gitDetails?.diff) && <div className="threads-card-foot">
         {projectName && <ProjectBadge name={projectName} />}
         {projectName && <span className="threads-card-project" title={projectName}>{projectName}</span>}
         {branch && <span className="threads-card-branch" title={branch}>{branch}</span>}
+        <PullRequestChip pullRequest={gitDetails?.pullRequest} />
+        <DiffCounts diff={gitDetails?.diff} />
         {isPinned && <svg className="threads-card-pin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-label="Pinned" role="img">
           <path d="m16 3 5 5-4 1-3 5v4l-3-3-6 6 6-6-3-3h4l5-3z" />
         </svg>}

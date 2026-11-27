@@ -54,6 +54,25 @@ describe('ThreadsSessionItem', () => {
     await user.click(screen.getByRole('button', { name: 'Thread actions for Old title' }));
     expect(screen.queryByRole('menuitem', { name: /Snooze|Wake/ })).not.toBeInTheDocument();
   });
+  it('marks the provider and says how long a thread has been working', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-03-05T18:10:00.000Z'));
+    render(<ThreadsSessionItem session={buildSession({ id: 'ss-codex', runtime: 'codex' })} isBusy busySince={Date.parse('2026-03-05T18:06:30.000Z')} onSelect={vi.fn()} />);
+    expect({
+      provider: screen.getByRole('img', { name: 'Codex' }).classList.contains('thread-provider-codex'),
+      working: screen.getByRole('img', { name: 'Working for 3m' }).textContent,
+    }).toEqual({ provider: true, working: 'Working3m' });
+  });
+
+  it('links only https pull requests and keeps the row click from selecting the thread', () => {
+    const onSelect = vi.fn();
+    const pullRequest = { number: 5, title: 'Draft', state: 'OPEN', isDraft: true, checks: {} };
+    const view = render(<ThreadsSessionItem session={buildSession()} gitDetails={{ pullRequest: { ...pullRequest, url: 'https://github.com/a/b/pull/5' }, diff: null }} onSelect={onSelect} />);
+    fireEvent.click(screen.getByRole('link', { name: 'Pull request #5 is a draft: Draft' }));
+    view.rerender(<ThreadsSessionItem session={buildSession()} gitDetails={{ pullRequest: { ...pullRequest, url: 'javascript:alert(1)' }, diff: null }} onSelect={onSelect} />);
+    expect({ links: screen.queryAllByRole('link').length, selected: onSelect.mock.calls.length, chip: Boolean(screen.getByRole('img', { name: 'Pull request #5 is a draft: Draft' })) })
+      .toEqual({ links: 0, selected: 0, chip: true });
+  });
+
   it('prioritizes a pending request over the working indicator', () => {
     render(<ThreadsSessionItem session={buildSession({ id: 'ss-work', threadLifecycle: { supported: true, snoozed: false, requiresAttention: true } })} isBusy onSelect={vi.fn()} />);
     expect(screen.getByRole('img', { name: 'Needs attention' })).toBeVisible();

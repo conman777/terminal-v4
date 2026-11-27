@@ -40,8 +40,8 @@ function parts(binding) {
 
 export function bindingConflict(id, binding, bindings = loadBindings()) {
   const candidate = parts(binding);
-  if (candidate.mod && !candidate.shift && !candidate.alt && /^[1-8]$/.test(candidate.key)) {
-    return 'This shortcut is reserved for switching panes.';
+  if (candidate.mod && !candidate.shift && !candidate.alt && /^[1-9]$/.test(candidate.key)) {
+    return 'This shortcut is reserved for switching threads and panes.';
   }
   const conflict = KEYBINDING_ACTIONS.find(action => {
     if (action.id === id) return false;

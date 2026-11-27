@@ -4,6 +4,7 @@ import { loadWorkspaceProfile } from '../utils/workspaceProfile';
 import { AgentModelPicker } from './AgentModelPicker';
 import { ComposerPicker } from './ComposerPicker';
 import { SetupChecklist } from './SetupChecklist';
+import { useWelcomeState, WelcomePanel } from './WelcomePanel';
 import { loadSavedAgentSelection, saveAgentSelection } from '../utils/agentSelection';
 import { isConversationAgent } from '../utils/agentLauncher';
 import { getActiveEnvironment, getEnvironmentSignal, subscribeEnvironment } from '../utils/remoteEnvironments';
@@ -186,6 +187,8 @@ export function WorkspaceStartView({
   onAddWorkspace,
   onSelectSession,
   onSelectHistorySession,
+  onLaunchProviderTerminal,
+  onOpenSettings,
 }) {
   const environment = useSyncExternalStore(subscribeEnvironment, getActiveEnvironment);
   const environmentSignal = useSyncExternalStore(subscribeEnvironment, getEnvironmentSignal, getEnvironmentSignal);
@@ -194,6 +197,8 @@ export function WorkspaceStartView({
   const attachmentDraft = useSyncExternalStore(attachmentStore.subscribe, attachmentStore.getSnapshot);
   const canCreateSession = environmentAllows(environment, 'terminalInput');
   const canExecuteAgent = canCreateSession && environmentAllows(environment, 'agentExecute');
+  // Below the composer, so the first task stays in view on small phones.
+  const welcome = useWelcomeState({ hasThreads: sessions.length > 0, enabled: canCreateSession });
   const { value: composerValue, setValue: setComposerValue, revision: composerDraftRevision, clearIfUnchanged: clearComposerDraft, error: composerDraftError, store: composerStore } = useComposerDraft('workspace-start');
   const [agents, setAgents] = useState([]);
   const [agentId, setAgentId] = useState('codex');
@@ -550,7 +555,7 @@ export function WorkspaceStartView({
         </header>
 
         {!canCreateSession && <p className="remote-readonly-notice" role="status">This environment is read-only. Select an existing thread to view its output.</p>}
-        {canCreateSession && <SetupChecklist welcome />}
+        {welcome.settled && !welcome.visible && <SetupChecklist welcome />}
         <div className="workspace-start-context-bar" role="group" aria-label="Workspace and placement">
           <div className="workspace-start-context-pill" data-placement={placement}>
             <ComposerPicker label="Project" value={selectedPath} placeholder="Choose project" disabled={starting}
@@ -660,6 +665,9 @@ export function WorkspaceStartView({
           {canRecheck && <button type="button" className="workspace-start-retry" onClick={() => setCatalogAttempt(attempt => attempt + 1)}>Recheck availability</button>}
           {startHint && (!attachmentDraft.pending || starting) && <p role="status" className="workspace-start-hint">{startHint}</p>}
         </div>
+
+        {welcome.visible && <WelcomePanel welcome={welcome} projectPath={selectedPath} onLaunchProviderTerminal={onLaunchProviderTerminal}
+          onOpenSettings={onOpenSettings} onAddWorkspace={onAddWorkspace} onInsertPrompt={setComposerValue} />}
 
         {selectedPath && quickCardCount > 0 && (
           <section className="workspace-start-quick-row" aria-label="Quick resume">

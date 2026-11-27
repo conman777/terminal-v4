@@ -1,0 +1,27 @@
+/* Small facts on thread rows (desktop sidebar and phone drawer). Each appears only when known. */
+.thread-provider-mark {
+  display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center;
+  width: 14px; height: 14px; color: var(--text-muted); opacity: .85;
+}
+.thread-provider-mark svg { display: block; }
+.thread-working-duration { font-variant-numeric: tabular-nums; opacity: .85; }
+.thread-pr-chip {
+  display: inline-flex; flex-shrink: 0; align-items: center; gap: 2px; height: 16px; padding: 0 4px 0 3px;
+  border-radius: 4px; color: var(--text-muted); font: 500 11px/1 var(--font-ui); font-variant-numeric: tabular-nums;
+  text-decoration: none; white-space: nowrap;
+}
+a.thread-pr-chip:hover { background: var(--bg-hover); color: var(--text-primary); }
+a.thread-pr-chip:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
+.thread-pr-chip.tone-open { color: var(--success); }
+.thread-pr-chip.tone-pending { color: var(--warning, #d97706); }
+.thread-pr-chip.tone-failing { color: var(--error); }
+.thread-pr-chip.tone-merged { color: color-mix(in srgb, #8250df 80%, var(--text-primary)); }
+.thread-pr-chip.tone-draft, .thread-pr-chip.tone-closed { color: var(--text-muted); }
+.thread-pr-failing { font-weight: 700; }
+.thread-diff-counts { display: inline-flex; flex-shrink: 0; gap: 3px; font: 500 11px/16px var(--font-ui); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.thread-diff-added { color: var(--success); }
+.thread-diff-removed { color: var(--error); }
+.thread-jump-hint {
+  display: inline-flex; flex-shrink: 0; align-items: center; height: 16px; padding: 0 4px; border: 1px solid var(--border-subtle, var(--border-color, rgba(127, 127, 127, .35)));
+  border-radius: 4px; background: var(--bg-base); color: var(--text-secondary); font: 500 10.5px/1 var(--font-ui); font-variant-numeric: tabular-nums;
+}

@@ -1,0 +1,41 @@
+.welcome-panel { box-sizing: border-box; display: grid; gap: 14px; width: 100%; margin-bottom: 16px; padding: 16px 18px; border: 1px solid var(--border-default); border-radius: 14px; background: var(--bg-surface); color: var(--text-primary); font: 13px/1.45 var(--font-ui); }
+.welcome-panel h2 { margin: 0; font: 600 16px/1.3 var(--font-ui); }
+.welcome-panel h3 { margin: 0; color: var(--text-secondary); font: 600 11.5px/1.3 var(--font-ui); letter-spacing: .04em; text-transform: uppercase; }
+.welcome-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.welcome-panel-head p { margin: 3px 0 0; color: var(--text-secondary); }
+.welcome-panel-section { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+.welcome-panel-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.welcome-panel button { min-height: 30px; padding: 0 12px; border: 1px solid var(--border-default); border-radius: 8px; background: transparent; color: var(--text-primary); font: 500 12.5px var(--font-ui); cursor: pointer; white-space: nowrap; }
+.welcome-panel button:hover:not(:disabled) { background: var(--bg-hover); }
+.welcome-panel button:disabled { opacity: .5; cursor: default; }
+.welcome-panel button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+.welcome-panel .welcome-panel-dismiss, .welcome-panel .welcome-panel-link { min-height: 26px; padding: 0 8px; border-color: transparent; color: var(--text-secondary); }
+.welcome-agents { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.welcome-agent { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto auto; align-items: center; gap: 10px; min-height: 38px; }
+.welcome-agent .thread-provider-mark { width: 16px; height: 16px; color: var(--text-secondary); }
+.welcome-agent-name { min-width: 0; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.welcome-agent-status { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
+.welcome-agent-status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
+.welcome-agent.status-ready .welcome-agent-status::before { background: var(--success); }
+.welcome-agent:is(.status-auth-required, .status-not-configured) .welcome-agent-status::before { background: var(--warning, #d59b2e); }
+.welcome-agent-action { display: flex; justify-content: flex-end; min-width: 0; }
+.welcome-agent-action code { overflow: hidden; color: var(--text-secondary); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+.welcome-agent.status-ready .welcome-agent-action:empty, .welcome-agent-action:empty { display: none; }
+.welcome-panel-notice, .welcome-panel-issue, .welcome-panel-hint { margin: 0; color: var(--text-secondary); font-size: 12.5px; }
+.welcome-panel-issue { color: var(--error); }
+.welcome-panel-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.welcome-panel-actions button:first-child { border-color: transparent; background: var(--accent-fill, var(--accent-primary)); color: var(--accent-fill-foreground, #fff); }
+.welcome-panel-actions button:first-child:hover:not(:disabled) { background: var(--accent-fill-hover, var(--accent-fill, var(--accent-primary))); }
+.welcome-panel-import { max-height: 420px; overflow: auto; padding: 10px; border: 1px solid var(--border-subtle); border-radius: 10px; }
+.welcome-phone { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.welcome-phone code { flex: 1 1 auto; min-width: 0; overflow: hidden; padding: 6px 10px; border-radius: 8px; background: var(--bg-base); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 768px), (pointer: coarse) {
+  .welcome-panel { padding: 14px; }
+  .welcome-panel button { min-height: 44px; }
+  .welcome-agent { grid-template-columns: 18px minmax(0, 1fr) auto; grid-template-areas: 'mark name action' 'mark status action'; row-gap: 0; padding: 4px 0; }
+  .welcome-agent .thread-provider-mark { grid-area: mark; }
+  .welcome-agent-name { grid-area: name; }
+  .welcome-agent-status { grid-area: status; }
+  .welcome-agent-action { grid-area: action; }
+  .welcome-agent-action code { max-width: 40vw; }
+}

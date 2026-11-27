@@ -5,15 +5,19 @@ const EMPTY_ACTIVITY_STATE = Object.freeze({
   hasUnread: false,
   needsAttention: false,
   lastActivity: 0,
-  isBusy: false
+  isBusy: false,
+  busySince: 0
 });
 
 function normalizeActivityState(value = {}) {
+  const isBusy = Boolean(value.isBusy);
   return {
     hasUnread: Boolean(value.hasUnread),
     needsAttention: Boolean(value.hasUnread || value.needsAttention),
     lastActivity: value.lastActivity || 0,
-    isBusy: Boolean(value.isBusy)
+    isBusy,
+    // When this browser first saw the current busy stretch (reloads start the clock again).
+    busySince: isBusy ? value.busySince || 0 : 0
   };
 }
 
@@ -175,7 +179,8 @@ export function useSessionActivity() {
           ...current,
           hasUnread: completedOffscreen ? true : current.hasUnread,
           isBusy: busy,
-          lastActivity: nextLastActivity
+          lastActivity: nextLastActivity,
+          busySince: busy ? current.busySince || now : 0
         })
       };
     });

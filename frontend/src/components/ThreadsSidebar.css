@@ -384,3 +384,12 @@ aside.pro-sidebar.threads-sidebar.collapsed .pro-sidebar-rail { display: flex; f
   font-size: 12px;
   line-height: 1.4;
 }
+/* A brand-new workspace: say so and offer the one useful next step. */
+.pro-sidebar.threads-sidebar .threads-empty-start { display: grid; justify-items: start; gap: 8px; }
+.pro-sidebar.threads-sidebar .threads-empty-start p { margin: 0; }
+.pro-sidebar.threads-sidebar .threads-empty-start-button {
+  height: 28px; padding: 0 12px; border: 0; border-radius: 7px; background: var(--accent-fill, var(--accent-primary));
+  color: var(--accent-fill-foreground, #fff); font: 500 12.5px var(--font-ui); cursor: pointer;
+}
+.pro-sidebar.threads-sidebar .threads-empty-start-button:hover { background: var(--accent-fill-hover, var(--accent-fill, var(--accent-primary))); }
+.pro-sidebar.threads-sidebar .threads-empty-start-button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }

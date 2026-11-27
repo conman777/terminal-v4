@@ -127,7 +127,31 @@ async fn doctor_route(
         .iter()
         .any(|check| matches!(check.id, "claude" | "codex") && check.ok);
     let ready = agent_ready && checks.iter().all(|check| check.ok || !check.required);
-    Json(json!({ "ready": ready, "agentReady": agent_ready, "checks": checks }))
+    let phone_url = phone_url_from(
+        std::env::var("TERMINAL_V4_PHONE_URL").ok().as_deref(),
+        std::env::var("TAILSCALE_APP_ORIGIN").ok().as_deref(),
+    );
+    Json(
+        json!({ "ready": ready, "agentReady": agent_ready, "checks": checks, "phoneUrl": phone_url }),
+    )
+}
+
+/// The address a phone should open, for the welcome screen: `TERMINAL_V4_PHONE_URL`, else the
+/// Tailscale gateway origin. Only plain http(s) URLs are offered.
+pub(crate) fn phone_url_from(explicit: Option<&str>, tailscale: Option<&str>) -> Option<String> {
+    [explicit, tailscale]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|url| {
+            (url.starts_with("https://") || url.starts_with("http://"))
+                && url.len() <= 300
+                && url.len() > "https://".len()
+                && !url.chars().any(|c| {
+                    c.is_whitespace() || c.is_control() || c == '"' || c == '<' || c == '>'
+                })
+        })
+        .map(str::to_owned)
 }
 
 pub fn routes() -> Router<AppState> {
@@ -165,6 +189,26 @@ mod tests {
                 true,
                 true
             )
+        );
+    }
+
+    #[test]
+    fn phone_url_prefers_the_explicit_setting_and_ignores_unusable_values() {
+        assert_eq!(
+            [
+                phone_url_from(Some("https://phone.example"), Some("https://tail.ts.net")),
+                phone_url_from(Some("  "), Some(" https://tail.ts.net:8443 ")),
+                phone_url_from(Some("javascript:alert(1)"), None),
+                phone_url_from(Some("https://bad host"), Some("ftp://x")),
+                phone_url_from(None, None),
+            ],
+            [
+                Some("https://phone.example".to_string()),
+                Some("https://tail.ts.net:8443".to_string()),
+                None,
+                None,
+                None,
+            ]
         );
     }
 

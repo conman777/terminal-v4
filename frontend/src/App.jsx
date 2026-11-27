@@ -1403,13 +1403,18 @@ function AppContent({ serverControl }) {
       onSelected: () => setShowWorkspaceStart(false) });
   }, [addSessionToDesktop, addSidebarProject, createStructuredSession, customAiProviders, imageStartDesktop]);
 
-  // Starts a fresh thread in the same folder with the same agent and model, seeded with a first message.
-  const handleStartThreadWithPrompt = useCallback((prompt, session) => {
-    if (!session?.cwd) return;
-    handleSubmitWorkspaceStartPrompt(prompt, { path: session.cwd, agentId: session.runtime === 'codex' ? 'codex' : session.aiType,
-      selection: session.model ? { model: session.model, reasoning: session.reasoning || '' } : undefined })
-      .then(result => { if (result?.sessionId && session.id) return recordThreadLineage(result.sessionId, session.id, 'fork'); })
-      .catch(error => console.error('Failed to start the new thread', error));
+  // Starts a fresh thread in the same folder, seeded with a first message and linked as a fork. Same agent
+  // and model by default; `target` ({ agentId, selection, title }) continues in another provider and
+  // rejects on failure so the caller can show it.
+  const handleStartThreadWithPrompt = useCallback((prompt, session, target = null) => {
+    if (!session?.cwd) return Promise.resolve(null);
+    const link = id => (id && session.id ? recordThreadLineage(id, session.id, 'fork') : null);
+    const started = handleSubmitWorkspaceStartPrompt(prompt, target
+      ? { path: session.cwd, agentId: target.agentId, selection: target.selection, title: target.title }
+      : { path: session.cwd, agentId: session.runtime === 'codex' ? 'codex' : session.aiType,
+        selection: session.model ? { model: session.model, reasoning: session.reasoning || '' } : undefined })
+      .then(async result => { await link(result?.sessionId); return result; }, async error => { await link(error?.sessionId); throw error; });
+    return target ? started : started.catch(error => console.error('Failed to start the new thread', error));
   }, [handleSubmitWorkspaceStartPrompt]);
 
   const handleCloseNewSessionModal = useCallback(() => {
@@ -2098,6 +2103,8 @@ function AppContent({ serverControl }) {
                       onOpenImageConversation={handleOpenWorkspaceImageConversation}
                       onReviewImageConversation={handleSelectHistorySession}
                       onAddWorkspace={openAddProjectModal}
+                      onLaunchProviderTerminal={handleLaunchProviderTerminal}
+                      onOpenSettings={handleOpenSettings}
                     />
                   ) : (
                     <ErrorBoundary name="terminal" resetKey={activeSessionId}>

@@ -155,3 +155,10 @@ it('keeps a delayed image conversation on its originating desktop after navigati
   await expect(pending).resolves.toEqual({ opened: true, sessionId: 'ss-new' });
   expect(deps.addSessionToDesktop).toHaveBeenCalledWith('ss-new', 'desktop-1');
 });
+
+it('names the new thread from an explicit title instead of the prompt heading', async () => {
+  const deps = fixture();
+  await startWorkspacePrompt('Continue this conversation, handed over from Codex…', { path: '/project', title: '  Fix login  ' }, deps);
+  await startWorkspacePrompt('Plain task text', { path: '/project' }, deps);
+  expect(deps.createStructuredSession.mock.calls.map(([options]) => options.title)).toEqual(['Fix login', 'Plain task text']);
+});

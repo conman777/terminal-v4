@@ -8,6 +8,7 @@ import { CODEX_SPEED_OPTIONS, serviceTierEntry } from '../utils/agentServiceTier
 import { ComposerPicker } from './ComposerPicker';
 import { AgentModelMenu } from './AgentModelMenu';
 import { ModelSettingsPopover } from './ModelSettingsPopover';
+import { isConversationAgent } from '../utils/agentLauncher';
 import './AgentModelPicker.css';
 
 function initialReasoning(agent, modelId) {
@@ -49,7 +50,9 @@ function normalizeSelection(value) {
 }
 
 // syncSelection=false limits onChange to deliberate user choices (no catalog defaults or normalization).
-export function AgentModelPicker({ agentId, value, onChange, providers = [], onSelectProvider, compact = false, disabled = false, syncSelection = true, menuControls = false, showSpeed = true, composerTrigger = false, settings = null }) {
+// `onContinueIn({ agentId, selection })`, given inside a thread, lets the menu offer other ready
+// conversation agents; choosing one of their models (after a confirm step) hands the thread over.
+export function AgentModelPicker({ agentId, value, onChange, providers = [], onSelectProvider, compact = false, disabled = false, syncSelection = true, menuControls = false, showSpeed = true, composerTrigger = false, settings = null, onContinueIn = null }) {
   const [catalog, setCatalog] = useState(null);
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -71,6 +74,36 @@ export function AgentModelPicker({ agentId, value, onChange, providers = [], onS
     ? effectiveCatalog?.agents?.find(candidate => candidate.id === agentId) || null : null;
   const selection = normalizeSelection(value);
   const reasoningLevels = getAgentReasoningLevels(agent, selection?.model) || [];
+  const [handoff, setHandoff] = useState({ agentId: null, pending: null, busy: false, error: '' });
+  const handoffTargets = onContinueIn
+    ? (effectiveCatalog?.agents || []).filter(candidate => candidate.id === agentId
+      || (isConversationAgent(candidate) && candidate.enabled !== false && candidate.available === true && !savedConnectionBinding(candidate.id)))
+    : [];
+  const handoffAgent = handoff.agentId && handoff.agentId !== agentId ? handoffTargets.find(candidate => candidate.id === handoff.agentId) || null : null;
+  const continueIn = async () => {
+    const { pending } = handoff;
+    if (!pending || !handoffAgent || handoff.busy) return;
+    setHandoff(current => ({ ...current, busy: true, error: '' }));
+    try {
+      await onContinueIn({ agentId: handoffAgent.id, selection: selectionFor(handoffAgent, pending.model, initialReasoning(handoffAgent, pending.model.id)) });
+      setHandoff({ agentId: null, pending: null, busy: false, error: '' });
+    } catch (failure) {
+      setHandoff(current => ({ ...current, busy: false, error: failure?.message || 'The new thread could not be started.' }));
+    }
+  };
+  const handoffMenu = onContinueIn && handoffTargets.length > 1 ? {
+    providers: handoffTargets,
+    onSelectProvider: id => setHandoff({ agentId: id === agentId ? null : id, pending: null, busy: false, error: '' }),
+    ...(handoffAgent ? {
+      agent: handoffAgent,
+      agentId: handoffAgent.id,
+      selection: null,
+      reasoningLevels: [],
+      showSpeed: false,
+      onSelectModel: model => setHandoff(current => ({ ...current, pending: { model, label: model.label || model.id }, error: '' })),
+      handoff: { pending: handoff.pending, busy: handoff.busy, error: handoff.error, onConfirm: continueIn, onCancel: () => setHandoff(current => ({ ...current, pending: null, error: '' })) },
+    } : {}),
+  } : {};
   const showSpeedControl = showSpeed && (agentId === 'codex' || agent?.runtime === 'codex');
 
   const loadCatalog = useCallback(async (refresh = false) => {
@@ -113,6 +146,7 @@ export function AgentModelPicker({ agentId, value, onChange, providers = [], onS
     setIsOpen(false);
     setSearch('');
     setCustomModel('');
+    setHandoff({ agentId: null, pending: null, busy: false, error: '' });
     if (providedAgent) {
       setLoading(false);
       setError('');
@@ -178,7 +212,8 @@ export function AgentModelPicker({ agentId, value, onChange, providers = [], onS
       triggerTitle={showSpeedControl ? 'Model, reasoning and speed' : 'Model and reasoning'}
       label={`${providerLabel} model ${triggerLabel}`} dialogLabel={`Choose ${providerLabel} model`}>
       <AgentModelMenu agent={agent} agentId={agentId} providers={providers} onSelectProvider={onSelectProvider} selection={selection} reasoningLevels={reasoningLevels} loading={loading} error={error}
-        disabled={disabled} showSpeed={showSpeedControl} onRetry={() => void loadCatalog(true)} onSelectModel={selectModel} onChange={onChange} />
+        disabled={disabled} showSpeed={showSpeedControl} onRetry={() => void loadCatalog(true)} onSelectModel={selectModel} onChange={onChange}
+        handoffAvailable={Boolean(handoffMenu.providers)} {...handoffMenu} />
     </ModelSettingsPopover>;
   }
 

@@ -5,7 +5,10 @@ import { apiFetch } from '../utils/api';
 import { captureAuthScope, isAuthScopeCurrent, subscribeAuth } from '../utils/auth';
 import { getEnvironmentSignal, subscribeEnvironment } from '../utils/remoteEnvironments';
 import { normalizeProjectPath } from '../utils/projectPaths';
-import { useProjectBranches } from '../hooks/useProjectBranches';
+import { useProjectGitSummary } from '../hooks/useProjectBranches';
+import { useModifierHeld } from '../hooks/useModifierHeld';
+import { registerThreadJumpTargets, THREAD_JUMP_LIMIT, useThreadJumpAvailable } from '../utils/threadJump';
+import { gitFactOwners, rowGitPath } from '../utils/threadRowInfo';
 import { projectNameFromPath } from '../utils/projectBadge';
 import { isSettledThread, isSnoozedThread } from '../utils/threadLifecycle';
 import { applyProjectOrder, moveRelative, stepTarget } from '../utils/threadOrder';
@@ -247,11 +250,11 @@ export default function ThreadsSidebar({
   const workingIds = new Set(workingSessions.map(session => session.id));
 
   const branchPaths = useMemo(() => [
-    ...recentSessions.map(session => session.cwd || session.thread?.projectPath),
-    ...filteredPinnedSessions.map(session => session.cwd || session.thread?.projectPath),
+    ...recentSessions.map(rowGitPath),
+    ...filteredPinnedSessions.map(rowGitPath),
     ...visibleProjectGroups.map(group => group.projectPath),
   ], [recentSessions, filteredPinnedSessions, visibleProjectGroups]);
-  const branches = useProjectBranches(branchPaths);
+  const { branches, details: gitDetails } = useProjectGitSummary(branchPaths);
 
   const mainRecentSessions = recentSessions.filter(session => !snoozedIds.has(session.id) && !settledIds.has(session.id) && !workingIds.has(session.id));
   const groupedRecentProjects = useMemo(() => {
@@ -289,6 +292,25 @@ export default function ThreadsSidebar({
       .sort((a, b) => b.latestActivity - a.latestActivity);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visibleProjectGroups, mainRecentSessions, projectFilter, normalizedQuery, projectNames]);
+
+  const visiblePinnedSessions = filteredPinnedSessions.filter(session => !snoozedIds.has(session.id) && !settledIds.has(session.id));
+  // Git facts go on rows people can see, not on threads tucked into a collapsed shelf.
+  const gitOwners = gitFactOwners([...visiblePinnedSessions, ...mainRecentSessions]);
+  const jumpIds = [
+    ...visiblePinnedSessions,
+    ...(showProjectFolders
+      ? groupedRecentProjects.flatMap(group => (normalizedQuery || !collapsedProjects.has(group.key) ? group.sessions : []))
+      : mainRecentSessions),
+  ].slice(0, THREAD_JUMP_LIMIT).map(session => session.id);
+  const jumpKey = jumpIds.join('\n');
+  const jumpAvailable = useThreadJumpAvailable();
+  const showJumpHints = useModifierHeld(!isCollapsed && jumpAvailable && jumpIds.length > 0);
+  const selectSessionRef = useRef(onSelectSession);
+  selectSessionRef.current = onSelectSession;
+  useEffect(() => {
+    if (isCollapsed || !jumpKey) return undefined;
+    return registerThreadJumpTargets(jumpKey.split('\n'), id => selectSessionRef.current?.(id));
+  }, [isCollapsed, jumpKey]);
 
   const activeProjectKey = groupedRecentProjects.find(group => group.sessions.some(session => session.id === activeSessionId))?.key;
   useLayoutEffect(() => {
@@ -397,6 +419,8 @@ export default function ThreadsSidebar({
 
   const renderCard = (session, _index, list = []) => {
     const path = sessionProjectPath(session);
+    const gitPath = gitOwners.get(session.id);
+    const jumpIndex = showJumpHints ? jumpIds.indexOf(session.id) : -1;
     return (
       <ThreadsSessionItem
         key={session.id}
@@ -414,6 +438,9 @@ export default function ThreadsSidebar({
         projectName={projectNames.get(path) || projectNameFromPath(session.thread?.projectPath || session.cwd)}
         branch={branches[session.cwd] ?? branches[session.thread?.projectPath] ?? null}
         isBusy={Boolean(sessionActivity?.[session.id]?.isBusy)}
+        busySince={sessionActivity?.[session.id]?.busySince || 0}
+        gitDetails={gitPath ? gitDetails[gitPath] || null : null}
+        jumpHint={jumpIndex >= 0 ? jumpIndex : null}
         isActive={session.id === activeSessionId}
         hasActivity={sessionActivity?.[session.id]?.needsAttention}
         onSelect={onSelectSession}
@@ -522,10 +549,10 @@ export default function ThreadsSidebar({
                 <span>{row.snippet || 'No saved messages yet.'}</span>
               </button>)}
             </section>}
-            {filteredPinnedSessions.some(session => !snoozedIds.has(session.id) && !settledIds.has(session.id)) && (
+            {visiblePinnedSessions.length > 0 && (
               <div className="pro-tree-section threads-pinned">
                 <div className="pro-section-title">Pinned</div>
-                {filteredPinnedSessions.filter(session => !snoozedIds.has(session.id) && !settledIds.has(session.id)).map(renderCard)}
+                {visiblePinnedSessions.map(renderCard)}
               </div>
             )}
 
@@ -575,7 +602,12 @@ export default function ThreadsSidebar({
               })}
               </> : mainRecentSessions.map((session, index) => renderCard(session, index, mainRecentSessions))}
               {!hasAnyThread && !sessionLoadError && sessionsLoading && <div className="pro-empty-state" role="status">Loading threads…</div>}
-              {!hasAnyThread && !sessionLoadError && !sessionsLoading && <div className="pro-empty-state">{normalizedQuery ? 'No matching thread names or projects' : projectFilter ? 'No matching threads' : 'No threads yet'}</div>}
+              {!hasAnyThread && !sessionLoadError && !sessionsLoading && (normalizedQuery || projectFilter || !(onOpenWorkspaceStart || onCreateSession)
+                ? <div className="pro-empty-state">{normalizedQuery ? 'No matching thread names or projects' : projectFilter ? 'No matching threads' : 'No threads yet'}</div>
+                : <div className="pro-empty-state threads-empty-start">
+                  <p>No threads yet</p>
+                  <button type="button" className="threads-empty-start-button" onClick={() => (onOpenWorkspaceStart || onCreateSession)?.()}>Start a thread</button>
+                </div>)}
             </div>
 
             {hasAnyShelf && (

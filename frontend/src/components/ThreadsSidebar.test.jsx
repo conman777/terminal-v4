@@ -4,6 +4,7 @@ import ThreadsSidebar from './ThreadsSidebar';
 import userEvent from '@testing-library/user-event';
 import { clearTokens, setUser } from '../utils/auth';
 import { setActiveEnvironment } from '../utils/remoteEnvironments';
+import { jumpToThread } from '../utils/threadJump';
 
 const toggleTheme = vi.fn();
 const downloadProjectArchiveMock = vi.fn();
@@ -480,6 +481,64 @@ describe('ThreadsSidebar', () => {
   it('shows empty state when no projects and no sessions', () => {
     render(<ThreadsSidebar {...buildProps({ projects: [], sessionsGroupedByProject: [], pinnedSessions: [], archivedSessions: [] })} />);
     expect(screen.getByText('No threads yet')).toBeInTheDocument();
+  });
+
+  it('offers to start the first thread from an empty sidebar, but not for a search that matched nothing', async () => {
+    const onOpenWorkspaceStart = vi.fn();
+    render(<ThreadsSidebar {...buildProps({ projects: [], sessionsGroupedByProject: [], pinnedSessions: [], archivedSessions: [], onOpenWorkspaceStart })} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Start a thread' }));
+    fireEvent.change(screen.getByLabelText('Search threads'), { target: { value: 'nothing here' } });
+    expect({ opened: onOpenWorkspaceStart.mock.calls.length, button: screen.queryByRole('button', { name: 'Start a thread' }) }).toEqual({ opened: 1, button: null });
+  });
+
+  it('shows a folder\'s changes and pull request once, on its most recently active thread', async () => {
+    const pullRequest = { number: 42, url: 'https://github.com/acme/app/pull/42', title: 'Ship it', state: 'OPEN', isDraft: false, checks: { passed: 1, failed: 0, pending: 0 } };
+    apiFetch.mockImplementation(async url => (url === '/api/workspace/git/branches'
+      ? { ok: true, json: async () => ({ branches: { 'C:\\repo': 'feat/rows' }, details: { 'C:\\repo': { diff: { files: 2, added: 9, removed: 3 }, pullRequest } } }) }
+      : { ok: true, json: async () => ({}) }));
+    const older = buildSession('session-old', 'Older thread', { updatedAt: '2026-03-01T00:00:00.000Z' });
+    const newer = buildSession('session-new', 'Newer thread', { updatedAt: '2026-03-06T00:00:00.000Z' });
+    render(<ThreadsSidebar {...buildProps({ sessionsGroupedByProject: [{ projectName: 'terminal v4', projectPath: 'C:\\repo', sessions: [older, newer] }], pinnedSessions: [], archivedSessions: [] })} />);
+    const chip = await screen.findByRole('link', { name: 'Pull request #42 is open: Ship it' });
+    const rowOf = name => screen.getByRole('button', { name: `Select ${name}` }).closest('.threads-session-item');
+    expect({
+      owner: rowOf('Newer thread').contains(chip),
+      ownerDiff: Boolean(rowOf('Newer thread').querySelector('[aria-label^="2 files with uncommitted changes"]')),
+      otherFacts: rowOf('Older thread').querySelectorAll('.thread-pr-chip, .thread-diff-counts').length,
+      href: chip.getAttribute('href'),
+    }).toEqual({ owner: true, ownerDiff: true, otherFacts: 0, href: pullRequest.url });
+    apiFetch.mockReset();
+  });
+
+  it('keeps git facts on visible rows rather than a thread tucked into the Working shelf', async () => {
+    apiFetch.mockImplementation(async url => (url === '/api/workspace/git/branches'
+      ? { ok: true, json: async () => ({ branches: { 'C:\\repo': 'feat' }, details: { 'C:\\repo': { diff: { files: 1, added: 1, removed: 0 }, pullRequest: null } } }) }
+      : { ok: true, json: async () => ({}) }));
+    const lifecycle = { supported: true, snoozed: false, requiresAttention: false };
+    const visible = buildSession('ss-visible', 'Visible thread', { updatedAt: '2026-03-01T00:00:00.000Z' });
+    const working = buildSession('ss-working', 'Background thread', { updatedAt: '2026-03-06T00:00:00.000Z', status: 'running', isBusy: true, threadLifecycle: lifecycle });
+    render(<ThreadsSidebar {...buildProps({ activeSessionId: null, sessionsGroupedByProject: [{ projectName: 'terminal v4', projectPath: 'C:\\repo', sessions: [visible, working] }], pinnedSessions: [], archivedSessions: [] })} />);
+    const diff = await screen.findByRole('img', { name: /1 file with uncommitted changes/ });
+    expect(diff.closest('.threads-session-item').dataset.threadId).toBe('ss-visible');
+    apiFetch.mockReset();
+  });
+
+  it('shows ⌘1–9 hints while ⌘ is held and jumps to threads in the order drawn', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    const props = buildProps();
+    render(<ThreadsSidebar {...props} />);
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Meta', metaKey: true })); vi.advanceTimersByTime(300); });
+    const hints = [...document.querySelectorAll('.thread-jump-hint')].map(hint => [hint.closest('.threads-session-item').dataset.threadId, hint.textContent]);
+    act(() => { window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Meta' })); });
+    const afterRelease = document.querySelectorAll('.thread-jump-hint').length;
+    act(() => { jumpToThread(1); });
+    vi.useRealTimers();
+    expect({ hints, afterRelease, selected: props.onSelectSession.mock.calls }).toEqual({
+      hints: [['session-3', '⌘1'], ['session-1', '⌘2'], ['session-2', '⌘3']],
+      afterRelease: 0,
+      selected: [['session-1']],
+    });
   });
 
   it('announces loading instead of claiming there are no threads while sessions load', () => {

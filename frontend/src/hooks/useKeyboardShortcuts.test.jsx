@@ -1,6 +1,7 @@
 import { renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useKeyboardShortcuts } from './useKeyboardShortcuts';
+import { registerThreadJumpTargets } from '../utils/threadJump';
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -80,5 +81,32 @@ describe('useKeyboardShortcuts', () => {
     rerender({ enabled: false });
     terminal.dispatchEvent(new KeyboardEvent('keydown', { key: 't', metaKey: true, bubbles: true, cancelable: true }));
     expect({ calls: onNewTerminal.mock.calls, events }).toEqual({ calls: [], events: [false, false, false] });
+  });
+  it('jumps to sidebar threads with Cmd+1-9 in a single pane, even while typing in the composer', () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    const select = vi.fn();
+    const onFocusPane = vi.fn();
+    const unregister = registerThreadJumpTargets(['a', 'b', 'c'], select);
+    const composer = document.createElement('textarea');
+    document.body.append(composer);
+    renderHook(() => useKeyboardShortcuts({ onFocusPane, paneCount: 1 }));
+    const prevented = ['3', '9'].map(key => {
+      const event = new KeyboardEvent('keydown', { key, metaKey: true, bubbles: true, cancelable: true });
+      composer.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    unregister();
+    expect({ selected: select.mock.calls, focused: onFocusPane.mock.calls, prevented }).toEqual({ selected: [['c']], focused: [], prevented: [true, false] });
+  });
+
+  it('leaves Cmd+digits to panes when several panes are open', () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    const select = vi.fn();
+    const onFocusPane = vi.fn();
+    const unregister = registerThreadJumpTargets(['a', 'b', 'c'], select);
+    renderHook(() => useKeyboardShortcuts({ onFocusPane, paneCount: 2 }));
+    for (const key of ['2', '3']) document.body.dispatchEvent(new KeyboardEvent('keydown', { key, metaKey: true, bubbles: true, cancelable: true }));
+    unregister();
+    expect({ selected: select.mock.calls, focused: onFocusPane.mock.calls }).toEqual({ selected: [], focused: [[1]] });
   });
 });

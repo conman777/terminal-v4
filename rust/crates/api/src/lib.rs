@@ -83,6 +83,7 @@ mod workspace_git;
 mod workspace_proposals;
 mod workspace_pull_request;
 mod workspace_rewind;
+mod workspace_row_summary;
 mod workspace_skills;
 pub mod workspace_tasks;
 mod worktree_setup;
