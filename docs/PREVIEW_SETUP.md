@@ -62,7 +62,8 @@ content rewriting to ensure resources load correctly.
 
 ## Environment Settings
 
-Set a resolvable subdomain base in `backend/.env`:
+Set a resolvable subdomain base in the environment of the Rust API process (the
+shell that launches it, or `server.env` for the Mac app):
 
 ```
 PREVIEW_SUBDOMAIN_BASES=127.0.0.1.nip.io,lvh.me,localhost
@@ -85,7 +86,7 @@ localStorage, so the preview URL generator can pick the right host.
 2. **White/blank iframe with ERR_CONTENT_DECODING_FAILED**
    - Usually caused by content-encoding header mismatch in proxy.
    - The proxy now strips `content-encoding` header since fetch() auto-decompresses.
-   - If this occurs, restart the backend: `~/terminal-v4/restart.sh`
+   - If this occurs, restart the API server (`restart.sh` on a Linux host; see "Restarting the Server" in `CLAUDE.md` for the Mac app)
 
 3. **React error #321 / duplicate bundle**
    - Caused by cache-busting JS module URLs.

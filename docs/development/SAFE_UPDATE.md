@@ -67,7 +67,7 @@ served asset hashes separately and record all three before and after an update.
    get around it.
 2. Stop the old process fully before the new one starts. Ports alone do not protect
    the data dir (Node 3020 and Rust 3030 can open the same files).
-3. Backend and frontend ship as a pair: build both from the same commit, record it.
+3. The Rust API and the frontend ship as a pair: build both from the same commit, record it.
 4. Do not edit the preview-system files without explicit permission (CLAUDE.md).
 
 The current Unix backend can automatically dispatch a locally authorized
@@ -106,9 +106,7 @@ curl -s http://127.0.0.1:3020/api/health
 Build in a separate worktree/copy so the live `dist/` is untouched until cutover.
 
 ```bash
-# Node backend: legacy-peer-deps is required (the npm resolver crashes on the canvas peer)
-cd backend && npm install --legacy-peer-deps && npm run build
-cd ../frontend && npm install --legacy-peer-deps && npm run build   # if the same resolver error appears
+(cd frontend && npm install && npm run build)   # add --legacy-peer-deps if npm's resolver errors on peers
 # Rust (app / gateway-backed server): needs a recent toolchain; 1.99.1 works,
 # roughly >=1.95 is needed (atomic_try_update)
 RUSTUP_TOOLCHAIN=1.99.1 cargo build --release -p terminal-v4-api --manifest-path rust/Cargo.toml
@@ -128,15 +126,14 @@ ls -la "$HOME/terminal-v4-backup-$STAMP"
 cat "$DATA/workspace-tasks/worker-protocol.json" 2>/dev/null   # note protocol marker
 ```
 
-Also keep the old `backend/dist`, `frontend/dist` and (for Rust) the old
-`terminal-v4-api` binary: `cp -Rp frontend/dist frontend/dist.prev-$STAMP`, etc.
+Also keep the old `frontend/dist` and the old `terminal-v4-api` binary: `cp -Rp frontend/dist frontend/dist.prev-$STAMP`, etc.
 Back up `vault-encryption.key` (or keep `VAULT_ENCRYPTION_KEY`) with the data, or stored
 secrets become unreadable. Keep the same `JWT_SECRET`/env so sessions survive.
 
 ### 3. Stop old, then start new
 
 ```bash
-kill <PID of node dist/index.js>   # SIGTERM, wait until the port is free
+kill <PID of terminal-v4-api>   # SIGTERM, wait until the port is free (a leftover legacy `node dist/index.js` from backend/ is stopped the same way)
 lsof -nP -iTCP:3020 -sTCP:LISTEN   # must print nothing
 ```
 Quit the Tauri app too if it shares `$DATA`. Only then swap in the new `dist/`
@@ -164,7 +161,7 @@ Then sign in, open an existing session/notes and confirm prior data is present.
 
 ## Not verifiable from this machine / by this check
 
-- Whether the served `frontend/dist` and `backend/dist` correspond to master, the branch
+- Whether the served `frontend/dist` and `backend/dist` (legacy Node build) correspond to master, the branch
   HEAD, or the dirty working tree (no build provenance recorded; only hashes compared
   with on-disk `dist/`).
 - `tailscale` CLI is not on PATH here: Serve/Funnel config, tailnet ACLs, who else can

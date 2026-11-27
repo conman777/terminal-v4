@@ -1,10 +1,8 @@
 #!/bin/bash
 # Restart the terminal-v4 backend with minimal downtime
 #
-# ROLLBACK: To revert to Node backend:
-#   cd ~/terminal-v4/backend && npm run build
-#   Update systemd ExecStart to: node /home/<user>/terminal-v4/backend/dist/index.js
-#   sudo systemctl restart terminal-v4.service
+# ROLLBACK: check out the previous commit and run this script again. The Node
+# server in backend/ is legacy and is no longer a supported fallback.
 
 set -e
 
