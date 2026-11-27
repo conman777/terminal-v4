@@ -14,10 +14,9 @@ fn screenshots_dir(owner: &str) -> PathBuf {
     let dir = std::env::var("SCREENSHOT_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
-            std::env::var("HOME")
-                .or_else(|_| std::env::var("USERPROFILE"))
-                .map(|h| PathBuf::from(h).join(".terminal-v4-screenshots"))
-                .unwrap_or_else(|_| PathBuf::from(".terminal-v4-screenshots"))
+            terminal_v4_core::home_dir()
+                .map(|h| h.join(".terminal-v4-screenshots"))
+                .unwrap_or_else(|| PathBuf::from(".terminal-v4-screenshots"))
         });
     let dir = dir
         .join("owners")
@@ -30,10 +29,9 @@ fn recordings_dir(owner: &str) -> PathBuf {
     let dir = std::env::var("RECORDING_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
-            std::env::var("HOME")
-                .or_else(|_| std::env::var("USERPROFILE"))
-                .map(|h| PathBuf::from(h).join(".terminal-v4-recordings"))
-                .unwrap_or_else(|_| PathBuf::from(".terminal-v4-recordings"))
+            terminal_v4_core::home_dir()
+                .map(|h| h.join(".terminal-v4-recordings"))
+                .unwrap_or_else(|| PathBuf::from(".terminal-v4-recordings"))
         });
     let dir = dir
         .join("owners")

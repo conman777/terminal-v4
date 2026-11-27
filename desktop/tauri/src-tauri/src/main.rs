@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::env;
 use std::ffi::OsString;
 use std::io::{Error, ErrorKind, Read, Result, Write};
@@ -8,6 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
 const DESKTOP_LOOPBACK_HOST: &str = "127.0.0.1";
@@ -20,6 +25,8 @@ const RESTART_DELAY_MAX: Duration = Duration::from_secs(30);
 const HEALTHY_UPTIME: Duration = Duration::from_secs(60);
 const BACKEND_WAIT_TIMEOUT: Duration = Duration::from_secs(20);
 const BACKEND_POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// Only used when the platform cannot block on a child's exit.
+const FALLBACK_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Processes the app owns, like T3 Code's desktop app: the API server and the Tailscale phone gateway.
 struct BackendProcess {
@@ -28,8 +35,85 @@ struct BackendProcess {
     stopping: AtomicBool,
 }
 
+/// True while the window is hidden, so a page that reloads in the meantime is told again.
+static WINDOW_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// Set once the Windows tray icon exists.
+static TRAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
+
+/// Closing the window only hides it when there is a way to bring it back: the macOS dock icon,
+/// or the Windows tray icon. Without the tray icon, closing the window quits the app.
+fn close_hides_window(windows: bool, tray_available: bool) -> bool {
+    !windows || tray_available
+}
+
+/// The page (see `frontend/src/utils/desktopVisibility.js`) turns this into a hidden-tab state.
+fn visibility_script(visible: bool) -> String {
+    format!("window.__v4DesktopVisibility && window.__v4DesktopVisibility({visible});")
+}
+
+/// The one way the window is shown or hidden: the close button, the macOS dock icon and the
+/// Windows tray icon all come through here, so the page always learns about it.
+fn set_window_visible<R: tauri::Runtime>(app: &AppHandle<R>, visible: bool) {
+    WINDOW_HIDDEN.store(!visible, Ordering::SeqCst);
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if visible {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    } else {
+        let _ = window.hide();
+    }
+    let _ = window.eval(visibility_script(visible));
+}
+
+/// Windows has no dock icon to reopen the hidden window from, so it gets a tray icon.
+fn build_tray<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", "Show V4", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit V4", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let mut tray = TrayIconBuilder::with_id("main")
+        .tooltip("V4")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "show" => set_window_visible(app, true),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                set_window_visible(tray.app_handle(), true);
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    TRAY_AVAILABLE.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
 fn io_error(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::Other, message.into())
+}
+
+/// Keeps a child process from opening its own console window on Windows (no-op elsewhere).
+fn hide_console(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
 }
 
 fn parse_env_file(contents: &str) -> Vec<(String, String)> {
@@ -213,6 +297,7 @@ fn spawn_backend<R: tauri::Runtime>(app_handle: &AppHandle<R>) -> Result<Child> 
 
     eprintln!("[tauri] Starting Rust backend: {}", rust_bin.display());
     let mut command = Command::new(&rust_bin);
+    hide_console(&mut command);
     for (key, value) in &backend_env {
         if env::var_os(key).is_none() {
             command.env(key, value);
@@ -586,9 +671,120 @@ fn store_child_unless_stopping(
     }
 }
 
+/// Blocks until a child process exits without polling. On Unix it waits with `WNOWAIT`, so the
+/// child stays unreaped and `Child::try_wait` (or `stop_backend`) still collects its status.
+struct ExitWatch {
+    #[cfg(unix)]
+    pid: u32,
+    #[cfg(windows)]
+    handle: *mut std::ffi::c_void,
+}
+
+#[cfg(unix)]
+impl ExitWatch {
+    fn new(pid: u32) -> Option<Self> {
+        Some(Self { pid })
+    }
+
+    /// True once the child exited; false when it cannot be waited on (e.g. already reaped).
+    fn wait(self) -> bool {
+        loop {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let result = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    self.pid as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            };
+            if result == 0 {
+                return true;
+            }
+            if Error::last_os_error().kind() != ErrorKind::Interrupted {
+                return false;
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+mod win32 {
+    use std::ffi::c_void;
+    pub const SYNCHRONIZE: u32 = 0x0010_0000;
+    pub const INFINITE: u32 = 0xFFFF_FFFF;
+    pub const WAIT_OBJECT_0: u32 = 0;
+    #[link(name = "kernel32")]
+    extern "system" {
+        pub fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        pub fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+        pub fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+}
+
+#[cfg(windows)]
+impl ExitWatch {
+    /// Call while the `Child` is still held, so the process id cannot have been reused.
+    fn new(pid: u32) -> Option<Self> {
+        let handle = unsafe { win32::OpenProcess(win32::SYNCHRONIZE, 0, pid) };
+        (!handle.is_null()).then_some(Self { handle })
+    }
+
+    fn wait(self) -> bool {
+        unsafe { win32::WaitForSingleObject(self.handle, win32::INFINITE) == win32::WAIT_OBJECT_0 }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ExitWatch {
+    fn drop(&mut self) {
+        unsafe {
+            win32::CloseHandle(self.handle);
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+impl ExitWatch {
+    fn new(_pid: u32) -> Option<Self> {
+        None
+    }
+
+    fn wait(self) -> bool {
+        false
+    }
+}
+
 /// Waits 1, 2, 4… seconds (at most 30) between restarts after repeated failures.
 fn restart_delay(failures: u32) -> Duration {
     Duration::from_secs(1u64 << failures.min(5)).min(RESTART_DELAY_MAX)
+}
+
+/// Blocks until the process in `slot` has exited or been taken out of it. Returns false when the
+/// app is stopping (or the slot is unusable), so the supervisor should end instead of restarting.
+fn wait_until_exited(stopping: &AtomicBool, slot: &Mutex<Option<Child>>) -> bool {
+    loop {
+        if stopping.load(Ordering::SeqCst) {
+            return false;
+        }
+        let watch = match slot.lock() {
+            Ok(mut guard) => match guard.as_mut() {
+                Some(child) => match child.try_wait() {
+                    Ok(None) => Some(ExitWatch::new(child.id())),
+                    _ => None,
+                },
+                None => None,
+            },
+            Err(_) => return false,
+        };
+        let Some(watch) = watch else {
+            return true;
+        };
+        // Blocks until the child exits; `stop_backend` also ends the wait by stopping it.
+        if !watch.is_some_and(ExitWatch::wait) {
+            std::thread::sleep(FALLBACK_POLL_INTERVAL);
+        }
+    }
 }
 
 /// Restarts a process whenever it exits until the app quits, backing off while it keeps failing.
@@ -603,21 +799,8 @@ fn keep_running<R: tauri::Runtime>(
         loop {
             let state = app.state::<BackendProcess>();
             let watching_since = Instant::now();
-            loop {
-                if state.stopping.load(Ordering::SeqCst) {
-                    return;
-                }
-                let exited = match slot(&state).lock() {
-                    Ok(mut guard) => match guard.as_mut() {
-                        Some(child) => !matches!(child.try_wait(), Ok(None)),
-                        None => true,
-                    },
-                    Err(_) => return,
-                };
-                if exited {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(500));
+            if !wait_until_exited(&state.stopping, slot(&state)) {
+                return;
             }
             if watching_since.elapsed() >= HEALTHY_UPTIME {
                 failures = 0;
@@ -695,14 +878,24 @@ fn gateway_settings(
     })
 }
 
+/// Where the Tailscale app installs its CLI; `tailscale` on the PATH is the fallback.
+fn tailscale_cli_locations() -> Vec<PathBuf> {
+    if cfg!(windows) {
+        vec![PathBuf::from(r"C:\Program Files\Tailscale\tailscale.exe")]
+    } else {
+        vec![PathBuf::from(
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        )]
+    }
+}
+
 fn tailscale_json(args: &[&str]) -> Option<serde_json::Value> {
-    let cli = [
-        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
-        "tailscale",
-    ]
-    .into_iter()
-    .find(|candidate| !candidate.starts_with('/') || Path::new(candidate).is_file())?;
-    let output = Command::new(cli)
+    let cli = tailscale_cli_locations()
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| PathBuf::from("tailscale"));
+    let mut command = Command::new(cli);
+    let output = hide_console(&mut command)
         .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -753,7 +946,8 @@ fn spawn_gateway<R: tauri::Runtime>(app_handle: &AppHandle<R>) -> Result<Child> 
     .ok_or_else(|| io_error("Bundled Node runtime not found for the Tailscale gateway"))?;
     let script = script.ok_or_else(|| io_error("Tailscale gateway script not found"))?;
     eprintln!("[tauri] Starting Tailscale gateway for {}", settings.origin);
-    Command::new(node)
+    let mut command = Command::new(node);
+    hide_console(&mut command)
         .arg(script)
         .env("TAILSCALE_ALLOWED_LOGIN", settings.allowed_login)
         .env("TAILSCALE_EXTERNAL_HOST", settings.external_host)
@@ -799,8 +993,18 @@ fn main() {
             gateway: Mutex::new(None),
             stopping: AtomicBool::new(false),
         })
+        .on_page_load(|webview, payload| {
+            if matches!(payload.event(), PageLoadEvent::Finished) && WINDOW_HIDDEN.load(Ordering::SeqCst) {
+                let _ = webview.eval(visibility_script(false));
+            }
+        })
         .setup(|app| {
             let app_handle = app.handle().clone();
+            if cfg!(windows) {
+                if let Err(error) = build_tray(app) {
+                    eprintln!("[tauri] The tray icon could not be created: {error}");
+                }
+            }
             if desktop_backend_mode(env::var("TERMINAL_V4_BACKEND_MODE").ok().as_deref())? {
                 wait_for_backend()?;
                 eprintln!("[tauri] Attached to existing backend; desktop exit leaves it running");
@@ -844,8 +1048,10 @@ fn main() {
         // Like T3 Code: closing the window keeps the app (and its server) running until you quit.
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+                if close_hides_window(cfg!(windows), TRAY_AVAILABLE.load(Ordering::SeqCst)) {
+                    api.prevent_close();
+                    set_window_visible(window.app_handle(), false);
+                }
             }
         })
         .build(tauri::generate_context!())
@@ -856,12 +1062,7 @@ fn main() {
                 stop_backend(&state);
             }
             #[cfg(target_os = "macos")]
-            RunEvent::Reopen { .. } => {
-                if let Some(window) = app_handle.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-            }
+            RunEvent::Reopen { .. } => set_window_visible(app_handle, true),
             _ => {}
         });
 }
@@ -1144,6 +1345,112 @@ mod tests {
         assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
+    #[cfg(unix)]
+    #[test]
+    fn exit_watch_blocks_until_the_child_exits_and_leaves_it_reapable() {
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 0.6"])
+            .spawn()
+            .unwrap();
+        let started = std::time::Instant::now();
+        let watch = super::ExitWatch::new(child.id()).unwrap();
+        assert!(watch.wait());
+        let blocked_for = started.elapsed();
+        let status = child.try_wait().unwrap();
+        assert_eq!(
+            (
+                blocked_for >= std::time::Duration::from_millis(500),
+                status.map(|s| s.code())
+            ),
+            (true, Some(Some(0)))
+        );
+    }
+
+    #[test]
+    fn closing_the_window_quits_on_windows_when_the_tray_icon_failed() {
+        assert_eq!(
+            [
+                super::close_hides_window(false, false),
+                super::close_hides_window(true, true),
+                super::close_hides_window(true, false),
+            ],
+            [true, true, false]
+        );
+    }
+
+    #[test]
+    fn the_page_is_told_whether_the_window_is_visible() {
+        assert_eq!(
+            [
+                super::visibility_script(false),
+                super::visibility_script(true)
+            ],
+            [
+                "window.__v4DesktopVisibility && window.__v4DesktopVisibility(false);",
+                "window.__v4DesktopVisibility && window.__v4DesktopVisibility(true);",
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn supervisor_wait_ends_when_the_child_exits_and_when_it_is_stopped() {
+        use std::process::{Command, Stdio};
+        let spawn = |seconds: &str| {
+            Command::new("sleep")
+                .arg(seconds)
+                .stdin(Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let running = AtomicBool::new(false);
+
+        let exits_by_itself = Mutex::new(Some(spawn("0.5")));
+        let started = std::time::Instant::now();
+        let by_itself = super::wait_until_exited(&running, &exits_by_itself);
+        let waited_for_exit = started.elapsed() >= std::time::Duration::from_millis(400);
+
+        let stopped_slot = Mutex::new(Some(spawn("30")));
+        let stopping = AtomicBool::new(false);
+        let (stopped_early, by_stop) = std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| super::wait_until_exited(&stopping, &stopped_slot));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+            let mut child = stopped_slot.lock().unwrap().take().unwrap();
+            let started = std::time::Instant::now();
+            super::stop_backend_child(&mut child);
+            (
+                started.elapsed() < std::time::Duration::from_secs(5),
+                waiter.join().unwrap(),
+            )
+        });
+        let _ = exits_by_itself
+            .lock()
+            .unwrap()
+            .take()
+            .map(|mut child| child.wait());
+
+        assert_eq!(
+            (by_itself, waited_for_exit, stopped_early, by_stop),
+            (true, true, true, false)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exit_watch_returns_at_once_for_a_child_that_was_already_reaped() {
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        let started = std::time::Instant::now();
+        let waited = super::ExitWatch::new(pid).map(super::ExitWatch::wait);
+        assert!(started.elapsed() < std::time::Duration::from_millis(200));
+        assert_ne!(waited, Some(true));
+    }
+
     use std::ffi::OsString;
 
     #[test]

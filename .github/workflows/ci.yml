@@ -40,6 +40,7 @@ jobs:
       - run: npm --prefix frontend ci
       - run: npm run test:browser-runtime
       - run: npm run test:providers
+      - run: npm run test:desktop-resources
       - run: npm run test:local-dev
       - run: npm run frontend:test
       - run: npm run frontend:build
@@ -120,6 +121,49 @@ jobs:
         continue-on-error: true
         run: npm run rust:clippy
       - run: npm run rust:test
+
+  rust-platforms:
+    name: Rust check on ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    # Windows has never been built in CI before: report it without blocking until it is green.
+    # TODO: make Windows blocking once the first runs are clean.
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+          - name: Windows
+            os: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rust
+            desktop/tauri/src-tauri
+      - name: Check the API server (including its tests)
+        run: cargo check -p terminal-v4-api --tests --manifest-path rust/Cargo.toml
+      - name: Test the platform-neutral core crate
+        run: cargo test -p terminal-v4-core --manifest-path rust/Cargo.toml
+      # The desktop app's build script insists that every bundled resource exists, so give it
+      # empty stand-ins: this job only type-checks and unit-tests the app, it does not package it.
+      - name: Create stand-ins for the desktop bundle resources
+        run: |
+          mkdir -p frontend/dist desktop/tauri/src-tauri/resources/node_modules .runtime/browser rust/target/release
+          touch frontend/dist/index.html .runtime/browser/stub rust/target/release/terminal-v4-api rust/target/release/terminal-v4-api.exe
+      - name: Check the desktop app
+        run: cargo check --all-targets --manifest-path desktop/tauri/src-tauri/Cargo.toml
+      - name: Test the desktop app
+        run: cargo test --manifest-path desktop/tauri/src-tauri/Cargo.toml
 
   e2e-isolated:
     name: E2E against an isolated server (manual)

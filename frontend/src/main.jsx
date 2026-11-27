@@ -4,6 +4,7 @@ import ReactDOM from 'react-dom/client';
 import { isWebContainerRoute } from './utils/webcontainerWindow';
 import { installBuildFreshnessReloader } from './utils/buildFreshness';
 import { enableComposerDraftSync } from './utils/composerDraftSync';
+import { installDesktopVisibility } from './utils/desktopVisibility';
 import './styles.css';
 import './WorkspaceUI.css';
 
@@ -16,6 +17,7 @@ if (isWebContainerRoute(window.location.pathname)) {
   }).catch(() => root.render(<main className="startup-recovery" role="alert"><h2>Unable to open the preview workspace</h2><p>Reload this window to try again, or return to your workspace.</p><button type="button" className="btn-primary" onClick={() => window.location.reload()}>Reload</button><a href="/">Return to workspace</a></main>));
 } else {
   enableComposerDraftSync();
+  installDesktopVisibility();
   if (!import.meta.env.DEV) {
     installBuildFreshnessReloader();
     // Push notifications and home-screen install; the worker never caches.

@@ -68,8 +68,8 @@ pub(crate) fn launch_command(editor: &Editor, folder: &Path) -> (String, Vec<Str
 
 fn host_app_roots() -> Vec<PathBuf> {
     let mut roots = vec![PathBuf::from("/Applications")];
-    if let Some(home) = std::env::var_os("HOME") {
-        roots.push(PathBuf::from(home).join("Applications"));
+    if let Some(home) = terminal_v4_core::home_dir() {
+        roots.push(home.join("Applications"));
     }
     roots
 }
