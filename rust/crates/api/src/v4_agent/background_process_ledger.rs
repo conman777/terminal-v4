@@ -1081,6 +1081,7 @@ impl Ledger {
             .map(|removed| removed == 1)
             .map_err(|_| "Cannot acknowledge background completion".into())
     }
+    #[cfg(test)]
     /// Atomically reads and removes up to `limit` markers in order.
     pub(super) fn drain_completions(
         &self,

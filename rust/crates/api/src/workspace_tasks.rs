@@ -4255,7 +4255,7 @@ async fn list(
             })
         })
         .collect();
-    tasks.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+    tasks.sort_by_key(|task| std::cmp::Reverse(task.created_at));
     let schedules = schedules_with_outcomes
         .into_iter()
         .filter(|schedule| {

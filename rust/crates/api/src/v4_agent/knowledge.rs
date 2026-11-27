@@ -427,7 +427,7 @@ fn recall_with_budget(
             break;
         }
     }
-    rows.sort_by(|left, right| right.0.cmp(&left.0));
+    rows.sort_by_key(|row| std::cmp::Reverse(row.0));
     let window_revision = revision.map(|hash| hex::encode(hash.finalize()));
     if input
         .window_revision

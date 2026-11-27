@@ -637,6 +637,7 @@ impl BackgroundProcesses {
         self.ledger.acknowledge_completion(seq)
     }
 
+    #[cfg(test)]
     /// Atomically takes up to one page of markers; each is returned once.
     pub(crate) fn drain_pending_completions(&self) -> Result<Vec<BackgroundCompletion>, String> {
         self.ledger.drain_completions(COMPLETION_PAGE)

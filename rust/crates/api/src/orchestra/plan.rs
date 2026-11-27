@@ -317,7 +317,7 @@ pub(crate) fn started_plan(events: &[StructuredSessionEvent]) -> Result<TeamPlan
         let Some(card) = cards(text)
             .into_iter()
             .filter(|card| MAIN_CARDS.iter().any(|kind| card["type"] == *kind))
-            .last()
+            .next_back()
         else {
             continue;
         };

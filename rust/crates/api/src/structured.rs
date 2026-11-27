@@ -996,7 +996,8 @@ impl StructuredSessionManager {
         }
         let ids: Vec<_> = pending
             .iter()
-            .filter_map(|(id, permission)| (permission.owner == owner).then(|| id.clone()))
+            .filter(|(_, permission)| permission.owner == owner)
+            .map(|(id, _)| id.clone())
             .collect();
         for id in ids {
             if let Some(permission) = pending.remove(&id) {

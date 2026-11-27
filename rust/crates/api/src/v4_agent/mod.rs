@@ -1175,9 +1175,7 @@ async fn turn_with_interaction(
             ))
             .await;
         flush_compaction_events(context, &mut events, announced).await?;
-        if let Err(error) = compact_result {
-            return Err(error);
-        }
+        compact_result?;
         let images = protocol::image_inputs(&session.history);
         let mut hydrated =
             artifacts::hydrate_history(data, owner, &workspace, &session.id, &images)?.into_iter();

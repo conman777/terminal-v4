@@ -1,3 +1,6 @@
+// async_trait expands `#[must_use]` onto trait methods that already return a must-use `Result`.
+#![allow(clippy::double_must_use)]
+
 mod agent_browser;
 mod agent_catalog;
 mod agent_mcp;

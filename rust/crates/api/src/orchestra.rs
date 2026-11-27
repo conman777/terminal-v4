@@ -381,19 +381,19 @@ impl Coordinator {
                     }
                 }
                 Step::Merge(index) => self.merge_task(handle, &current, index).await,
-                Step::Report => match {
+                Step::Report => {
                     watchers
                         .watch(self, handle, &current.owner, &current.lead_id)
                         .await;
-                    self.report(handle, &current).await
-                } {
-                    Ok(true) => Ok(()),
-                    Ok(false) => {
-                        wait(handle, RECHECK).await;
-                        Ok(())
+                    match self.report(handle, &current).await {
+                        Ok(true) => Ok(()),
+                        Ok(false) => {
+                            wait(handle, RECHECK).await;
+                            Ok(())
+                        }
+                        Err(error) => Err(error),
                     }
-                    Err(error) => Err(error),
-                },
+                }
             };
             if let Err(error) = result {
                 tracing::warn!(%error, run = %current.id, "Team run step will be retried");

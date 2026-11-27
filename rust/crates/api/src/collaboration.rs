@@ -96,7 +96,7 @@ fn owner(state: &AppState, headers: &HeaderMap) -> Result<AuthenticatedUser, Api
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .ok_or_else(denied)?;
-    crate::auth::authenticate_local_token(&state, credential).map_err(|_| denied())
+    crate::auth::authenticate_local_token(state, credential).map_err(|_| denied())
 }
 fn workspace(value: &str) -> Result<String, ApiError> {
     let path = std::fs::canonicalize(value)

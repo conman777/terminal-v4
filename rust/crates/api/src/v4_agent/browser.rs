@@ -2265,20 +2265,20 @@ impl BrowserClient {
             self.execute_reviewed_document_inner(name, input, review, lease)
                 .await
         };
-        if result.is_err()
-            && self.browser.as_ref().is_some_and(|browser| {
+        if let Err(failure) = &result {
+            let connection_lost = self.browser.as_ref().is_some_and(|browser| {
                 !browser.retiring
                     && browser
                         .cdp
                         .as_ref()
                         .is_some_and(|cdp| cdp.failed.load(Ordering::Acquire))
-            })
-        {
-            if let Err(cleanup) = self.close().await {
-                return Err(format!(
-                    "{}; browser cleanup is unconfirmed: {cleanup}",
-                    result.unwrap_err()
-                ));
+            });
+            if connection_lost {
+                if let Err(cleanup) = self.close().await {
+                    return Err(format!(
+                        "{failure}; browser cleanup is unconfirmed: {cleanup}"
+                    ));
+                }
             }
         }
         result
@@ -2626,20 +2626,20 @@ impl BrowserClient {
         let result = self
             .dispatch_inner(name, input, approved, gate, mouse_guard, cancellation)
             .await;
-        if result.is_err()
-            && self.browser.as_ref().is_some_and(|browser| {
+        if let Err(failure) = &result {
+            let connection_lost = self.browser.as_ref().is_some_and(|browser| {
                 !browser.retiring
                     && browser
                         .cdp
                         .as_ref()
                         .is_some_and(|cdp| cdp.failed.load(Ordering::Acquire))
-            })
-        {
-            if let Err(cleanup) = self.close().await {
-                return Err(format!(
-                    "{}; browser cleanup is unconfirmed: {cleanup}",
-                    result.unwrap_err()
-                ));
+            });
+            if connection_lost {
+                if let Err(cleanup) = self.close().await {
+                    return Err(format!(
+                        "{failure}; browser cleanup is unconfirmed: {cleanup}"
+                    ));
+                }
             }
         }
         result

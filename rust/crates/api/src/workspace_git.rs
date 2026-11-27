@@ -1206,6 +1206,7 @@ async fn create_worktree_stages(
     // Serialization assumes a stable private data directory; older servers do not acquire this lock.
     let lock = std::fs::OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(root.join("worktree-creation.lock"))
@@ -1586,6 +1587,7 @@ async fn discard_unfinished_worktree(
     let root = storage_root(data_dir, user_id, &repo).await?;
     let lock = std::fs::OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(root.join("worktree-creation.lock"))

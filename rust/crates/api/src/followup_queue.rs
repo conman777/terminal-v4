@@ -481,6 +481,7 @@ impl QueueStore {
         let _root_guard = self.try_lock_storage_root()?;
         Ok(self.load_locked_checked(scope, Some(check))?.1.queue)
     }
+    #[cfg(test)]
     pub(crate) fn mutate(
         &self,
         scope: &QueueScope,
@@ -513,6 +514,7 @@ impl QueueStore {
         )
     }
 
+    #[cfg(test)]
     /// Authority is captured only from an authenticated local access token. The
     /// caller must bind `incarnation` to the owned live session under its actor gate.
     pub(crate) fn mutate_authorized(
@@ -525,6 +527,7 @@ impl QueueStore {
         self.mutate_authorized_checked(scope, incarnation, mutation, authority, &|| Ok(()))
     }
 
+    #[cfg(test)]
     pub(crate) fn mutate_authorized_checked(
         &self,
         scope: &QueueScope,
@@ -1286,6 +1289,7 @@ impl QueueStore {
         Ok(Some(reservation))
     }
 
+    #[cfg(test)]
     /// Verification is only evidence of the original credential binding. The
     /// caller must still check current revocation and canonical admission under
     /// the live parent session's gate immediately before dispatch.

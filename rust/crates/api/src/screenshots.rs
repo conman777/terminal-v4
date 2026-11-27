@@ -355,10 +355,10 @@ fn validate_capture_filename(filename: &str) -> Result<(), String> {
 }
 
 fn validate_viewport(width: u32, height: u32) -> Result<(), String> {
-    if width < 320 || width > 3840 {
+    if !(320..=3840).contains(&width) {
         return Err(format!("Width {width} out of range 320-3840"));
     }
-    if height < 240 || height > 2160 {
+    if !(240..=2160).contains(&height) {
         return Err(format!("Height {height} out of range 240-2160"));
     }
     Ok(())

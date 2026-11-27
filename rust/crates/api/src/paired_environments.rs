@@ -536,7 +536,7 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
         .strip_prefix("Bearer ")
 }
 fn local_user(state: &AppState, token: &str) -> Result<AuthenticatedUser, ApiError> {
-    crate::auth::authenticate_local_token(&state, token).map_err(|_| unauthorized())
+    crate::auth::authenticate_local_token(state, token).map_err(|_| unauthorized())
 }
 fn client() -> Result<reqwest::Client, ApiError> {
     reqwest::Client::builder()

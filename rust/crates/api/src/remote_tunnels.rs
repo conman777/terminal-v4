@@ -118,7 +118,7 @@ fn direct_owner(
     user: &AuthenticatedUser,
 ) -> Result<String, ApiError> {
     let token = bearer(headers)?;
-    let actual = crate::auth::authenticate_local_token(&state, &token).map_err(|_| ApiError {
+    let actual = crate::auth::authenticate_local_token(state, &token).map_err(|_| ApiError {
         status: StatusCode::FORBIDDEN,
         message: "Manage tunnels from the home server with a direct login".into(),
     })?;
