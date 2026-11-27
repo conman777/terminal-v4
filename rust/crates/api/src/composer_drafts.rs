@@ -159,6 +159,12 @@ fn evict_oldest(directory: &Path, keep: &Path) {
     }
 }
 
+/// Typing saves the draft many times a minute and the rename keeps each file
+/// whole, so only a draft that records a send in flight pays for a flush.
+fn requires_fsync(stored: &Stored) -> bool {
+    stored.pending.is_some()
+}
+
 fn save(data: &Path, stored: &Stored) -> Result<(), Failure> {
     let directory = owner_directory(data, &stored.owner);
     std::fs::create_dir_all(&directory)
@@ -179,7 +185,13 @@ fn save(data: &Path, stored: &Stored) -> Result<(), Failure> {
         .map_err(|_| Failure::Storage("Cannot prepare draft"))?;
     temporary
         .write_all(&bytes)
-        .and_then(|_| temporary.as_file().sync_all())
+        .and_then(|_| {
+            if requires_fsync(stored) {
+                temporary.as_file().sync_all()
+            } else {
+                Ok(())
+            }
+        })
         .map_err(|_| Failure::Storage("Cannot save draft"))?;
     temporary
         .persist(target)
@@ -331,6 +343,18 @@ mod tests {
     use axum::{body::Body, http::Request, middleware};
     use terminal_v4_core::AppConfig;
     use tower::ServiceExt;
+
+    #[test]
+    fn only_a_draft_with_a_send_in_flight_is_flushed_to_disk() {
+        let mut stored = fresh("owner", "session");
+        let plain = requires_fsync(&stored);
+        stored.pending = Some(Pending {
+            request_id: "00000000-0000-4000-8000-000000000001".into(),
+            text: "half typed".into(),
+            draft_revision: None,
+        });
+        assert_eq!((plain, requires_fsync(&stored)), (false, true));
+    }
 
     const SESSION: &str = "structured-1234";
     const REQUEST: &str = "6f1f3a8e-2c4b-4d6a-9e1f-0a1b2c3d4e5f";
