@@ -272,10 +272,6 @@
 }
 
 /* ── Streaming cursor ── */
-.chat-cursor {
-  animation: chat-blink 1s step-end infinite;
-  margin-left: 1px;
-}
 
 @keyframes chat-blink {
   0%, 100% { opacity: 1; }
