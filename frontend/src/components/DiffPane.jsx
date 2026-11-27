@@ -1,15 +1,17 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { List } from 'react-window';
 import { apiGet } from '../utils/api';
 import { DiffView } from './DiffView';
 import './DiffPane.css';
 
 const LAYOUT_KEY = 'tv4DiffLayout';
+const NARROW_LAYOUT_KEY = 'tv4DiffLayoutNarrow';
+const NARROW_PANE_WIDTH = 760;
 const VIRTUAL_FILE_THRESHOLD = 200;
 const FILE_ROW_HEIGHT = 34;
 const STATUS_WORDS = { M: 'modified', A: 'added', D: 'deleted', '?': 'new', R: 'renamed', T: 'type changed', C: 'copied', U: 'unmerged' };
 
-function savedLayout() { try { return localStorage.getItem(LAYOUT_KEY) === 'split' ? 'split' : 'stacked'; } catch { return 'stacked'; } }
+function savedLayout(key) { try { return localStorage.getItem(key) === 'split' ? 'split' : 'stacked'; } catch { return 'stacked'; } }
 
 export function sourceQuery(source) {
   if (source.kind === 'turn') return { mode: 'turn', from: source.from, to: source.to };
@@ -56,16 +58,30 @@ export function DiffPane({ workspacePath, turnRange = null, initialSource, initi
   const [selected, setSelected] = useState(initialFile);
   const [diff, setDiff] = useState(null);
   const [diffError, setDiffError] = useState('');
-  const [layout, setLayout] = useState(savedLayout);
+  const [layouts, setLayouts] = useState(() => ({ wide: savedLayout(LAYOUT_KEY), narrow: savedLayout(NARROW_LAYOUT_KEY) }));
+  const [paneWidth, setPaneWidth] = useState(0);
+  const paneRef = useRef(null);
   const cache = useRef(new Map());
   const wanted = useRef(initialFile);
   const titleId = useId();
   const files = useMemo(() => status?.files || [], [status]);
   const index = files.findIndex(file => file.path === selected);
   const file = index >= 0 ? files[index] : null;
+  const narrow = paneWidth > 0 && paneWidth < NARROW_PANE_WIDTH;
+  const layout = narrow ? layouts.narrow : layouts.wide;
   const sourceKey = JSON.stringify(sourceQuery(source));
   const folderName = (workspacePath || '').split(/[\\/]/).filter(Boolean).pop() || 'Workspace';
   const base = history.defaultBase || 'main';
+
+  useLayoutEffect(() => {
+    const pane = paneRef.current;
+    if (!pane) return undefined;
+    setPaneWidth(pane.getBoundingClientRect().width);
+    if (typeof ResizeObserver !== 'function') return undefined;
+    const observer = new ResizeObserver(([entry]) => setPaneWidth(entry.contentRect.width));
+    observer.observe(pane);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -115,7 +131,10 @@ export function DiffPane({ workspacePath, turnRange = null, initialSource, initi
     else if (kind === 'commit') setSource({ kind, commit: history.commits[0]?.sha || 'HEAD' });
     else setSource({ kind: 'uncommitted' });
   };
-  const chooseLayout = next => { setLayout(next); try { localStorage.setItem(LAYOUT_KEY, next); } catch { /* per session */ } };
+  const chooseLayout = next => {
+    setLayouts(current => ({ ...current, [narrow ? 'narrow' : 'wide']: next }));
+    try { localStorage.setItem(narrow ? NARROW_LAYOUT_KEY : LAYOUT_KEY, next); } catch { /* per session */ }
+  };
   const onKeyDown = event => {
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || typing(event.target)) return;
     if (event.key === ']' || event.key === 'j') step(1);
@@ -126,7 +145,7 @@ export function DiffPane({ workspacePath, turnRange = null, initialSource, initi
   };
 
   return (
-    <section className="diff-pane" aria-label="Diff" aria-describedby={`${titleId}-keys`} tabIndex={-1} onKeyDown={onKeyDown}>
+    <section ref={paneRef} className="diff-pane" aria-label="Diff" aria-describedby={`${titleId}-keys`} tabIndex={-1} onKeyDown={onKeyDown}>
       <header className="diff-pane-header">
         <div className="diff-pane-heading">
           <h2>Diff</h2>
