@@ -3766,10 +3766,12 @@ impl ClaimGate {
     }
 }
 
+type ClaimedTask = (String, TaskRecord);
+
 /// Task and delivery claims fail independently: a claimed task must still run
 /// when the delivery queue could not be read, and the reverse.
 struct ClaimedWork {
-    tasks: Result<Vec<(String, TaskRecord)>, ApiError>,
+    tasks: Result<Vec<ClaimedTask>, ApiError>,
     deliveries: Result<Vec<delivery::PendingDelivery>, ApiError>,
 }
 
@@ -4977,6 +4979,7 @@ fn workspace_key(path: &str) -> PathBuf {
     }
 }
 
+#[cfg(test)]
 fn claim_tasks(
     data_dir: &FsPath,
     recover: bool,
@@ -4993,7 +4996,7 @@ fn claim_tasks_with_deadline(
     recover: bool,
     active: &std::collections::HashSet<PathBuf>,
     capacity: usize,
-) -> Result<(Vec<(String, TaskRecord)>, Option<u64>), ApiError> {
+) -> Result<(Vec<ClaimedTask>, Option<u64>), ApiError> {
     let mut due_at: Option<u64> = None;
     let _guard = STORE_LOCK
         .lock()
