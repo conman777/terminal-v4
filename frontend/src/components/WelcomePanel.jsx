@@ -4,7 +4,6 @@ import { captureAuthScope, subscribeAuth } from '../utils/auth';
 import { getEnvironmentSignal, getEnvironmentStorage, subscribeEnvironment } from '../utils/remoteEnvironments';
 import { installCommandFor, shouldShowWelcome, welcomeAgents } from '../utils/agentSetup';
 import { notifyCatalogUpdated } from '../utils/catalogEvents';
-import { SetupChecklist } from './SetupChecklist';
 import { NativeHistoryPanel } from './NativeHistoryPanel';
 import { ThreadProviderMark } from './ThreadRowMeta';
 import './WelcomePanel.css';
@@ -24,10 +23,10 @@ const AGENT_SESSIONS = { claude: { runtime: 'claude', aiType: 'claude' }, codex:
 
 function readDismissed(key) { try { return getEnvironmentStorage().getItem(key) === '1'; } catch { return false; } }
 
-// First-run and "nothing works yet" screen above the start composer: which agents are ready, how to
-// install or sign in to the others, where to begin and how to reach this workspace from a phone.
-// Otherwise it steps aside for the usual setup check.
-export function WelcomePanel({ hasThreads, projectPath = '', onLaunchProviderTerminal, onOpenSettings, onAddWorkspace, onInsertPrompt }) {
+// Whether the welcome panel applies: a first run, or nothing can start a conversation yet, and not
+// hidden by this account. `settled` turns true once that is known; until then show neither the
+// panel nor the setup check.
+export function useWelcomeState({ hasThreads, enabled = true }) {
   const signal = useSyncExternalStore(subscribeEnvironment, getEnvironmentSignal, getEnvironmentSignal);
   const auth = useSyncExternalStore(subscribeAuth, authSnapshot, authSnapshot);
   const storageKey = useMemo(() => {
@@ -36,10 +35,6 @@ export function WelcomePanel({ hasThreads, projectPath = '', onLaunchProviderTer
   }, [auth]);
   const [dismissed, setDismissed] = useState(() => readDismissed(storageKey));
   const [data, setData] = useState({ providers: null, catalog: null, failed: false });
-  const [doctor, setDoctor] = useState(null);
-  const [notice, setNotice] = useState('');
-  const [showImport, setShowImport] = useState(false);
-  const [copied, setCopied] = useState('');
   useEffect(() => { setDismissed(readDismissed(storageKey)); }, [storageKey, signal]);
 
   const load = useCallback(async controller => {
@@ -53,37 +48,46 @@ export function WelcomePanel({ hasThreads, projectPath = '', onLaunchProviderTer
     });
   }, []);
   useEffect(() => {
-    if (dismissed) return undefined;
+    if (dismissed || !enabled) return undefined;
     const controller = new AbortController();
     setData({ providers: null, catalog: null, failed: false });
     void load(controller);
     return () => controller.abort();
-  }, [dismissed, load, signal, auth]);
+  }, [dismissed, enabled, load, signal, auth]);
 
   const agents = welcomeAgents(data.providers, data.catalog);
-  const visible = !dismissed && !data.failed && shouldShowWelcome({ hasThreads, agents });
+  const visible = enabled && !dismissed && !data.failed && shouldShowWelcome({ hasThreads, agents });
+  const settled = enabled && (dismissed || data.failed || !agents.some(agent => agent.status === 'checking'));
+  // Keeps the current list on screen (and focus on its button) while it reloads.
+  const reload = useCallback(async () => { notifyCatalogUpdated(); await load(new AbortController()); }, [load]);
+  const dismiss = useCallback(() => {
+    try { getEnvironmentStorage().setItem(storageKey, '1'); } catch { /* hidden for this view only */ }
+    setDismissed(true);
+  }, [storageKey]);
+  return { visible, settled, agents, hasThreads, reload, dismiss, scope: `${auth}\0${storageKey}`, signal };
+}
+
+// First-run and "nothing works yet" panel below the start composer: which agents are ready, how to
+// install or sign in to the others, where to begin and how to reach this workspace from a phone.
+export function WelcomePanel({ welcome, projectPath = '', onLaunchProviderTerminal, onOpenSettings, onAddWorkspace, onInsertPrompt }) {
+  const { agents, hasThreads, reload, dismiss, signal } = welcome;
+  const [doctor, setDoctor] = useState(null);
+  const [notice, setNotice] = useState('');
+  const [showImport, setShowImport] = useState(false);
+  const [copied, setCopied] = useState('');
+  const [checking, setChecking] = useState(false);
   useEffect(() => {
-    if (!visible) return undefined;
     const controller = new AbortController();
     apiGet('/api/system/doctor', { signal: controller.signal })
       .then(report => { if (!controller.signal.aborted) setDoctor(report && typeof report === 'object' ? report : null); })
       .catch(() => { /* The phone link and extra checks are optional here. */ });
     return () => controller.abort();
-  }, [visible, signal, auth]);
+  }, [welcome.scope, signal]);
 
-  const settled = dismissed || data.failed || !agents.some(agent => agent.status === 'checking');
-  if (!settled) return null;
-  if (!visible) return <SetupChecklist welcome />;
-
-  const dismiss = () => {
-    try { getEnvironmentStorage().setItem(storageKey, '1'); } catch { /* hidden for this view only */ }
-    setDismissed(true);
-  };
-  const refresh = () => {
+  const refresh = async () => {
     setNotice('');
-    notifyCatalogUpdated();
-    setData({ providers: null, catalog: null, failed: false });
-    void load(new AbortController());
+    setChecking(true);
+    try { await reload(); } finally { setChecking(false); }
   };
   const launch = async (provider, mode, doneNotice) => {
     setNotice('');
@@ -133,7 +137,7 @@ export function WelcomePanel({ hasThreads, projectPath = '', onLaunchProviderTer
       <div className="welcome-panel-section" role="group" aria-label="Coding agents">
         <div className="welcome-panel-section-head">
           <h3>Coding agents</h3>
-          <button type="button" className="welcome-panel-link" onClick={refresh}>Check again</button>
+          <button type="button" className="welcome-panel-link" disabled={checking} onClick={refresh}>{checking ? 'Checking…' : 'Check again'}</button>
         </div>
         <ul className="welcome-agents">
           {agents.map(agent => (

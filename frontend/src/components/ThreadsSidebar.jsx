@@ -257,7 +257,6 @@ export default function ThreadsSidebar({
     ...visibleProjectGroups.map(group => group.projectPath),
   ], [recentSessions, filteredPinnedSessions, visibleProjectGroups]);
   const { branches, details: gitDetails } = useProjectGitSummary(branchPaths);
-  const gitOwners = useMemo(() => gitFactOwners([...filteredPinnedSessions, ...recentSessions]), [filteredPinnedSessions, recentSessions]);
 
   const mainRecentSessions = recentSessions.filter(session => !snoozedIds.has(session.id) && !settledIds.has(session.id) && !workingIds.has(session.id));
   const groupedRecentProjects = useMemo(() => {
@@ -297,6 +296,8 @@ export default function ThreadsSidebar({
   }, [visibleProjectGroups, mainRecentSessions, projectFilter, normalizedQuery, projectNames]);
 
   const visiblePinnedSessions = filteredPinnedSessions.filter(session => !snoozedIds.has(session.id) && !settledIds.has(session.id));
+  // Git facts go on rows people can see, not on threads tucked into a collapsed shelf.
+  const gitOwners = gitFactOwners([...visiblePinnedSessions, ...mainRecentSessions]);
   const jumpIds = [
     ...visiblePinnedSessions,
     ...(showProjectFolders

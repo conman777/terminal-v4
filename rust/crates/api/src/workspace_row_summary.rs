@@ -1,6 +1,7 @@
 //! Compact Git facts for sidebar thread rows: uncommitted line counts and the branch's pull
 //! request. The sidebar polls this for every listed workspace, so Git runs without optional
 //! locks and GitHub is only asked in the background, with results (failures included) cached.
+//! Each row also carries its branch, so the route resolves every folder once.
 use crate::workspace_git;
 use crate::workspace_pull_request::{status_with, PullRequestCache};
 use futures_util::{stream, StreamExt};
@@ -14,6 +15,7 @@ use std::{
 use tokio::sync::Semaphore;
 
 const PULL_REQUEST_FRESH: Duration = Duration::from_secs(120);
+const NO_PULL_REQUEST_FRESH: Duration = Duration::from_secs(300);
 const PULL_REQUEST_RETRY: Duration = Duration::from_secs(600);
 const PATH_TIMEOUT: Duration = Duration::from_secs(4);
 const PATH_CONCURRENCY: usize = 4;
@@ -59,7 +61,7 @@ impl RowCache {
                             PULL_REQUEST_FRESH,
                         ),
                         Ok(status) if status["availability"] == "none" => {
-                            (Value::Null, PULL_REQUEST_FRESH)
+                            (Value::Null, NO_PULL_REQUEST_FRESH)
                         }
                         _ => (Value::Null, PULL_REQUEST_RETRY),
                     };
@@ -161,10 +163,10 @@ async fn path_details(program: &str, path: &str, cache: &Arc<RowCache>) -> Value
             .ok()
             .filter(|branch| !branch.is_empty());
         let diff = diff_counts(&repo).await;
-        let pull_request = branch.map_or(Value::Null, |branch| {
+        let pull_request = branch.as_ref().map_or(Value::Null, |branch| {
             cache.pull_request(program, path, format!("{}\0{branch}", repo.display()))
         });
-        Some(json!({ "diff": diff, "pullRequest": pull_request }))
+        Some(json!({ "branch": branch, "diff": diff, "pullRequest": pull_request }))
     };
     tokio::time::timeout(PATH_TIMEOUT, lookup)
         .await

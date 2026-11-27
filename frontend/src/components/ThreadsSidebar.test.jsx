@@ -507,6 +507,19 @@ describe('ThreadsSidebar', () => {
     apiFetch.mockReset();
   });
 
+  it('keeps git facts on visible rows rather than a thread tucked into the Working shelf', async () => {
+    apiFetch.mockImplementation(async url => (url === '/api/workspace/git/branches'
+      ? { ok: true, json: async () => ({ branches: { 'C:\\repo': 'feat' }, details: { 'C:\\repo': { diff: { files: 1, added: 1, removed: 0 }, pullRequest: null } } }) }
+      : { ok: true, json: async () => ({}) }));
+    const lifecycle = { supported: true, snoozed: false, requiresAttention: false };
+    const visible = buildSession('ss-visible', 'Visible thread', { updatedAt: '2026-03-01T00:00:00.000Z' });
+    const working = buildSession('ss-working', 'Background thread', { updatedAt: '2026-03-06T00:00:00.000Z', status: 'running', isBusy: true, threadLifecycle: lifecycle });
+    render(<ThreadsSidebar {...buildProps({ activeSessionId: null, sessionsGroupedByProject: [{ projectName: 'terminal v4', projectPath: 'C:\\repo', sessions: [visible, working] }], pinnedSessions: [], archivedSessions: [] })} />);
+    const diff = await screen.findByRole('img', { name: /1 file with uncommitted changes/ });
+    expect(diff.closest('.threads-session-item').dataset.threadId).toBe('ss-visible');
+    apiFetch.mockReset();
+  });
+
   it('shows ⌘1–9 hints while ⌘ is held and jumps to threads in the order drawn', async () => {
     vi.useFakeTimers();
     vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');

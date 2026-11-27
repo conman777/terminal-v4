@@ -772,14 +772,24 @@ async fn branches_route(
             permitted.push(path.clone());
         }
     }
-    let mut branches = current_branches(&permitted).await?;
+    let details = if input.details {
+        Some(crate::workspace_row_summary::row_details(&permitted).await)
+    } else {
+        None
+    };
+    let mut branches = match &details {
+        Some(details) => details
+            .iter()
+            .map(|(path, row)| (path.clone(), row["branch"].clone()))
+            .collect(),
+        None => current_branches(&permitted).await?,
+    };
     for path in &input.paths {
         branches.entry(path.clone()).or_insert(Value::Null);
     }
     let mut body = json!({ "branches": branches });
-    if input.details {
-        body["details"] =
-            Value::Object(crate::workspace_row_summary::row_details(&permitted).await);
+    if let Some(details) = details {
+        body["details"] = Value::Object(details);
     }
     Ok((
         [(axum::http::header::CACHE_CONTROL, "private, no-store")],
@@ -3653,11 +3663,13 @@ mod route_tests {
                 plain.get("details").cloned(),
                 details.keys().cloned().collect::<Vec<_>>(),
                 details[repo.path().to_str().unwrap()]["diff"].clone(),
+                detailed["branches"].clone(),
             ),
             (
                 None,
                 vec![repo.path().to_str().unwrap().to_string()],
                 json!({"files":1,"added":1,"removed":0}),
+                plain["branches"].clone(),
             )
         );
     }

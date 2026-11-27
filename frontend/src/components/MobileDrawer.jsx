@@ -300,7 +300,6 @@ export function MobileDrawer({
   const gitSessions = useMemo(() => visibleThreadGroups.flatMap(group => group.sessions), [visibleThreadGroups]);
   const gitPaths = useMemo(() => gitSessions.map(rowGitPath), [gitSessions]);
   const { details: gitDetails } = useProjectGitSummary(gitPaths, { enabled: isOpen });
-  const gitOwners = useMemo(() => gitFactOwners(gitSessions), [gitSessions]);
 
   const projectIdsByKey = useMemo(() => {
     const ids = new Map();
@@ -359,6 +358,8 @@ export function MobileDrawer({
     }
     return { workingGroups, snoozedGroups, settledGroups, otherGroups, workingCount };
   }, [visibleThreadGroups, sessionActivity, activeSessionId, sessionLoadError, snoozeTick]);
+  // Git facts go on rows in the main list, not on threads in the Working, Snoozed or Settled shelves.
+  const gitOwners = useMemo(() => gitFactOwners(otherGroups.flatMap(group => group.sessions)), [otherGroups]);
 
   useLayoutEffect(() => {
     const id = restoreThreadFocusRef.current;

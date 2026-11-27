@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { WelcomePanel } from './WelcomePanel';
+import { SetupChecklist } from './SetupChecklist';
+import { useWelcomeState, WelcomePanel } from './WelcomePanel';
 
 const apiGet = vi.hoisted(() => vi.fn());
 vi.mock('../utils/api', () => ({ apiGet, apiFetch: vi.fn(async () => ({ ok: true, json: async () => [] })) }));
@@ -20,6 +21,13 @@ function serve({ providers = [claude, codexMissing], agents = [v4Unconfigured], 
   });
 }
 
+// Mirrors how WorkspaceStartView places the panel and its setup-check fallback.
+function Welcome({ hasThreads, ...props }) {
+  const welcome = useWelcomeState({ hasThreads });
+  if (!welcome.settled) return null;
+  return welcome.visible ? <WelcomePanel welcome={welcome} {...props} /> : <SetupChecklist welcome />;
+}
+
 beforeEach(() => {
   apiGet.mockReset();
   localStorage.clear();
@@ -30,7 +38,7 @@ describe('WelcomePanel', () => {
     serve();
     const onLaunchProviderTerminal = vi.fn().mockResolvedValue(undefined);
     const onOpenSettings = vi.fn();
-    render(<WelcomePanel hasThreads={false} onLaunchProviderTerminal={onLaunchProviderTerminal} onOpenSettings={onOpenSettings} />);
+    render(<Welcome hasThreads={false} onLaunchProviderTerminal={onLaunchProviderTerminal} onOpenSettings={onOpenSettings} />);
     const list = within(await screen.findByRole('group', { name: 'Coding agents' }));
     expect(list.getAllByRole('listitem').map(item => item.textContent)).toEqual([
       'Claude CodeSign in neededSign in', 'CodexNot installedInstall', 'V4Needs an API keyAdd API key',
@@ -48,29 +56,44 @@ describe('WelcomePanel', () => {
     });
   });
 
+  it('keeps the list on screen while checking again, then shows the new status', async () => {
+    serve();
+    render(<Welcome hasThreads={false} onLaunchProviderTerminal={vi.fn()} />);
+    const button = await screen.findByRole('button', { name: 'Check again' });
+    let finish;
+    apiGet.mockImplementation(url => (url === '/api/agent/providers'
+      ? new Promise(resolve => { finish = () => resolve({ providers: [{ ...claude, authenticated: true, status: 'ready' }, codexMissing] }); })
+      : Promise.resolve(url === '/api/agent/catalog' ? { agents: [v4Unconfigured] } : { checks: [] })));
+    fireEvent.click(button);
+    const during = { list: screen.getAllByRole('listitem').length, button: screen.getByRole('button', { name: 'Checking…' }).disabled };
+    finish();
+    await screen.findByRole('button', { name: 'Check again' });
+    expect({ during, claude: screen.getAllByRole('listitem')[0].textContent }).toEqual({ during: { list: 3, button: true }, claude: 'Claude CodeReady' });
+  });
+
   it('steps aside for the setup check once threads exist and an agent is ready', async () => {
     serve({ providers: [{ ...claude, authenticated: true, status: 'ready' }, codexMissing] });
-    render(<WelcomePanel hasThreads />);
+    render(<Welcome hasThreads />);
     expect(await screen.findByText('Setup check fallback')).toBeInTheDocument();
     expect(apiGet.mock.calls.map(([url]) => url)).not.toContain('/api/system/doctor');
   });
 
   it('stays hidden after Hide, for this account', async () => {
     serve();
-    const view = render(<WelcomePanel hasThreads={false} />);
+    const view = render(<Welcome hasThreads={false} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Hide' }));
     expect(await screen.findByText('Setup check fallback')).toBeInTheDocument();
     view.unmount();
-    render(<WelcomePanel hasThreads={false} />);
+    render(<Welcome hasThreads={false} />);
     expect(await screen.findByText('Setup check fallback')).toBeInTheDocument();
   });
 
   it('imports earlier conversations only once a project is chosen and puts the handoff in the composer', async () => {
     serve();
     const onInsertPrompt = vi.fn();
-    const view = render(<WelcomePanel hasThreads={false} onAddWorkspace={vi.fn()} onInsertPrompt={onInsertPrompt} />);
+    const view = render(<Welcome hasThreads={false} onAddWorkspace={vi.fn()} onInsertPrompt={onInsertPrompt} />);
     expect(await screen.findByRole('button', { name: 'Import from Claude or Codex history' })).toBeDisabled();
-    view.rerender(<WelcomePanel hasThreads={false} projectPath="/work/app" onAddWorkspace={vi.fn()} onInsertPrompt={onInsertPrompt} />);
+    view.rerender(<Welcome hasThreads={false} projectPath="/work/app" onAddWorkspace={vi.fn()} onInsertPrompt={onInsertPrompt} />);
     fireEvent.click(screen.getByRole('button', { name: 'Import from Claude or Codex history' }));
     fireEvent.click(screen.getByRole('button', { name: 'History for /work/app' }));
     expect({ inserted: onInsertPrompt.mock.calls, closed: screen.queryByRole('button', { name: 'History for /work/app' }) }).toEqual({ inserted: [['Imported handoff']], closed: null });
@@ -78,7 +101,7 @@ describe('WelcomePanel', () => {
 
   it('offers the phone address only when the server has one, and shows required fixes', async () => {
     serve({ doctor: { ready: false, phoneUrl: 'https://mac.tail.ts.net', checks: [{ id: 'git', label: 'Git', ok: false, required: true, fix: 'Install Git.' }, { id: 'gh', label: 'GitHub CLI', ok: false, required: false, fix: 'Install gh.' }] } });
-    render(<WelcomePanel hasThreads={false} />);
+    render(<Welcome hasThreads={false} />);
     const phone = await screen.findByRole('group', { name: 'Phone access' });
     expect({ url: within(phone).getByText('https://mac.tail.ts.net').tagName, issues: screen.getAllByRole('alert').map(alert => alert.textContent) })
       .toEqual({ url: 'CODE', issues: ['Git: Install Git.'] });
@@ -86,7 +109,7 @@ describe('WelcomePanel', () => {
 
   it('hides the phone section without a configured address', async () => {
     serve();
-    render(<WelcomePanel hasThreads={false} />);
+    render(<Welcome hasThreads={false} />);
     await screen.findByRole('group', { name: 'Coding agents' });
     await waitFor(() => expect(apiGet.mock.calls.map(([url]) => url)).toContain('/api/system/doctor'));
     expect(screen.queryByRole('group', { name: 'Phone access' })).not.toBeInTheDocument();
