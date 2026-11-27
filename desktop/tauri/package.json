@@ -8,6 +8,7 @@
     "prebuild": "cargo build --release -p terminal-v4-api --manifest-path ../../rust/Cargo.toml",
     "dev": "tauri dev",
     "build": "tauri build",
+    "build:app": "tauri build --bundles app && node ../../scripts/relink-bundled-chromium.cjs",
     "tauri": "tauri"
   },
   "devDependencies": {

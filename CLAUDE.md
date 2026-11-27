@@ -49,7 +49,7 @@ Release builds: `cargo build --release -p terminal-v4-api --manifest-path rust/C
   - If a server is already healthy on 3030 when V4 opens, the app uses it instead of starting its own (and does not supervise that server). It still starts and supervises the Tailscale phone gateway unless a healthy gateway is already on 3040.
   - Frontend change: `npm --prefix frontend run build`, then reload the page (the app serves the checkout's `frontend/dist`).
   - Backend change: `cargo build --release -p terminal-v4-api --manifest-path rust/Cargo.toml` (add `CARGO_PROFILE_RELEASE_STRIP=false` on this Mac), then stop the server process on 3030; the app restarts it within seconds. While `server.env` sets `TERMINAL_V4_API_BINARY`, the app runs that binary, so replace it (or remove the setting) to pick up a new build.
-  - Mac app change (`desktop/tauri`): `npm --prefix desktop/tauri run tauri build -- --bundles app`, copy `target/release/bundle/macos/V4.app` to `~/Developer/`, quit and reopen V4.
+  - Mac app change (`desktop/tauri`): `npm --prefix desktop/tauri run build:app` (runs `tauri build --bundles app`, then puts Chromium's framework symlinks back, which cuts about 240 MB from the app), copy `target/release/bundle/macos/V4.app` to `~/Developer/`, quit and reopen V4.
 - **Linux host:** `restart.sh` restarts the systemd service.
 
 ### Key Files
