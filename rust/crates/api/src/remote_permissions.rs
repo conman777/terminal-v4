@@ -109,17 +109,12 @@ impl Capabilities {
             ["api", "projects", "scan" | "scan-dirs"] => {
                 read || (method == "POST" && path.ends_with("scan-dirs") && self.file_write)
             }
+            ["api", "workspace", "project-appearance"] => read && self.transfer,
             ["api", "workspace", tail @ ..] => {
                 if read {
                     matches!(
                         tail,
-                        ["profile"
-                            | "history"
-                            | "skills"
-                            | "proposals"
-                            | "rewind"
-                            | "tasks"
-                            | "project-appearance"]
+                        ["profile" | "history" | "skills" | "proposals" | "rewind" | "tasks"]
                             | [
                                 "git",
                                 "status" | "diff" | "branches" | "worktrees" | "checkpoints"
@@ -376,8 +371,10 @@ mod tests {
         assert!(observer.allows_http("HEAD", "/api/workspace/git/branches"));
         assert!(!observer.allows_http("POST", "/api/workspace/git/branches"));
         assert!(!observer.allows_http("GET", "/api/workspace/git/branches/extra"));
-        assert!(observer.allows_http("GET", "/api/workspace/project-appearance"));
-        assert!(!observer.allows_http("POST", "/api/workspace/project-appearance"));
+        assert!(!observer.allows_http("GET", "/api/workspace/project-appearance"));
+        let operator = Capabilities::operator();
+        assert!(operator.allows_http("GET", "/api/workspace/project-appearance"));
+        assert!(!operator.allows_http("POST", "/api/workspace/project-appearance"));
     }
     #[test]
     fn observer_can_read_history_but_cannot_execute_or_modify() {

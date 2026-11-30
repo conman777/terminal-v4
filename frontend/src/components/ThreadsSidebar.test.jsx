@@ -6,6 +6,7 @@ import { clearTokens, setUser } from '../utils/auth';
 import { setActiveEnvironment } from '../utils/remoteEnvironments';
 import { jumpToThread } from '../utils/threadJump';
 import { resetAppCardPreferences } from '../utils/appCardPreferences';
+import { homeDeviceName } from '../utils/appCards';
 
 const toggleTheme = vi.fn();
 const downloadProjectArchiveMock = vi.fn();
@@ -210,6 +211,15 @@ describe('ThreadsSidebar', () => {
     view.rerender(<ThreadsSidebar {...props} sessionsGroupedByProject={[{ ...props.sessionsGroupedByProject[0], sessions: [{ ...snoozed, threadLifecycle: { supported: true, snoozed: false, requiresAttention: true } }] }]} />);
     expect(screen.queryByRole('region', { name: 'Snoozed threads' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Select Snoozed work' })).toBeVisible();
+  });
+  it('names the app on rows in a shelf, and leaves that to the card heading for rows inside a card', () => {
+    const snoozed = buildSession('ss-a', 'Snoozed work', { threadLifecycle: { supported: true, snoozed: true, requiresAttention: false } });
+    const props = buildProps({ sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [snoozed, buildSession('plain', 'Plain work')] }], pinnedSessions: [], archivedSessions: [] });
+    render(<ThreadsSidebar {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Snoozed (1)' }));
+    const shelfRow = screen.getByRole('region', { name: 'Snoozed threads' }).querySelector('.threads-card-foot');
+    const cardRow = document.querySelector('.app-card .threads-card-foot');
+    expect([shelfRow.querySelector('.threads-card-project').textContent, shelfRow.querySelector('.app-machine'), cardRow.querySelector('.threads-card-project'), cardRow.querySelector('.app-machine').textContent]).toEqual(['Project', null, null, homeDeviceName()]);
   });
   it('preserves keyboard focus when a snoozed thread wakes', () => {
     const session = buildSession('ss-a', 'Snoozed work', { threadLifecycle: { supported: true, snoozed: true, requiresAttention: false } });

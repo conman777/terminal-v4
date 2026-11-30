@@ -1,6 +1,7 @@
 /* App cards: one raised card per project with a coloured edge, shared by the desktop sidebar and the phone drawer. */
 .app-card {
   --app-c: var(--accent-primary);
+  --accent-working: #818cf8;
   --app-name: color-mix(in srgb, var(--app-c) 62%, var(--text-primary));
   --app-card-bg: color-mix(in srgb, var(--bg-elevated) 42%, var(--bg-surface));
   position: relative; display: flex; flex-direction: column; min-width: 0; margin: 0 0 6px;
@@ -31,7 +32,7 @@
 .app-counter { display: inline-flex; align-items: center; gap: 4px; height: 17px; padding: 0 6px; border-radius: 9px; font: 600 11px/1 var(--font-ui); font-variant-numeric: tabular-nums; }
 .app-counter-need { background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--warning); }
 .app-counter-work { background: color-mix(in srgb, var(--accent-working, #818cf8) 16%, transparent); color: var(--accent-working, #818cf8); }
-:root[data-theme="light"] .app-counter-work, :root[data-theme="light"] .app-working { --accent-working: #4f46e5; }
+:root[data-theme="light"] .app-card { --accent-working: #4f46e5; }
 .app-counter-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .app-spinner { animation: app-card-spin 1s linear infinite; }
 @keyframes app-card-spin { to { transform: rotate(360deg); } }
@@ -70,7 +71,7 @@
 /* Phone drawer */
 .mobile-drawer-modern.mobile-ui .app-card-heading-drawer .app-card-actions { position: static; transform: none; opacity: 1; }
 .mobile-drawer-modern.mobile-ui .app-card-heading-drawer .app-card-action { background: transparent; }
-.mobile-drawer-modern.mobile-ui .app-state-label { animation: none; }
+.mobile-drawer-modern.mobile-ui .app-state-label { width: auto; height: auto; animation: none; }
 .mobile-drawer-modern.mobile-ui .app-card-heading-drawer { min-height: 48px; padding: 6px 4px 6px 14px; }
 .mobile-drawer-modern.mobile-ui .app-card-heading-drawer .app-card-toggle { min-height: 44px; font-size: 14px; }
 .mobile-drawer-modern.mobile-ui .app-card-heading-drawer .app-card-action { width: 44px; height: 44px; }
@@ -115,3 +116,4 @@
 @media (prefers-reduced-motion: reduce) { .app-spinner { animation: none; } }
 .app-card-sidebar .threads-session-indicator.ready .threads-session-ready-dot { display: none; }
 .app-spacer { flex: 1 1 0; min-width: 0; }
+.mobile-drawer-modern.mobile-ui .app-card-drawer .thread-item-meta-modern { color: var(--text-muted); }

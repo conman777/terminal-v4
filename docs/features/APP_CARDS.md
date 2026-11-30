@@ -22,7 +22,7 @@ The desktop sidebar and the phone drawer group threads into one card per app (pr
 ## Colour and icon
 
 - Colour: a fixed 12-colour palette, picked by hashing the normalised project path (`appColorFor`).
-- Icon: `GET /api/workspace/project-appearance?path=` returns `{ kind, icon }`. `icon` is the first of
+- Icon: `GET /api/workspace/project-appearance?path=` (remote observers need the `transfer` capability, like other file reads) returns `{ kind, icon }`. `icon` is the first of
   `favicon`, `icon`, `app-icon`, `logo` (`.svg`, `.png`, `.ico`; project root, `public`, `static`, `assets`,
   `frontend/public`) that is at most 96 KiB, matches its extension by file signature and stays inside the project
   folder after symlinks are resolved. The folder must be inside the allowed file roots. `kind` (terminal, web, game,

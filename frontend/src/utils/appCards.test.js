@@ -85,6 +85,12 @@ describe('buildAppCards', () => {
     expect({ ids: card.sessions.map(item => item.id), needs: card.needs, working: card.working, threads: card.threadCount }).toEqual({ ids: ['b9', 'b1', 'b2'], needs: 0, working: 2, threads: 4 });
   });
 
+  it('names a card made only of pinned threads after its folder, not its lowercased key', () => {
+    const pinned = session('p1', '/Users/Me/Dev/Gamma', { thread: { pinned: true, projectPath: '/Users/Me/Dev/Gamma' } });
+    const cards = buildAppCards({ projects: [], pinned: [pinned], liveSessions: [pinned], pathOf: value => value.cwd.toLowerCase(), activeSessionId: '', sessionActivity: {} });
+    expect(cards.map(card => [card.key, card.projectName, card.projectPath, card.noProject])).toEqual([['/users/me/dev/gamma', 'Gamma', '/Users/Me/Dev/Gamma', false]]);
+  });
+
   it('keeps an app whose threads are all shelved, with its counters', () => {
     const cards = buildAppCards({ projects: [{ key: '/gamma', projectName: 'gamma', projectPath: '/gamma', sessions: [], latestActivity: 0 }], liveSessions: [session('g1', '/gamma', { threadLifecycle: { requiresAttention: true } })], pathOf, activeSessionId: '', sessionActivity: {} });
     expect(cards.map(card => [card.projectName, card.needs, card.threadCount, card.sessions.length])).toEqual([['gamma', 1, 1, 0]]);

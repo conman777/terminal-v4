@@ -1,3 +1,4 @@
+import { projectNameFromPath } from './projectBadge';
 import { normalizeProjectPath } from './projectPaths';
 
 // Fixed palette: mid-tone hues that read on both themes once the CSS mixes them with the text colour.
@@ -127,7 +128,8 @@ export function buildAppCards({ projects, pinned = [], liveSessions = [], pathOf
     pinnedByKey.set(key, [...(pinnedByKey.get(key) || []), session]);
   }
   for (const [key, sessions] of pinnedByKey) {
-    const card = cardFor(key, '', '');
+    const rawPath = sessions[0].thread?.projectPath || sessions[0].groupPath || sessions[0].cwd || '';
+    const card = cardFor(key, projectNameFromPath(rawPath), key === NO_PROJECT_KEY ? '' : rawPath);
     card.sessions = [...sessions, ...card.sessions.filter(session => !sessions.includes(session))];
     card.latestActivity = Math.max(card.latestActivity, ...sessions.map(activityTime));
   }

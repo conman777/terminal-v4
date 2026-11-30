@@ -425,11 +425,12 @@ export default function ThreadsSidebar({
     };
   };
 
-  const renderCard = (session, _index, list = []) => {
+  const renderCard = (session, _index, list = [], inCard = false) => {
     const path = sessionProjectPath(session);
     const gitPath = gitOwners.get(session.id);
     const jumpIndex = showJumpHints ? jumpIds.indexOf(session.id) : -1;
-    const machine = showProjectFolders ? threadMachine(session, environment, homeName) : null;
+    const cardLayout = showProjectFolders && inCard;
+    const machine = cardLayout ? threadMachine(session, environment, homeName) : null;
     return (
       <ThreadsSessionItem
         key={session.id}
@@ -450,7 +451,7 @@ export default function ThreadsSidebar({
         busySince={sessionActivity?.[session.id]?.busySince || 0}
         gitDetails={gitPath ? gitDetails[gitPath] || null : null}
         jumpHint={jumpIndex >= 0 ? jumpIndex : null}
-        cardLayout={showProjectFolders}
+        cardLayout={cardLayout}
         machineName={machine?.name || ''}
         machineColor={machine ? machineColor(machine) : ''}
         isActive={session.id === activeSessionId}
@@ -582,7 +583,7 @@ export default function ThreadsSidebar({
                     else projectTogglesRef.current.delete(group.key);
                   }}
                 >
-                  {group.sessions.length > 0 && <div className="app-card-rows">{group.sessions.map(renderCard)}</div>}
+                  {group.sessions.length > 0 && <div className="app-card-rows">{group.sessions.map((session, index, list) => renderCard(session, index, list, true))}</div>}
                 </AppCard>
               ))}
               </> : mainRecentSessions.map((session, index) => renderCard(session, index, mainRecentSessions))}

@@ -170,6 +170,12 @@ describe('app cards in a real browser', () => {
         .map(node => ({ label: node.getAttribute('aria-label') || node.textContent.slice(0, 20), height: node.getBoundingClientRect().height, width: node.getBoundingClientRect().width }))
         .filter(box => box.height < 43.5 || box.width < 43.5));
       expect(small).toEqual([]);
+      const spill = await page.locator('.mobile-drawer-modern .mobile-drawer-thread-item-modern').evaluateAll(buttons => buttons.flatMap(button => {
+        const right = button.getBoundingClientRect().right;
+        return [...button.querySelectorAll('.app-state-label, .thread-item-time-modern, .md-thread-facts > *')]
+          .filter(node => node.getBoundingClientRect().right > right + 0.5).map(node => node.textContent.trim());
+      }));
+      expect(spill).toEqual([]);
       const overflow = await page.locator('.mobile-drawer-modern .app-card').evaluateAll(cards => cards.filter(card => card.scrollWidth > card.clientWidth + 1).map(card => card.getAttribute('aria-label')));
       expect(overflow).toEqual([]);
       if (shotsDir) await page.screenshot({ path: `${shotsDir}/drawer-${width}-${theme}.png`, fullPage: false });
