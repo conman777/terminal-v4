@@ -422,3 +422,127 @@
 .workspace-composer .composer-controls .session-orchestra-toggle:not(.active):hover { color: var(--text-primary); background: var(--bg-hover); }
 .workspace-composer .composer-controls > .session-composer-context { flex: none; margin-left: auto; color: var(--text-secondary); }
 .workspace-composer .composer-controls .session-orchestra-toggle .orc-mark { color: inherit; }
+
+/* ── Pill + dock composer ─────────────────────────────────────────────────────
+   Conversation composers (desktop threads and phones): a small dock holding a "+" menu, then a pill with the
+   message, mic and a round send button, then a muted line under it with the model and effort bars.
+   Prefixed with every ancestor class so it wins over the older box layout and its !important rules. */
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer { --dock: 38px; --dock-gap: 8px; --pill-radius: 22px; --pill-radius-multiline: 18px; --pill-min: 44px; --pill-pad-left: 16px; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-shell.composer-pill-mode,
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-shell.composer-pill-mode:focus-within {
+  display: flex !important; flex-direction: column !important; align-items: stretch !important; gap: 6px !important;
+  min-height: 0 !important; padding: 0 !important; border: 0 !important; border-radius: 0 !important;
+  background: transparent !important; box-shadow: none !important; cursor: default;
+}
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock-row { display: flex; align-items: flex-end; gap: var(--dock-gap); width: 100%; min-width: 0; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock { position: relative; flex: none; margin: 0 0 calc((var(--pill-min) - var(--dock)) / 2); }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock > summary {
+  position: relative; display: grid; place-items: center; box-sizing: border-box; width: var(--dock); height: var(--dock); min-width: 0; min-height: 0; padding: 0;
+  border: 1px solid var(--border-default); border-radius: 12px; background: var(--bg-surface); color: var(--text-secondary); list-style: none; cursor: pointer;
+}
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock > summary:hover, .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock[open] > summary { background: var(--bg-hover); color: var(--text-primary); }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock > summary svg { transition: transform .15s ease; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock[open] > summary svg { transform: rotate(45deg); }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock-badge { position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent-primary); box-shadow: 0 0 0 2px var(--bg-surface); }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock .composer-input-options-menu { left: 0; right: auto; bottom: calc(100% + 8px); gap: 2px; padding: 6px; border-radius: 12px; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock .composer-input-options-menu button { display: flex; align-items: center; justify-content: flex-start; gap: 10px; box-sizing: border-box; width: 100%; height: auto; min-height: 36px; padding: 6px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text-secondary); font: 13px/1.4 var(--font-ui); text-align: left; cursor: pointer; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock .composer-input-options-menu button:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock .composer-input-options-menu .session-orchestra-toggle.active { color: var(--accent-primary); }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock .composer-input-options-menu .composer-queue-count { position: static; margin-left: auto; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock .composer-input-options-menu :is(.composer-session-context, .terminal-mic-inline-container) { display: block; width: 100%; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-menu-label { display: none; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-input-options-menu .composer-menu-label { display: inline; }
+
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill {
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: flex-end; gap: 4px; box-sizing: border-box; min-height: var(--pill-min);
+  padding: 0 4px 0 var(--pill-pad-left); border: 1px solid var(--border-default); border-radius: var(--pill-radius); background: var(--bg-surface);
+  transition: border-color .15s ease, border-radius .15s ease, box-shadow .15s ease, background-color .15s ease;
+}
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill.multiline { border-radius: var(--pill-radius-multiline); }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill:focus-within { border-color: var(--accent-primary); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-primary) 28%, transparent); }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-pill-mode.image-drag-over .status-composer-pill { border-color: var(--accent-primary); background: var(--bg-hover); }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .status-composer-input {
+  flex: 1 1 auto; width: auto; min-width: 0; min-height: 0 !important; max-height: 160px !important; box-sizing: border-box;
+  padding: 11px 0 !important; font-size: var(--workspace-composer-font-size, 13px) !important; line-height: 20px !important; align-self: stretch;
+}
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .status-composer-input:focus { min-height: 0 !important; max-height: 160px !important; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill > :is(.composer-direct-voice, .status-composer-submit-actions, .composer-recording-timer) { align-self: flex-end; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .composer-direct-voice { display: flex; flex: none; margin-bottom: 5px; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .status-composer-submit-actions { flex: none; gap: 4px; margin: 0 0 1px; height: 40px; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .composer-send-ring { width: 40px; height: 40px; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill :is(.terminal-mic-button-inline, .status-send-btn, .status-response-stop:not(.status-response-retry)) {
+  box-sizing: border-box; width: 32px; min-width: 32px; height: 32px; min-height: 32px; border-radius: 50%; margin: 0; padding: 0;
+}
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .terminal-mic-button-inline { background: transparent; color: var(--text-secondary); }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .terminal-mic-button-inline:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .status-send-btn { align-self: center; margin: 0; top: auto; border: 0; background: var(--accent-fill) !important; color: var(--accent-fill-foreground) !important; box-shadow: none; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .status-send-btn:hover:not(:disabled) { background: var(--accent-fill-hover) !important; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .status-send-btn:disabled { opacity: .4; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .status-response-stop { background: var(--bg-hover); color: var(--text-primary); }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .status-response-stop:hover:not(:disabled) { background: var(--bg-active, var(--bg-hover)); }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .status-response-stop.status-response-retry { width: auto; height: 32px; padding: 0 12px; border-radius: 16px; }
+
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line {
+  display: flex; align-items: baseline; gap: 8px; box-sizing: border-box; min-width: 0; min-height: 24px;
+  padding-left: calc(var(--dock) + var(--dock-gap) + var(--pill-pad-left) - 8px); color: var(--text-muted); font: 12px/1.4 var(--font-ui);
+}
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-primary { display: flex; align-items: baseline; flex: 0 1 auto; min-width: 0; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-primary .agent-model-control { display: flex; min-width: 0; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-state { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; justify-content: flex-end; min-width: 0; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line .model-settings-popover .composer-model-trigger {
+  align-items: baseline; gap: 6px; min-height: 24px; padding: 2px 8px; border-radius: 8px; color: var(--text-muted); font: 12px/1.4 var(--font-ui);
+}
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line .model-settings-popover .composer-model-trigger:hover:not(:disabled), .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line .model-settings-popover .composer-model-trigger[aria-expanded="true"] { color: var(--text-primary); }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line .composer-model-name { color: inherit; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line .session-composer-context { color: var(--text-muted); font: 12px var(--font-ui); }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line[data-working] .composer-model-trigger:disabled { opacity: 1; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line[data-working] .composer-model-name { max-width: none; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line[data-working] .composer-model-name::after { content: ' is working\2026'; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line[data-working] .composer-model-trigger :is(.effort-bars, .composer-model-fast) { display: none; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line[data-voice] .composer-under-primary { display: none; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line .status-composer-voice-status { gap: 10px; padding-left: 8px; color: var(--text-muted); font: 12px/1.4 var(--font-ui); }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line .status-composer-voice-status button { padding: 0 2px; color: var(--text-secondary); }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line .composer-access-chip .composer-picker-trigger, .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line .orchestra-step-chip { font-size: 12px; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-pill-mode.scroll-compact .composer-under-line { display: none; }
+
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill[data-voice="recording"] { border-color: color-mix(in srgb, var(--error) 50%, transparent); box-shadow: none; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill[data-voice="recording"] .status-composer-input { display: none; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-recording-timer { flex: none; margin-bottom: 12px; color: var(--error); font: 12px/20px var(--font-mono); font-variant-numeric: tabular-nums; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill[data-voice="recording"] .composer-direct-voice { flex: 1 1 auto; min-width: 0; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .composer-direct-voice .terminal-mic-inline-container.recording-active { display: flex; flex: 1 1 auto; min-width: 0; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .audio-waveform-container { flex: 1 1 auto; min-width: 0; gap: 8px; padding: 0; background: transparent; border-radius: 0; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .audio-waveform-fluid { flex: 1 1 auto; width: 100%; min-width: 0; height: 24px; color: var(--error); }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .terminal-mic-stop-inline { width: 32px; height: 32px; border: 0; border-radius: 50%; background: color-mix(in srgb, var(--error) 16%, transparent); color: var(--error); animation: none; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .terminal-mic-stop-inline:hover { background: color-mix(in srgb, var(--error) 26%, transparent); transform: none; }
+
+@media (max-width: 768px), (pointer: coarse) {
+  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer { --dock: 44px; --pill-min: 52px; --pill-radius: 26px; --pill-radius-multiline: 22px; padding-inline: 16px !important; }
+  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock > summary { border-radius: 14px; }
+  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .status-composer-input { padding: 13px 0 !important; font-size: 16px !important; line-height: 24px !important; max-height: 144px !important; }
+  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .status-composer-input:focus { max-height: 144px !important; }
+  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .composer-direct-voice { margin-bottom: 3px; }
+  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .status-composer-submit-actions { height: 44px; margin-bottom: 3px; }
+  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .composer-send-ring { width: 44px; height: 44px; }
+  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill :is(.terminal-mic-button-inline, .status-send-btn, .status-response-stop:not(.status-response-retry), .terminal-mic-stop-inline) {
+    width: 44px; min-width: 44px; height: 44px; min-height: 44px; padding: 0; border: 6px solid transparent; background-clip: content-box;
+  }
+  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .status-response-stop.status-response-retry { min-height: 44px; }
+  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-recording-timer { margin-bottom: 14px; }
+  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line { min-height: 44px; align-items: center; }
+  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line .model-settings-popover .composer-model-trigger { min-height: 44px; padding-inline: 8px; font-size: 13px; }
+  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line .status-composer-voice-status button { min-height: 44px; min-width: 44px; }
+  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock .composer-input-options-menu button { min-height: 44px; }
+  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-pill-mode.scroll-compact .composer-under-line { display: flex; }
+}
+@media (prefers-reduced-motion: reduce) { .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill, .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock > summary svg { transition: none; } }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock .composer-input-options-menu .composer-menu-icon { display: inline-block; width: 16px; text-align: center; font-size: 12px; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line[data-voice] .composer-under-state { display: none; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line .status-composer-voice-status { flex: 1 1 auto; min-width: 0; white-space: nowrap; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line .status-composer-voice-status > span { overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 768px), (pointer: coarse) {
+  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line .status-composer-voice-status { font-size: 11.5px; gap: 4px; }
+}
+/* The phone shell already pads its own edges by 8px, so 8px more gives the 16px gutter. */
+@media (max-width: 768px), (pointer: coarse) {
+  .mobile-shell .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer { padding-inline: 8px !important; }
+}

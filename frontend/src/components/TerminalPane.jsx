@@ -1623,39 +1623,38 @@ const TerminalPaneContent = function TerminalPaneContent({
                   conversationBusy={Boolean(structuredIsStreaming || ['accepted', 'running'].includes(currentSession?.status))}
                   readOnly={!sessionInputAllowed}
                 /> : undefined}
-                composerSecondaryAction={(
-                  <div className="status-permission-picker composer-controls">
-                    <div className="session-composer-actions">
-                    {showsAccess && (!accessInPicker || composerAccess !== 'auto-edit') && <ComposerPicker label="Access" menuTitle="Access"
-                      className={`session-access-picker composer-access-chip composer-access-chip-${composerAccess}`}
-                      value={composerAccess} options={ACCESS_OPTIONS}
-                      disabled={modelChangeDisabled} onChange={handleSelectAccess}
-                      icon={composerAccess === 'supervised'
-                        ? <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 8V3.2a1 1 0 0 1 2 0V7m0-4.6a1 1 0 0 1 2 0V7m0-3.6a1 1 0 0 1 2 0V8m0-2.6a1 1 0 0 1 2 0V10a5 5 0 0 1-5 5h-.4a4 4 0 0 1-3.2-1.6L1.8 10.6a1 1 0 0 1 1.5-1.3L5 10.6" /></svg>
-                        : <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0 1.75 2.5v4.16c0 4.09 2.56 7.8 6.25 9.34 3.69-1.54 6.25-5.25 6.25-9.34V2.5L8 0Zm4.75 6.66c0 3.26-1.93 6.22-4.75 7.62-2.82-1.4-4.75-4.36-4.75-7.62V3.52L8 1.63l4.75 1.89v3.14Z" /></svg>} />}
-                    {orchestraAvailable && <button type="button" className={`session-plan-toggle session-orchestra-toggle${orchestraOn ? ' active' : ''}`}
-                      aria-label="Orchestra" aria-pressed={orchestraOn} title="Orchestra: the agent asks first, proposes a plan, and delegates tasks you can follow on a canvas"
-                      onClick={() => setOrchestraView(!orchestraOn)}>
-                      <OrchestraMark size={14} className={undefined} />
-                      {orchestraOn && <span>Orchestra</span>}
-                    </button>}
-                    {orchestraActive && orchestraStep && <span className="orchestra-step-chip" title={`Replying to ${orchestraStep.label}`}>
-                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 4 2.5 7.5 6 11M2.5 7.5H10a3.5 3.5 0 0 1 3.5 3.5v1" /></svg>
-                      <span>{orchestraStep.label}</span>
-                      <button type="button" aria-label="Stop replying to this step" onClick={() => setOrchestraStep(null)}>
-                        <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
-                      </button>
-                    </span>}
-                    {(isV4Session || serverQueue.status === 'available') && <FollowupQueueButton sessionId={pane.sessionId} queue={serverQueue} variant="icon" />}
-                    </div>
-                    {composerModelAgentId ? <div className="workspace-start-model composer-model-slot" aria-busy={modelUpdatePending ? 'true' : undefined}>
-                      <AgentModelPicker compact composerTrigger agentId={composerModelAgentId} syncSelection={false} disabled={modelChangeDisabled} showSpeed={isCodexSession}
-                        value={currentSession?.model ? { model: currentSession.model, reasoning: currentSession.reasoning || '', ...(isCodexSession ? serviceTierEntry(currentSession.serviceTier) : {}) } : null}
-                        onChange={handleSelectModel} settings={accessSettings}
-                        onContinueIn={onStartThreadWithPrompt && isStructuredSession && currentSession?.cwd ? handleContinueIn : null} />
-                    </div> : isStructuredSession && <span className="session-composer-context">{getStructuredAgentLabel(currentSession)}{currentSession?.model ? ` · ${currentSession.model}` : ''}</span>}
-                  </div>
-                )}
+                composerPrimaryAction={composerModelAgentId ? <div className="workspace-start-model composer-model-slot" aria-busy={modelUpdatePending ? 'true' : undefined}>
+                  <AgentModelPicker compact composerTrigger agentId={composerModelAgentId} syncSelection={false} disabled={modelChangeDisabled} showSpeed={isCodexSession}
+                    value={currentSession?.model ? { model: currentSession.model, reasoning: currentSession.reasoning || '', ...(isCodexSession ? serviceTierEntry(currentSession.serviceTier) : {}) } : null}
+                    onChange={handleSelectModel} settings={accessSettings}
+                    onContinueIn={onStartThreadWithPrompt && isStructuredSession && currentSession?.cwd ? handleContinueIn : null} />
+                </div> : isStructuredSession ? <span className="session-composer-context">{getStructuredAgentLabel(currentSession)}{currentSession?.model ? ` · ${currentSession.model}` : ''}</span> : undefined}
+                composerStatusAction={<>
+                  {showsAccess && (!accessInPicker || composerAccess !== 'auto-edit') && <ComposerPicker label="Access" menuTitle="Access"
+                    className={`session-access-picker composer-access-chip composer-access-chip-${composerAccess}`}
+                    value={composerAccess} options={ACCESS_OPTIONS}
+                    disabled={modelChangeDisabled} onChange={handleSelectAccess}
+                    icon={composerAccess === 'supervised'
+                      ? <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 8V3.2a1 1 0 0 1 2 0V7m0-4.6a1 1 0 0 1 2 0V7m0-3.6a1 1 0 0 1 2 0V8m0-2.6a1 1 0 0 1 2 0V10a5 5 0 0 1-5 5h-.4a4 4 0 0 1-3.2-1.6L1.8 10.6a1 1 0 0 1 1.5-1.3L5 10.6" /></svg>
+                      : <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0 1.75 2.5v4.16c0 4.09 2.56 7.8 6.25 9.34 3.69-1.54 6.25-5.25 6.25-9.34V2.5L8 0Zm4.75 6.66c0 3.26-1.93 6.22-4.75 7.62-2.82-1.4-4.75-4.36-4.75-7.62V3.52L8 1.63l4.75 1.89v3.14Z" /></svg>} />}
+                  {orchestraActive && orchestraStep && <span className="orchestra-step-chip" title={`Replying to ${orchestraStep.label}`}>
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 4 2.5 7.5 6 11M2.5 7.5H10a3.5 3.5 0 0 1 3.5 3.5v1" /></svg>
+                    <span>{orchestraStep.label}</span>
+                    <button type="button" aria-label="Stop replying to this step" onClick={() => setOrchestraStep(null)}>
+                      <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+                    </button>
+                  </span>}
+                </>}
+                composerMenuBadge={Boolean(orchestraOn || (serverQueue.snapshot?.order.length > 0))}
+                composerSecondaryAction={<>
+                  {orchestraAvailable && <button type="button" className={`session-plan-toggle session-orchestra-toggle${orchestraOn ? ' active' : ''}`}
+                    aria-label="Orchestra" aria-pressed={orchestraOn} title="Orchestra: the agent asks first, proposes a plan, and delegates tasks you can follow on a canvas"
+                    onClick={() => setOrchestraView(!orchestraOn)}>
+                    <OrchestraMark size={14} className={undefined} />
+                    <span>Orchestra</span>
+                  </button>}
+                  {(isV4Session || serverQueue.status === 'available') && <FollowupQueueButton sessionId={pane.sessionId} queue={serverQueue} variant="menu" />}
+                </>}
               />
               {isStructuredSession && drawerOpen && <ThreadTerminalDrawer threadId={pane.sessionId} drawer={drawerTerminal} terminalInputAllowed={terminalInputAllowed}
                 sessionCwd={sessionCwd} fontSize={fontSize} webglEnabled={webglEnabled} isActive={isActive} fitSignal={fitSignal} owner={drawerOwner}

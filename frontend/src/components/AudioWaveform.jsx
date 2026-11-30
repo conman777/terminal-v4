@@ -1,6 +1,7 @@
 import { useRef, useEffect } from 'react';
 
-export function AudioWaveform({ audioStream, width = 120, height = 32, barCount = 24 }) {
+// A fluid waveform fills the width its container gives the canvas and paints in the canvas's CSS colour.
+export function AudioWaveform({ audioStream, width: fixedWidth = 120, height = 32, barCount: fixedBarCount = 24, fluid = false }) {
   const canvasRef = useRef(null);
   const animationRef = useRef(null);
   const audioContextRef = useRef(null);
@@ -15,6 +16,17 @@ export function AudioWaveform({ audioStream, width = 120, height = 32, barCount 
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+
+    let width = fixedWidth;
+    let barCount = fixedBarCount;
+    const fit = () => {
+      if (!fluid) return;
+      width = Math.max(40, Math.round(canvas.clientWidth) || fixedWidth);
+      barCount = Math.max(8, Math.floor((width + 3) / 6));
+      if (canvas.width !== width) canvas.width = width;
+    };
+    fit();
+    const fill = fluid ? window.getComputedStyle(canvas).color : 'rgba(255, 255, 255, 0.85)';
 
     // Create AudioContext and Analyser
     const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -34,13 +46,14 @@ export function AudioWaveform({ audioStream, width = 120, height = 32, barCount 
     const dataArray = new Uint8Array(bufferLength);
 
     // Bar dimensions
-    const barWidth = Math.max(2, (width - (barCount - 1) * 2) / barCount);
-    const gap = 2;
+    const gap = fluid ? 3 : 2;
     const minHeight = 4;
     const maxHeight = height - 4;
 
     const draw = () => {
       analyser.getByteFrequencyData(dataArray);
+      fit();
+      const barWidth = Math.max(2, (width - (barCount - 1) * gap) / barCount);
 
       // Clear canvas
       ctx.clearRect(0, 0, width, height);
@@ -58,7 +71,7 @@ export function AudioWaveform({ audioStream, width = 120, height = 32, barCount 
         const y = (height - barHeight) / 2;
 
         // Rounded rectangle
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.fillStyle = fill;
         ctx.beginPath();
         const radius = Math.min(barWidth / 2, 2);
         ctx.roundRect(x, y, barWidth, barHeight, radius);
@@ -82,14 +95,14 @@ export function AudioWaveform({ audioStream, width = 120, height = 32, barCount 
         audioContextRef.current.close();
       }
     };
-  }, [audioStream, width, height, barCount]);
+  }, [audioStream, fixedWidth, height, fixedBarCount, fluid]);
 
   return (
     <canvas
       ref={canvasRef}
-      width={width}
+      width={fixedWidth}
       height={height}
-      className="audio-waveform"
+      className={fluid ? 'audio-waveform audio-waveform-fluid' : 'audio-waveform'}
     />
   );
 }

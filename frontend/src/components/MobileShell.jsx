@@ -1007,7 +1007,7 @@ function MobileShellContent({
                       )}
                     </div>
                   )}
-                  {(isV4Session || serverQueue.status === 'available') && <FollowupQueueButton sessionId={currentSession?.id} queue={serverQueue} />}
+                  {(isV4Session || serverQueue.status === 'available') && <FollowupQueueButton sessionId={currentSession?.id} queue={serverQueue} variant="menu" />}
                   {isV4Session && <ConversationContextButton
                     sessionId={currentSession?.id} active={true}
                     controlState={structuredControlState}

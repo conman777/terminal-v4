@@ -1,0 +1,4 @@
+/* Bars sit on the text baseline; the tallest is as tall as the top of a lowercase "l" (0.73em). */
+.effort-bars { display: inline-flex; align-items: flex-end; flex: none; gap: 1.5px; height: .73em; }
+.effort-bars > i { display: block; flex: none; width: 2px; border-radius: 1px; background: color-mix(in srgb, var(--text-muted) 42%, transparent); }
+.effort-bars > i[data-lit="true"] { background: var(--accent-primary-light, var(--accent-primary)); }

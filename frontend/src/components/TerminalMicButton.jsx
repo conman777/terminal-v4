@@ -4,7 +4,7 @@ import { useVoiceInput } from '../hooks/useVoiceInput';
 import { apiFetch } from '../utils/api';
 import { AudioWaveform } from './AudioWaveform';
 
-export function TerminalMicButton({ sessionId, disabled, available = true, inline = false, showLabel = false, onRecordingChange, onStateChange, onTranscript, provider, disclosureOpen }) {
+export function TerminalMicButton({ sessionId, disabled, available = true, inline = false, fluidWaveform = false, showLabel = false, onRecordingChange, onStateChange, onTranscript, provider, disclosureOpen }) {
   const handleTranscript = useCallback(async (text) => {
     if (!text) return;
 
@@ -74,6 +74,7 @@ export function TerminalMicButton({ sessionId, disabled, available = true, inlin
             width={inline ? 100 : 140}
             height={inline ? 28 : 36}
             barCount={inline ? 20 : 28}
+            fluid={fluidWaveform}
           />
           <button
             type="button"

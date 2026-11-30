@@ -185,6 +185,7 @@ describe('file attachments in a browser', () => {
       const send = page.getByRole('button', { name: 'Send message' });
       await expect.poll(() => send.isEnabled()).toBe(true);
       const choosing = page.waitForEvent('filechooser');
+      await page.getByLabel('More composer actions').click();
       await page.getByRole('button', { name: 'Attach file' }).click();
       const chooser = await choosing;
       await page.evaluate(() => {
@@ -727,6 +728,7 @@ describe('file attachments in a browser', () => {
       const page = await context.newPage();
       await page.goto(origin);
       const chooserPromise = page.waitForEvent('filechooser');
+      await page.getByLabel('More composer actions').click();
       await page.getByRole('button', { name: 'Attach file' }).click();
       const chooser = await chooserPromise;
       expect(chooser.isMultiple()).toBe(true);
