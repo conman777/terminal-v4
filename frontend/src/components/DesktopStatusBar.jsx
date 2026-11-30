@@ -1720,7 +1720,7 @@ export function DesktopStatusBar({
   const pillBlock = <>
     <div className="composer-dock-row">
       {dockMenu}
-      <div className={`status-composer-pill${isMultiline ? ' multiline' : ''}`} data-voice={recordingVoice ? 'recording' : voiceBusy ? 'busy' : undefined}>
+      <div className={`status-composer-pill${isMultiline ? ' multiline' : ''}`} data-voice={recordingVoice?.[0] === 'direct' ? 'recording' : voiceBusy ? 'busy' : undefined}>
         {textareaEl}
         {recordingVoice && recordingVoice[0] === 'direct' && <RecordingTimer />}
         {showMicButtons && <div className="composer-direct-voice">
@@ -1811,7 +1811,7 @@ export function DesktopStatusBar({
           if (event.target === event.currentTarget || event.target === composerInputRef.current) setScrollCompact(false);
         }}
         onClick={event => {
-          if (event.target === event.currentTarget && !composerDisabled) composerInputRef.current?.focus();
+          if ((event.target === event.currentTarget || (event.target instanceof Element && event.target.classList.contains('status-composer-pill'))) && !composerDisabled) composerInputRef.current?.focus();
           else if (event.target instanceof Element && event.target.closest('button, summary, select, a')) setScrollCompact(false);
         }}
         onDragOver={handleComposerDragOver}

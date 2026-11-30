@@ -445,8 +445,8 @@
 .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock[open] > summary svg { transform: rotate(45deg); }
 .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock-badge { position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent-primary); box-shadow: 0 0 0 2px var(--bg-surface); }
 .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock .composer-input-options-menu { left: 0; right: auto; bottom: calc(100% + 8px); gap: 2px; padding: 6px; border-radius: 12px; }
-.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock .composer-input-options-menu button { display: flex; align-items: center; justify-content: flex-start; gap: 10px; box-sizing: border-box; width: 100%; height: auto; min-height: 36px; padding: 6px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text-secondary); font: 13px/1.4 var(--font-ui); text-align: left; cursor: pointer; }
-.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock .composer-input-options-menu button:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock .composer-input-options-menu button:not(.mobile-plan-toggle):not(.workspace-tools-button) { display: flex; align-items: center; justify-content: flex-start; gap: 10px; box-sizing: border-box; width: 100%; height: auto; min-height: 36px; padding: 6px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text-secondary); font: 13px/1.4 var(--font-ui); text-align: left; cursor: pointer; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock .composer-input-options-menu button:not(.mobile-plan-toggle):not(.workspace-tools-button):hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
 .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock .composer-input-options-menu .session-orchestra-toggle.active { color: var(--accent-primary); }
 .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock .composer-input-options-menu .composer-queue-count { position: static; margin-left: auto; }
 .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock .composer-input-options-menu :is(.composer-session-context, .terminal-mic-inline-container) { display: block; width: 100%; }
@@ -531,7 +531,7 @@
   .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line { min-height: 44px; align-items: center; }
   .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line .model-settings-popover .composer-model-trigger { min-height: 44px; padding-inline: 8px; font-size: 13px; }
   .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-line .status-composer-voice-status button { min-height: 44px; min-width: 44px; }
-  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock .composer-input-options-menu button { min-height: 44px; }
+  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock .composer-input-options-menu button:not(.mobile-plan-toggle):not(.workspace-tools-button) { min-height: 44px; }
   .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-pill-mode.scroll-compact .composer-under-line { display: flex; }
 }
 @media (prefers-reduced-motion: reduce) { .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill, .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock > summary svg { transition: none; } }
@@ -545,4 +545,18 @@
 /* The phone shell already pads its own edges by 8px, so 8px more gives the 16px gutter. */
 @media (max-width: 768px), (pointer: coarse) {
   .mobile-shell .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer { padding-inline: 8px !important; }
+}
+
+/* Pickers that open their own dropdown inside the plus menu list their choices inline instead of being clipped by it. */
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock .composer-input-options-menu .status-ai-controls { display: block; width: 100%; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock .composer-input-options-menu .status-ai-menu { position: static; width: 100%; min-width: 0; max-width: none; max-height: none; padding: 0 0 0 12px; border: 0; background: transparent; box-shadow: none; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock .composer-input-options-menu .mobile-composer-mode-pills { padding: 2px 0; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-primary > * { flex: 0 1 auto; max-width: 100%; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-primary .model-settings-popover { flex: 0 1 auto; min-width: 0; }
+.desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-under-state .composer-picker-menu { left: auto; right: 0; }
+
+/* On phones the wide "Retry cancellation" label would squeeze the message, so it shows as a round amber button (the name stays on its aria-label). */
+@media (max-width: 768px), (pointer: coarse) {
+  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .status-response-stop.status-response-retry { width: 44px; padding: 0; border-radius: 50%; color: var(--warning, #d97706); }
+  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .status-response-stop.status-response-retry > span { display: none; }
 }
