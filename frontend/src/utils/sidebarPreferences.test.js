@@ -5,12 +5,12 @@ import { readSidebarProjectFolders, useSidebarProjectFolders, writeSidebarProjec
 afterEach(() => localStorage.clear());
 
 describe('sidebar project folders preference', () => {
-  it('is off until chosen, and updates open sidebars when switched', () => {
+  it('is on until switched off, and updates open sidebars when switched', () => {
     const { result } = renderHook(() => useSidebarProjectFolders());
     const initial = [readSidebarProjectFolders(), result.current];
-    act(() => writeSidebarProjectFolders(true));
-    const on = [readSidebarProjectFolders(), result.current];
     act(() => writeSidebarProjectFolders(false));
-    expect([initial, on, result.current]).toEqual([[false, false], [true, true], false]);
+    const off = [readSidebarProjectFolders(), result.current];
+    act(() => writeSidebarProjectFolders(true));
+    expect([initial, off, result.current]).toEqual([[true, true], [false, false], true]);
   });
 });

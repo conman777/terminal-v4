@@ -1,5 +1,5 @@
 import { getActiveEnvironment, getEnvironmentSignal, subscribeEnvironment } from '../utils/remoteEnvironments';
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { getCompactSessionSubtitle, getSessionDisplayInfo } from '../utils/sessionDisplay';
 import { downloadProjectArchive } from '../utils/projectArchiveDownload';
@@ -12,7 +12,10 @@ import { normalizeProjectPath } from '../utils/projectPaths';
 import { useThreadOrder } from '../hooks/useThreadOrder';
 import { useTouchReorder } from '../hooks/useTouchReorder';
 import ThreadLineageDialog from './ThreadLineageDialog';
-import { DiffCounts, PullRequestChip, ThreadProviderMark } from './ThreadRowMeta';
+import { DiffCounts, PullRequestChip, ThreadProviderMark, WorkingDuration } from './ThreadRowMeta';
+import { AppCard, MachineTag } from './AppCards';
+import { useCollapsedApps } from '../utils/appCardPreferences';
+import { NO_PROJECT_KEY, homeDeviceName, isDefaultBranch, machineColor, orderAppGroups, summarizeApp, threadMachine, threadNeedsUser } from '../utils/appCards';
 import { useProjectGitSummary } from '../hooks/useProjectBranches';
 import { gitFactOwners, rowGitPath } from '../utils/threadRowInfo';
 import './MobileUI.css';
@@ -156,25 +159,27 @@ function DisclosureChevron({ expanded }) {
   </span>;
 }
 
-function SessionStateIndicator({ isBusy, showReady, needsRecovery }) {
-  if (needsRecovery) return <span className="mobile-session-state-indicator" aria-label="Needs attention" title="Needs attention">
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="var(--warning)" strokeWidth="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="M8 4.5v4.2M8 11v.2" strokeLinecap="round" /></svg>
+function SessionStateIndicator({ isBusy, showReady, needsRecovery, busySince = 0 }) {
+  if (needsRecovery) return <span className="mobile-session-state-indicator app-state-label attention" aria-label="Needs attention" title="Needs attention">
+    <span className="app-counter-dot" aria-hidden="true" /><span aria-hidden="true">Needs you</span>
   </span>;
   if (!isBusy && !showReady) return null;
 
   return (
     <span
-      className={`mobile-session-state-indicator${isBusy ? ' busy' : ' ready'}`}
+      className={`mobile-session-state-indicator app-state-label${isBusy ? ' busy' : ' ready'}`}
       aria-label={isBusy ? 'Working' : 'Ready to review'}
     >
       {isBusy ? (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <circle cx="8" cy="8" r="6" stroke="var(--border-default)" strokeWidth="2" />
-          <path d="M14 8a6 6 0 0 0-6-6" stroke="var(--accent-primary)" strokeWidth="2" strokeLinecap="round" />
-        </svg>
-      ) : (
-        <span className="mobile-session-state-dot" aria-hidden="true" />
-      )}
+        <>
+          <svg className="app-spinner" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="2" opacity=".25" />
+            <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+          </svg>
+          <span aria-hidden="true">Working</span>
+          {busySince > 0 && <span aria-hidden="true"><WorkingDuration since={busySince} /></span>}
+        </>
+      ) : <span aria-hidden="true">✓ Done</span>}
     </span>
   );
 }
@@ -300,7 +305,15 @@ export function MobileDrawer({
 
   const gitSessions = useMemo(() => visibleThreadGroups.flatMap(group => group.sessions), [visibleThreadGroups]);
   const gitPaths = useMemo(() => gitSessions.map(rowGitPath), [gitSessions]);
-  const { details: gitDetails } = useProjectGitSummary(gitPaths, { enabled: isOpen });
+  const { branches, details: gitDetails } = useProjectGitSummary(gitPaths, { enabled: isOpen });
+  const environment = useSyncExternalStore(subscribeEnvironment, getActiveEnvironment, () => null);
+  const homeName = useMemo(() => homeDeviceName(), []);
+  const [collapsedApps, setCollapsedApps] = useCollapsedApps();
+  const toggleApp = key => setCollapsedApps(previous => {
+    const next = new Set(previous);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    return next;
+  });
 
   const projectIdsByKey = useMemo(() => {
     const ids = new Map();
@@ -557,14 +570,22 @@ export function MobileDrawer({
     onClose();
   };
 
-  const renderThreadGroups = (groups) => groups.map((group) => (
-    <div key={group.projectPath || group.projectName} className="mobile-drawer-project-modern">
-      <div className="mobile-drawer-project-header-modern">
-        <span className="mobile-drawer-project-icon-modern"><FolderGlyph /></span>
-        <span className="mobile-drawer-project-name-modern">{group.projectName}</span>
-        <span className="mobile-drawer-project-count-modern">{group.sessions.length}</span>
-      </div>
-      <div className="mobile-drawer-project-sessions-modern">
+  const liveByKey = useMemo(() => {
+    const byKey = new Map();
+    for (const group of visibleThreadGroups) byKey.set(normalizeProjectPath(group.projectPath) || NO_PROJECT_KEY, [...(byKey.get(normalizeProjectPath(group.projectPath) || NO_PROJECT_KEY) || []), ...group.sessions]);
+    return byKey;
+  }, [visibleThreadGroups]);
+
+  const renderThreadGroups = (groups, { counters = false } = {}) => orderAppGroups(groups, activeSessionId).map((group) => {
+    const appKey = normalizeProjectPath(group.projectPath) || NO_PROJECT_KEY;
+    const live = liveByKey.get(appKey) || group.sessions;
+    const card = {
+      key: appKey, projectName: group.projectPath ? group.projectName : 'No project', projectPath: group.projectPath || '',
+      noProject: !group.projectPath, threadCount: live.length, ...(counters ? summarizeApp(live, sessionActivity) : { needs: 0, working: 0 }),
+    };
+    return (
+    <AppCard key={appKey} card={card} variant="drawer" expanded={searchingThreads || !collapsedApps.has(appKey)} onToggle={() => toggleApp(appKey)}>
+      <div className="app-card-rows mobile-drawer-project-sessions-modern">
         {group.sessions.map((session) => {
           const key = normalizeProjectPath(group.projectPath);
           const pinned = Boolean(session.thread?.pinned);
@@ -576,16 +597,18 @@ export function MobileDrawer({
           const up = canReorder ? stepTarget(siblings, session.id, -1) : null;
           const down = canReorder ? stepTarget(siblings, session.id, 1) : null;
           const display = getSessionDisplayInfo(session, 'Terminal');
-          const subtitle = getCompactSessionSubtitle(session, 'Terminal');
           const lastActivity = sessionActivity?.[session.id]?.lastActivity || session.updatedAt;
           const relativeTime = formatRelativeTime(lastActivity);
           const isActive = session.id === activeSessionId;
           const hasAttention = Boolean(sessionActivity?.[session.id]?.needsAttention);
           const isBusy = typeof sessionActivity?.[session.id]?.isBusy === 'boolean' ? sessionActivity[session.id].isBusy : Boolean(session.isBusy);
-          const needsRecovery = ['cleanup_required', 'reconciliation_required'].includes(session.status) || session.threadLifecycle?.requiresAttention === true;
+          const needsRecovery = threadNeedsUser(session);
+          const showReady = !isBusy && hasAttention && !isActive;
           const title = display.primaryLabel;
           const gitPath = gitOwners.get(session.id);
           const git = gitPath ? gitDetails[gitPath] : null;
+          const machine = threadMachine(session, environment, homeName);
+          const branch = branches?.[session.cwd] ?? branches?.[session.thread?.projectPath] ?? null;
           return <div key={session.id} className={`md-thread-row${armed ? ' thread-reorder-armed thread-reorder-active' : ''}${mark ? ` thread-reorder-over-${mark}` : ''}`} data-reorder-id={session.id} {...(canReorder ? touchReorder.bind(session.id, siblings) : {})}>
             <div className="md-thread-row-main"><button ref={node => {
             const previous = threadNodesRef.current.get(session.id);
@@ -594,20 +617,24 @@ export function MobileDrawer({
               if (previous && document.activeElement === previous) restoreThreadFocusRef.current = session.id;
               threadNodesRef.current.delete(session.id);
             }
-          }} type="button" className={`mobile-drawer-thread-item-modern${isActive ? ' active' : ''}`} aria-current={isActive ? 'true' : undefined} onClick={() => handleSelectSession(session.id)}>
+          }} type="button" className={`mobile-drawer-thread-item-modern${isActive ? ' active' : ''}`} aria-current={isActive ? 'true' : undefined} aria-labelledby={`md-thread-title-${session.id}`} aria-describedby={`md-thread-meta-${session.id} md-thread-facts-${session.id}`} onClick={() => handleSelectSession(session.id)}>
             <div className="thread-item-main-modern">
-              <span id={`md-thread-title-${session.id}`} className="thread-item-title-modern">{display.primaryLabel}</span>
-              <span className="thread-item-subtitle-modern md-thread-facts">
+              <span className="app-row-line">
+                <span id={`md-thread-title-${session.id}`} className="thread-item-title-modern">{display.primaryLabel}</span>
+                <span id={`md-thread-meta-${session.id}`} className="thread-item-meta-modern">
+                  {session.thread?.pinned && <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" role="img" aria-label="Pinned thread"><title>Pinned thread</title><path d="m16 3 5 5-4 1-3 5v4l-3-3-6 6 6-6-3-3h4l5-3z" /></svg>}
+                  <SessionStateIndicator isBusy={isBusy} needsRecovery={needsRecovery} showReady={showReady} busySince={sessionActivity?.[session.id]?.busySince || 0} />
+                  {relativeTime && !(isBusy || needsRecovery || showReady) && <span className="thread-item-time-modern">{relativeTime}</span>}
+                </span>
+              </span>
+              <span id={`md-thread-facts-${session.id}`} className="thread-item-subtitle-modern md-thread-facts">
                 <ThreadProviderMark session={session} decorative />
-                {subtitle && <span className="md-thread-subtitle-text">{subtitle}</span>}
+                <MachineTag name={machine.name} color={machineColor(machine)} />
+                {branch && !isDefaultBranch(branch) && <span className="app-branch" title={branch}>· {branch}</span>}
+                <span className="app-spacer" />
                 <PullRequestChip pullRequest={git?.pullRequest} linked={false} />
                 <DiffCounts diff={git?.diff} />
               </span>
-            </div>
-            <div className="thread-item-meta-modern">
-              {session.thread?.pinned && <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" role="img" aria-label="Pinned thread"><title>Pinned thread</title><path d="m16 3 5 5-4 1-3 5v4l-3-3-6 6 6-6-3-3h4l5-3z" /></svg>}
-              <SessionStateIndicator isBusy={isBusy} needsRecovery={needsRecovery} showReady={!isBusy && hasAttention && !isActive} />
-              {relativeTime && <span className="thread-item-time-modern">{relativeTime}</span>}
             </div>
           </button>
             <button type="button" className="md-thread-related" aria-label="Thread options" aria-describedby={`md-thread-title-${session.id}`} aria-expanded={armed} onClick={() => (armed ? touchReorder.disarm() : touchReorder.arm(session.id))}>
@@ -622,8 +649,9 @@ export function MobileDrawer({
           </div>;
         })}
       </div>
-    </div>
-  ));
+    </AppCard>
+    );
+  });
 
   const handleDrawerSwipeStart = (event) => {
     if (!isOpen) return;
@@ -785,7 +813,7 @@ export function MobileDrawer({
                   <strong>{row.title || 'Untitled conversation'}</strong><span>{row.snippet || 'No saved messages yet.'}</span>
                 </button>)}
               </section>}
-              {renderThreadGroups(otherGroups)}
+              {renderThreadGroups(otherGroups, { counters: true })}
               {workingCount > 0 && <section className="md-shelf-section" aria-label="Working threads">
                 <div className="md-shelf-header">
                   <span className="md-shelf-dot md-shelf-dot-working" aria-hidden="true" />

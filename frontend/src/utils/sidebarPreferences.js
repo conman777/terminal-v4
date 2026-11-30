@@ -4,7 +4,7 @@ const PROJECT_FOLDERS_KEY = 'terminalV4SidebarProjectFolders';
 const CHANGE_EVENT = 'terminal-v4-sidebar-preferences';
 
 export function readSidebarProjectFolders() {
-  try { return localStorage.getItem(PROJECT_FOLDERS_KEY) === 'true'; } catch { return false; }
+  try { return localStorage.getItem(PROJECT_FOLDERS_KEY) !== 'false'; } catch { return true; }
 }
 
 export function writeSidebarProjectFolders(enabled) {
@@ -20,5 +20,5 @@ function subscribe(listener) {
 }
 
 export function useSidebarProjectFolders() {
-  return useSyncExternalStore(subscribe, readSidebarProjectFolders, () => false);
+  return useSyncExternalStore(subscribe, readSidebarProjectFolders, () => true);
 }

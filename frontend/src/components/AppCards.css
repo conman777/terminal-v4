@@ -1,0 +1,117 @@
+/* App cards: one raised card per project with a coloured edge, shared by the desktop sidebar and the phone drawer. */
+.app-card {
+  --app-c: var(--accent-primary);
+  --app-name: color-mix(in srgb, var(--app-c) 62%, var(--text-primary));
+  --app-card-bg: color-mix(in srgb, var(--bg-elevated) 42%, var(--bg-surface));
+  position: relative; display: flex; flex-direction: column; min-width: 0; margin: 0 0 6px;
+  border: 0; border-radius: 12px; background: var(--app-card-bg); overflow: hidden;
+}
+.app-card::before { content: ''; position: absolute; inset: 0 auto 0 0; z-index: 1; width: 3px; background: var(--app-c); pointer-events: none; }
+.app-card-no-project { --app-name: var(--text-secondary); }
+.app-card-no-project::before { background: color-mix(in srgb, var(--text-muted) 60%, transparent); }
+
+.app-card-heading { position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; padding: 8px 8px 8px 13px; cursor: pointer; }
+.app-card-heading:hover { background: color-mix(in srgb, var(--app-c) 7%, transparent); }
+.app-card-toggle {
+  display: flex; flex: 1 1 0; align-items: center; gap: 8px; min-width: 0; padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: var(--app-name); font: 600 13px/1.2 var(--font-ui); text-align: left; cursor: pointer;
+}
+.app-card-toggle:focus-visible, .app-card-action:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
+.app-card-name { overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
+
+.app-tile {
+  display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; overflow: hidden; border-radius: 28%;
+  background: color-mix(in srgb, var(--app-c) 20%, var(--app-card-bg)); color: var(--app-name);
+}
+.app-tile svg { width: 56%; height: 56%; }
+.app-tile img { width: 76%; height: 76%; object-fit: contain; border-radius: 3px; }
+.app-tile-empty { border: 1.5px dashed color-mix(in srgb, var(--text-muted) 70%, transparent); background: transparent; color: var(--text-muted); }
+
+.app-counters { display: inline-flex; flex-shrink: 0; align-items: center; gap: 4px; }
+.app-counter { display: inline-flex; align-items: center; gap: 4px; height: 17px; padding: 0 6px; border-radius: 9px; font: 600 11px/1 var(--font-ui); font-variant-numeric: tabular-nums; }
+.app-counter-need { background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--warning); }
+.app-counter-work { background: color-mix(in srgb, var(--accent-working, #818cf8) 16%, transparent); color: var(--accent-working, #818cf8); }
+:root[data-theme="light"] .app-counter-work, :root[data-theme="light"] .app-working { --accent-working: #4f46e5; }
+.app-counter-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.app-spinner { animation: app-card-spin 1s linear infinite; }
+@keyframes app-card-spin { to { transform: rotate(360deg); } }
+.app-card-count { flex-shrink: 0; min-width: 14px; color: var(--text-muted); font: 500 11.5px/1 var(--font-ui); font-variant-numeric: tabular-nums; text-align: center; }
+
+.app-card-actions { position: absolute; top: 50%; right: 6px; display: inline-flex; gap: 2px; transform: translateY(-50%); opacity: 0; }
+.app-card-action {
+  display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 24px; height: 22px; padding: 0;
+  border: 0; border-radius: 6px; background: var(--app-card-bg); color: var(--text-secondary); cursor: pointer;
+}
+.app-card-heading:is(:hover, :focus-within) .app-card-actions, .app-card-actions:has([aria-expanded="true"]) { opacity: 1; }
+.app-card-sidebar .app-card-heading:is(:hover, :focus-within) :is(.app-counters, .app-card-count) { visibility: hidden; }
+.app-card-action:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+/* Thread rows inside a card (desktop). The row component is shared with the flat list, so only the card scope is restyled. */
+.app-card-sidebar .app-card-rows { display: flex; flex-direction: column; gap: 1px; padding: 0 4px 5px 7px; }
+.app-card-sidebar .threads-session-item.threads-card { padding: 6px 6px 6px 7px; gap: 2px; }
+.app-card-sidebar .threads-session-select { font-weight: 550; }
+.app-card-sidebar .threads-card-foot { min-height: 16px; }
+.app-card-sidebar .threads-card-foot .threads-card-branch { flex: 0 1 auto; }
+.app-card-sidebar .threads-card-foot .threads-card-branch::before { content: '·'; margin-right: 5px; }
+.app-card-sidebar .threads-session-indicator { height: auto; padding: 0; background: transparent !important; font-weight: 500; }
+.app-card-sidebar .threads-session-indicator.busy { color: var(--accent-working, #818cf8); }
+.app-card-sidebar .threads-session-indicator.ready { color: var(--success); }
+.app-card-sidebar .threads-session-indicator.ready .app-done-check { font-size: 11px; }
+
+.app-machine { display: inline-flex; flex: 0 1 auto; align-items: center; gap: 4px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.app-machine-home { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); }
+.app-machine-remote {
+  height: 17px; padding: 0 6px 0 5px; border-radius: 5px; font-weight: 500;
+  background: color-mix(in srgb, var(--machine-c) 18%, transparent); color: color-mix(in srgb, var(--machine-c) 72%, var(--text-primary));
+}
+.app-machine-remote span { overflow: hidden; text-overflow: ellipsis; }
+.app-machine-remote svg { flex-shrink: 0; }
+
+/* Phone drawer */
+.mobile-drawer-modern.mobile-ui .app-card-heading-drawer .app-card-actions { position: static; transform: none; opacity: 1; }
+.mobile-drawer-modern.mobile-ui .app-card-heading-drawer .app-card-action { background: transparent; }
+.mobile-drawer-modern.mobile-ui .app-state-label { animation: none; }
+.mobile-drawer-modern.mobile-ui .app-card-heading-drawer { min-height: 48px; padding: 6px 4px 6px 14px; }
+.mobile-drawer-modern.mobile-ui .app-card-heading-drawer .app-card-toggle { min-height: 44px; font-size: 14px; }
+.mobile-drawer-modern.mobile-ui .app-card-heading-drawer .app-card-action { width: 44px; height: 44px; }
+.mobile-drawer-modern.mobile-ui .app-card-drawer .app-card-rows { display: flex; flex-direction: column; gap: 1px; padding: 0 6px 6px 9px; }
+.mobile-drawer-modern.mobile-ui .app-card-drawer .md-thread-row-main { gap: 0; }
+.mobile-drawer-modern.mobile-ui .app-card.app-card-drawer .app-card-rows .mobile-drawer-thread-item-modern {
+  align-items: flex-start; min-height: 52px; padding: 8px 6px 8px 8px; border: 0; border-radius: 9px; background: transparent; box-shadow: none;
+}
+[data-theme] .mobile-drawer-modern.mobile-ui .app-card.app-card-drawer .app-card-rows .mobile-drawer-thread-item-modern.active { background: var(--bg-active); }
+.mobile-drawer-modern.mobile-ui .app-card-drawer .thread-item-main-modern { gap: 2px; padding-right: 0; }
+.mobile-drawer-modern.mobile-ui .app-card-drawer .app-row-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.mobile-drawer-modern.mobile-ui .app-card-drawer .thread-item-title-modern { flex: 1 1 0; min-width: 0; font-weight: 550; }
+.mobile-drawer-modern.mobile-ui .app-card-drawer .thread-item-meta-modern { align-items: center; gap: 6px; }
+.mobile-drawer-modern.mobile-ui .app-card-drawer .md-thread-facts .app-branch { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mobile-drawer-modern.mobile-ui .app-state-label { display: inline-flex; align-items: center; gap: 4px; font: 500 11.5px/1 var(--font-ui); white-space: nowrap; }
+.mobile-drawer-modern.mobile-ui .app-state-label.busy { color: var(--accent-working, #818cf8); }
+.mobile-drawer-modern.mobile-ui .app-state-label.attention { color: var(--warning); }
+.mobile-drawer-modern.mobile-ui .app-state-label.ready { color: var(--success); }
+.mobile-drawer-modern.mobile-ui .md-thread-related { color: var(--text-muted); }
+
+/* Customise popover (portalled to the body) */
+.app-customize {
+  position: fixed; z-index: 3000; display: grid; gap: 8px; width: 232px; max-width: calc(100vw - 16px); padding: 10px; box-sizing: border-box;
+  border: 1px solid var(--border-default); border-radius: 12px; background: var(--bg-elevated); color: var(--text-primary);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .35); font: 12px var(--font-ui);
+}
+.app-customize-title { color: var(--text-muted); font-weight: 600; letter-spacing: .02em; }
+.app-customize-swatches, .app-customize-glyphs { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+.app-swatch { height: 28px; border: 2px solid transparent; border-radius: 8px; background: var(--swatch); cursor: pointer; }
+.app-swatch[aria-pressed="true"] { border-color: var(--text-primary); }
+.app-glyph-choice { display: inline-flex; align-items: center; justify-content: center; height: 30px; padding: 0; border: 1px solid transparent; border-radius: 8px; background: var(--bg-hover); color: var(--text-secondary); cursor: pointer; }
+.app-glyph-choice svg { width: 17px; height: 17px; }
+.app-glyph-choice[aria-pressed="true"] { border-color: var(--accent-primary); color: var(--text-primary); }
+.app-customize button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
+.app-customize-reset { min-height: 30px; border: 0; border-radius: 8px; background: transparent; color: var(--text-secondary); font: inherit; text-align: left; cursor: pointer; }
+.app-customize-reset:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
+.app-customize-reset:disabled { opacity: .45; cursor: default; }
+@media (pointer: coarse) {
+  .app-swatch, .app-glyph-choice { height: 40px; }
+  .app-customize-reset { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) { .app-spinner { animation: none; } }
+.app-card-sidebar .threads-session-indicator.ready .threads-session-ready-dot { display: none; }
+.app-spacer { flex: 1 1 0; min-width: 0; }

@@ -1,5 +1,6 @@
 import { useMinuteTick } from '../hooks/useMinuteTick';
 import { isMacPlatform } from '../utils/keybindings';
+import { abbreviateCount } from '../utils/appCards';
 import { describeDiffCounts, describePullRequest, formatWorkingDuration, threadProvider } from '../utils/threadRowInfo';
 import './ThreadRowMeta.css';
 
@@ -50,8 +51,8 @@ export function DiffCounts({ diff }) {
   const info = describeDiffCounts(diff);
   if (!info) return null;
   return <span className="thread-diff-counts" role="img" title={info.title} aria-label={info.title}>
-    <span className="thread-diff-added">+{info.added}</span>
-    <span className="thread-diff-removed">−{info.removed}</span>
+    <span className="thread-diff-added">+{abbreviateCount(info.added)}</span>
+    <span className="thread-diff-removed">−{abbreviateCount(info.removed)}</span>
   </span>;
 }
 
