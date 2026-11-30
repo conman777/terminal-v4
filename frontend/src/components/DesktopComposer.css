@@ -516,7 +516,7 @@
 .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .terminal-mic-stop-inline:hover { background: color-mix(in srgb, var(--error) 26%, transparent); transform: none; }
 
 @media (max-width: 768px), (pointer: coarse) {
-  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer { --dock: 44px; --pill-min: 52px; --pill-radius: 26px; --pill-radius-multiline: 22px; padding-inline: 16px !important; }
+  .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer { --dock: 44px; --pill-min: 52px; --pill-radius: 26px; --pill-radius-multiline: 22px; padding-inline: var(--workspace-gutter, 16px) !important; }
   .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .composer-dock > summary { border-radius: 14px; }
   .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .status-composer-input { padding: 13px 0 !important; font-size: 16px !important; line-height: 24px !important; max-height: 144px !important; }
   .desktop-status-bar.desktop-status-bar-shell.workspace-composer.pill-composer .status-composer-pill .status-composer-input:focus { max-height: 144px !important; }
