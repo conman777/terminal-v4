@@ -329,7 +329,7 @@ export default function ThreadsSidebar({
       next.delete(activeProjectKey);
       return next;
     });
-  }, [activeProjectKey, activeSessionId]);
+  }, [activeProjectKey, activeSessionId, setCollapsedProjects]);
 
   const toggleProjectCollapsed = key => {
     setCollapsedProjects(previous => {

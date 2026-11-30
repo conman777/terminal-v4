@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::env;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -193,6 +194,20 @@ pub struct SidebarProject {
     pub name: String,
 }
 
+pub const PROJECT_APPEARANCE_GLYPHS: [&str; 11] = [
+    "terminal", "web", "game", "library", "generic", "cube", "puzzle", "brush", "camera", "bolt",
+    "star",
+];
+
+/// A user's colour (`#rrggbb`) and icon choice for one project folder in the thread list.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectAppearance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glyph: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct UserSettings {
@@ -209,6 +224,7 @@ pub struct UserSettings {
     pub recent_folders: Option<Vec<String>>,
     pub pinned_folders: Option<Vec<String>>,
     pub sidebar_projects: Option<Vec<SidebarProject>>,
+    pub project_appearance: Option<BTreeMap<String, ProjectAppearance>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

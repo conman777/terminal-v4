@@ -67,9 +67,11 @@ beforeAll(async () => {
         details: { [root + 'terminal-v4']: { diff: { files: 14, added: 2214, removed: 38120 }, pullRequest: { number: 412, state: 'OPEN', title: 'Orchestra mode', checks: {} } } },
       });
     }
-    if (url.pathname === '/api/project-appearance') {
+    if (url.pathname === '/api/workspace/project-appearance') {
       const kinds = { 'terminal-v4': 'terminal', portal3: 'web', 'factorio-3d': 'game', 'ui-design-skill': 'library' };
-      return send(200, { kind: kinds[url.searchParams.get('path').split('/').pop()] || 'generic', icon: null });
+      const name = url.searchParams.get('path').split('/').pop();
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#3b82f6"/><path d="M8 22 16 8l8 14z" fill="#fff"/></svg>';
+      return send(200, { kind: kinds[name] || 'generic', icon: name === 'portal3' ? { mime: 'image/svg+xml', data: Buffer.from(svg).toString('base64') } : null });
     }
     if (url.pathname === '/api/settings') return send(200, { projectAppearance: { [(root + 'ui-design-skill').toLowerCase()]: { color: '#f472b6', glyph: 'brush' } } });
     if (url.pathname.startsWith('/api/')) return send(200, []);
@@ -124,6 +126,8 @@ describe('app cards in a real browser', () => {
       expect(facts.join('|')).toContain('+2.2k');
       expect(facts.join('|')).toContain('−38k');
       expect(await page.locator('.app-card .threads-card-foot').evaluateAll(nodes => nodes.filter(node => /\b(main|master)\b/.test(node.textContent)).length)).toBe(0);
+      expect(await page.locator('.app-card').nth(1).locator('.app-tile img').count()).toBe(1);
+      expect(await page.locator('.app-card').first().locator('.app-tile img').count()).toBe(0);
       expect(await page.locator('.app-machine-remote').allTextContents()).toEqual(['Windows PC', 'Mac mini', 'Mac mini']);
       expect(await noOverflow(page)).toBe(true);
       const tree = page.locator('.threads-card-list');

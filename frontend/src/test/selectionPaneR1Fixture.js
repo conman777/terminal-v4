@@ -108,6 +108,7 @@ export function installSelectionPaneR1Fixture() {
     if (method === 'GET' && route === '/api/preview/active-ports') return json({ ports: [] });
     if (method === 'GET' && route === '/api/system/preview-config') return json({ preferPathBased: true, defaultMode: 'path-first' });
     if (method === 'POST' && route === '/api/workspace/git/branches') return json({ branches: {} });
+    if (method === 'GET' && route === '/api/workspace/project-appearance') return json({ kind: 'generic', icon: null });
     if (method === 'GET' && route === '/api/system/editors') return json({ editors: [] });
     if (method === 'GET' && route === '/api/workspace/skills') return json({ skills: [], warnings: [] });
     if (method === 'GET' && route === '/api/workspace/ideas') return json({ thoughts: [], tasks: [] });

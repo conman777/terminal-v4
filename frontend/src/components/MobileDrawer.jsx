@@ -1,7 +1,7 @@
 import { getActiveEnvironment, getEnvironmentSignal, subscribeEnvironment } from '../utils/remoteEnvironments';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
-import { getCompactSessionSubtitle, getSessionDisplayInfo } from '../utils/sessionDisplay';
+import { getSessionDisplayInfo } from '../utils/sessionDisplay';
 import { downloadProjectArchive } from '../utils/projectArchiveDownload';
 import { apiFetch } from '../utils/api';
 import { captureAuthScope, isAuthScopeCurrent, subscribeAuth } from '../utils/auth';

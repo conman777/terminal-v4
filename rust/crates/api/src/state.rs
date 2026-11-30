@@ -2,13 +2,14 @@ use bcrypt::{hash, verify, DEFAULT_COST};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use terminal_v4_core::{
-    AppConfig, AuthMeResponse, AuthResult, Bookmark, Note, SidebarProject, TerminalSandboxInfo,
-    TerminalSessionSnapshot, TerminalSessionSummary, TerminalStreamEvent, ThreadMetadata,
-    TokenPair, UserPublic, UserSettings, SANDBOX_MODES,
+    AppConfig, AuthMeResponse, AuthResult, Bookmark, Note, ProjectAppearance, SidebarProject,
+    TerminalSandboxInfo, TerminalSessionSnapshot, TerminalSessionSummary, TerminalStreamEvent,
+    ThreadMetadata, TokenPair, UserPublic, UserSettings, PROJECT_APPEARANCE_GLYPHS, SANDBOX_MODES,
 };
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use uuid::Uuid;
@@ -230,6 +231,7 @@ pub struct SettingsPatch {
     pub recent_folders: FieldPatch<Vec<String>>,
     pub pinned_folders: FieldPatch<Vec<String>>,
     pub sidebar_projects: FieldPatch<Vec<SidebarProject>>,
+    pub project_appearance: FieldPatch<BTreeMap<String, ProjectAppearance>>,
 }
 
 impl Default for SettingsPatch {
@@ -247,6 +249,7 @@ impl Default for SettingsPatch {
             recent_folders: FieldPatch::Missing,
             pinned_folders: FieldPatch::Missing,
             sidebar_projects: FieldPatch::Missing,
+            project_appearance: FieldPatch::Missing,
         }
     }
 }
@@ -1749,7 +1752,7 @@ impl AppState {
         let connection = self.lock_db()?;
         let row = connection
             .query_row(
-                "SELECT groq_api_key, preview_url, terminal_font_size, sidebar_collapsed, terminal_webgl_enabled, desktop_allow_terminal_input, theme, tab_order, sandbox_default_mode, recent_folders, pinned_folders, sidebar_projects FROM user_settings WHERE user_id = ?",
+                "SELECT groq_api_key, preview_url, terminal_font_size, sidebar_collapsed, terminal_webgl_enabled, desktop_allow_terminal_input, theme, tab_order, sandbox_default_mode, recent_folders, pinned_folders, sidebar_projects, project_appearance FROM user_settings WHERE user_id = ?",
                 params![user.user_id],
                 |row| {
                     Ok((
@@ -1765,6 +1768,7 @@ impl AppState {
                         row.get::<_, Option<String>>(9)?,
                         row.get::<_, Option<String>>(10)?,
                         row.get::<_, Option<String>>(11)?,
+                        row.get::<_, Option<String>>(12)?,
                     ))
                 },
             )
@@ -1784,6 +1788,7 @@ impl AppState {
             recent_folders,
             pinned_folders,
             sidebar_projects,
+            project_appearance,
         )) = row
         else {
             return Ok(UserSettings {
@@ -1800,6 +1805,7 @@ impl AppState {
                 recent_folders: None,
                 pinned_folders: None,
                 sidebar_projects: None,
+                project_appearance: None,
             });
         };
 
@@ -1817,6 +1823,9 @@ impl AppState {
             recent_folders: deserialize_array(recent_folders)?,
             pinned_folders: deserialize_array(pinned_folders)?,
             sidebar_projects: deserialize_array(sidebar_projects)?,
+            project_appearance: project_appearance
+                .map(|value| serde_json::from_str(&value).map_err(|error| error.to_string()))
+                .transpose()?,
         })
     }
 
@@ -1916,6 +1925,12 @@ impl AppState {
             &user.user_id,
             "sidebar_projects",
             &patch.sidebar_projects,
+        )?;
+        update_json_patch(
+            &transaction,
+            &user.user_id,
+            "project_appearance",
+            &patch.project_appearance,
         )?;
         transaction
             .execute(
@@ -2466,6 +2481,7 @@ impl AppState {
             ("recent_folders", "TEXT"),
             ("pinned_folders", "TEXT"),
             ("sidebar_projects", "TEXT"),
+            ("project_appearance", "TEXT"),
         ] {
             if !columns
                 .iter()
@@ -2894,6 +2910,7 @@ impl SettingsPatch {
             recent_folders: read_nullable_string_array(&map, "recentFolders")?,
             pinned_folders: read_nullable_string_array(&map, "pinnedFolders")?,
             sidebar_projects: read_nullable_sidebar_projects(&map, "sidebarProjects")?,
+            project_appearance: read_nullable_project_appearance(&map, "projectAppearance")?,
         })
     }
 }
@@ -3308,6 +3325,60 @@ fn read_nullable_string_array(
         Some(_) => Err(format!("{key} must be an array of strings or null")),
         None => Ok(FieldPatch::Missing),
     }
+}
+
+const MAX_PROJECT_APPEARANCES: usize = 200;
+
+fn read_nullable_project_appearance(
+    map: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<FieldPatch<BTreeMap<String, ProjectAppearance>>, String> {
+    let invalid = || format!("{key} must map project paths to a #rrggbb colour and a known glyph");
+    let object = match map.get(key) {
+        Some(Value::Object(object)) => object,
+        Some(Value::Null) => return Ok(FieldPatch::Null),
+        Some(_) => return Err(format!("{key} must be an object or null")),
+        None => return Ok(FieldPatch::Missing),
+    };
+    if object.len() > MAX_PROJECT_APPEARANCES {
+        return Err(format!(
+            "{key} may hold at most {MAX_PROJECT_APPEARANCES} projects"
+        ));
+    }
+    let mut parsed = BTreeMap::new();
+    for (path, value) in object {
+        let Value::Object(entry) = value else {
+            return Err(invalid());
+        };
+        if path.is_empty()
+            || path.len() > 1024
+            || entry.keys().any(|name| name != "color" && name != "glyph")
+        {
+            return Err(invalid());
+        }
+        let color = match entry.get("color") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(color))
+                if color.len() == 7
+                    && color.starts_with('#')
+                    && color[1..].chars().all(|digit| digit.is_ascii_hexdigit()) =>
+            {
+                Some(color.to_ascii_lowercase())
+            }
+            Some(_) => return Err(invalid()),
+        };
+        let glyph = match entry.get("glyph") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(glyph)) if PROJECT_APPEARANCE_GLYPHS.contains(&glyph.as_str()) => {
+                Some(glyph.clone())
+            }
+            Some(_) => return Err(invalid()),
+        };
+        if color.is_some() || glyph.is_some() {
+            parsed.insert(path.clone(), ProjectAppearance { color, glyph });
+        }
+    }
+    Ok(FieldPatch::Value(parsed))
 }
 
 fn read_nullable_sidebar_projects(

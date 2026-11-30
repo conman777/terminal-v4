@@ -23,7 +23,7 @@ export function loadProjectAppearance(path) {
   if (!requests.has(key)) {
     requests.set(key, (async () => {
       try {
-        const response = await apiFetch(`/api/project-appearance?path=${encodeURIComponent(path)}`);
+        const response = await apiFetch(`/api/workspace/project-appearance?path=${encodeURIComponent(path)}`);
         return response?.ok ? parseProjectAppearance(await response.json()) : null;
       } catch { return null; }
     })());

@@ -113,7 +113,13 @@ impl Capabilities {
                 if read {
                     matches!(
                         tail,
-                        ["profile" | "history" | "skills" | "proposals" | "rewind" | "tasks"]
+                        ["profile"
+                            | "history"
+                            | "skills"
+                            | "proposals"
+                            | "rewind"
+                            | "tasks"
+                            | "project-appearance"]
                             | [
                                 "git",
                                 "status" | "diff" | "branches" | "worktrees" | "checkpoints"
@@ -370,6 +376,8 @@ mod tests {
         assert!(observer.allows_http("HEAD", "/api/workspace/git/branches"));
         assert!(!observer.allows_http("POST", "/api/workspace/git/branches"));
         assert!(!observer.allows_http("GET", "/api/workspace/git/branches/extra"));
+        assert!(observer.allows_http("GET", "/api/workspace/project-appearance"));
+        assert!(!observer.allows_http("POST", "/api/workspace/project-appearance"));
     }
     #[test]
     fn observer_can_read_history_but_cannot_execute_or_modify() {
