@@ -26,6 +26,7 @@ pub mod passkey;
 pub mod preview;
 mod process_tree;
 pub mod processes;
+mod project_appearance;
 #[cfg(unix)]
 pub mod provider_connections;
 #[cfg(not(unix))]
@@ -299,6 +300,7 @@ pub fn app(state: AppState) -> Router {
         .merge(orchestra::routes())
         .merge(thread_lineage::routes())
         .merge(thread_order::routes())
+        .merge(project_appearance::routes())
         .merge(composer_drafts::routes())
         .merge(agent_mcp_apps::routes())
         .merge(agent_browser::routes())
@@ -9565,6 +9567,137 @@ mod tests {
             Some("********************7890")
         );
         assert_eq!(payload.recent_folders, Some(vec!["C:\\repo-a".to_string()]));
+    }
+
+    #[tokio::test]
+    async fn project_appearance_settings_round_trip_and_reject_bad_values() {
+        let state = test_state();
+        let token = issue_access_token(&state.config().jwt_secret, "user-appearance", "conor");
+        let app = app(state);
+        let patch = |body: Value| {
+            let app = app.clone();
+            let token = token.clone();
+            async move {
+                app.oneshot(
+                    Request::builder()
+                        .method("PATCH")
+                        .uri("/api/settings")
+                        .header("Authorization", format!("Bearer {token}"))
+                        .header("Content-Type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .expect("request should build"),
+                )
+                .await
+                .expect("router should respond")
+                .status()
+            }
+        };
+        let read = || {
+            let app = app.clone();
+            let token = token.clone();
+            async move {
+                let response = app
+                    .oneshot(
+                        Request::builder()
+                            .uri("/api/settings")
+                            .header("Authorization", format!("Bearer {token}"))
+                            .body(Body::empty())
+                            .expect("request should build"),
+                    )
+                    .await
+                    .expect("router should respond");
+                let body = response.into_body().collect().await.unwrap().to_bytes();
+                serde_json::from_slice::<Value>(&body).unwrap()["projectAppearance"].clone()
+            }
+        };
+
+        assert_eq!(read().await, Value::Null);
+        assert_eq!(
+            patch(json!({ "projectAppearance": { "/dev/app": { "color": "#A3E635", "glyph": "brush" }, "/dev/empty": {} } })).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            read().await,
+            json!({ "/dev/app": { "color": "#a3e635", "glyph": "brush" } })
+        );
+        for bad in [
+            json!({ "/dev/app": { "color": "red" } }),
+            json!({ "/dev/app": { "glyph": "skull" } }),
+            json!({ "/dev/app": { "color": "#a3e635", "extra": 1 } }),
+            json!({ "": { "color": "#a3e635" } }),
+            json!(["/dev/app"]),
+        ] {
+            assert_eq!(
+                patch(json!({ "projectAppearance": bad })).await,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        assert_eq!(
+            read().await,
+            json!({ "/dev/app": { "color": "#a3e635", "glyph": "brush" } })
+        );
+        assert_eq!(
+            patch(json!({ "projectAppearance": null })).await,
+            StatusCode::OK
+        );
+        assert_eq!(read().await, Value::Null);
+    }
+
+    #[tokio::test]
+    async fn project_appearance_route_serves_a_project_icon_only_to_signed_in_users_for_allowed_folders(
+    ) {
+        let state = test_state();
+        let token = issue_access_token(&state.config().jwt_secret, "user-icon", "conor");
+        let app = app(state);
+        let project = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        fs::write(
+            project.path().join("favicon.svg"),
+            "<svg xmlns='http://www.w3.org/2000/svg'/>",
+        )
+        .unwrap();
+        fs::write(project.path().join("Cargo.toml"), "[[bin]]\nname='x'").unwrap();
+        let get = |path: String, signed_in: bool| {
+            let app = app.clone();
+            let token = token.clone();
+            async move {
+                let mut request = Request::builder().uri(format!(
+                    "/api/workspace/project-appearance?path={}",
+                    path.replace('/', "%2F")
+                ));
+                if signed_in {
+                    request = request.header("Authorization", format!("Bearer {token}"));
+                }
+                let response = app
+                    .oneshot(request.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let cache = response.headers().get("cache-control").cloned();
+                let body = response.into_body().collect().await.unwrap().to_bytes();
+                (
+                    status,
+                    cache,
+                    serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
+                )
+            }
+        };
+        let folder = project.path().to_string_lossy().to_string();
+
+        let (status, cache, body) = get(folder.clone(), true).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(cache.unwrap(), "private, max-age=300");
+        assert_eq!(body["kind"], "terminal");
+        assert_eq!(body["icon"]["mime"], "image/svg+xml");
+        assert_eq!(get(folder, false).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            get("relative/path".into(), true).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(get("/".into(), true).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            get("/definitely/not/here".into(), true).await.0,
+            StatusCode::FORBIDDEN
+        );
     }
 
     #[tokio::test]

@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import ThreadsSessionItem from './ThreadsSessionItem';
 import { useTheme } from '../contexts/ThemeContext';
 import { apiFetch } from '../utils/api';
 import { captureAuthScope, isAuthScopeCurrent, subscribeAuth } from '../utils/auth';
-import { getEnvironmentSignal, subscribeEnvironment } from '../utils/remoteEnvironments';
+import { getActiveEnvironment, getEnvironmentSignal, subscribeEnvironment } from '../utils/remoteEnvironments';
 import { normalizeProjectPath } from '../utils/projectPaths';
 import { useProjectGitSummary } from '../hooks/useProjectBranches';
 import { useModifierHeld } from '../hooks/useModifierHeld';
@@ -16,6 +16,9 @@ import { useThreadOrder } from '../hooks/useThreadOrder';
 import { useSidebarProjectFolders } from '../utils/sidebarPreferences';
 import { useSnoozeExpiry } from '../hooks/useSnoozeExpiry';
 import ThreadLineageDialog from './ThreadLineageDialog';
+import { AppCard } from './AppCards';
+import { useCollapsedApps } from '../utils/appCardPreferences';
+import { buildAppCards, homeDeviceName, machineColor, threadMachine } from '../utils/appCards';
 import './ThreadRelations.css';
 import './ThreadsSidebar.css';
 import { WorkspaceToolsButton } from './WorkspaceToolsButton';
@@ -111,7 +114,9 @@ export default function ThreadsSidebar({
   const showProjectFolders = typeof projectFolders === 'boolean' ? projectFolders : savedProjectFolders;
   const [showArchived, setShowArchived] = useState(false);
   const [openShelves, setOpenShelves] = useState(() => ({ working: false, snoozed: false, settled: false }));
-  const [collapsedProjects, setCollapsedProjects] = useState(() => new Set());
+  const [collapsedProjects, setCollapsedProjects] = useCollapsedApps();
+  const environment = useSyncExternalStore(subscribeEnvironment, getActiveEnvironment, () => null);
+  const homeName = useMemo(() => homeDeviceName(), []);
   const [searchQuery, setSearchQuery] = useState('');
   const [projectFilter, setProjectFilter] = useState(null);
   const [historySearch, setHistorySearch] = useState({ rows: [], loading: false, error: '' });
@@ -294,14 +299,17 @@ export default function ThreadsSidebar({
   }, [visibleProjectGroups, mainRecentSessions, projectFilter, normalizedQuery, projectNames]);
 
   const visiblePinnedSessions = filteredPinnedSessions.filter(session => !snoozedIds.has(session.id) && !settledIds.has(session.id));
+  // App cards hold pinned threads at the top of their card; counters also see threads tucked into shelves.
+  const appCards = showProjectFolders ? buildAppCards({
+    projects: groupedRecentProjects, pinned: visiblePinnedSessions, liveSessions: [...filteredPinnedSessions, ...recentSessions],
+    pathOf: sessionProjectPath, activeSessionId, sessionActivity,
+  }) : [];
   // Git facts go on rows people can see, not on threads tucked into a collapsed shelf.
   const gitOwners = gitFactOwners([...visiblePinnedSessions, ...mainRecentSessions]);
-  const jumpIds = [
-    ...visiblePinnedSessions,
-    ...(showProjectFolders
-      ? groupedRecentProjects.flatMap(group => (normalizedQuery || !collapsedProjects.has(group.key) ? group.sessions : []))
-      : mainRecentSessions),
-  ].slice(0, THREAD_JUMP_LIMIT).map(session => session.id);
+  const jumpIds = (showProjectFolders
+    ? appCards.flatMap(group => (normalizedQuery || !collapsedProjects.has(group.key) ? group.sessions : []))
+    : [...visiblePinnedSessions, ...mainRecentSessions]
+  ).slice(0, THREAD_JUMP_LIMIT).map(session => session.id);
   const jumpKey = jumpIds.join('\n');
   const jumpAvailable = useThreadJumpAvailable();
   const showJumpHints = useModifierHeld(!isCollapsed && jumpAvailable && jumpIds.length > 0);
@@ -312,7 +320,7 @@ export default function ThreadsSidebar({
     return registerThreadJumpTargets(jumpKey.split('\n'), id => selectSessionRef.current?.(id));
   }, [isCollapsed, jumpKey]);
 
-  const activeProjectKey = groupedRecentProjects.find(group => group.sessions.some(session => session.id === activeSessionId))?.key;
+  const activeProjectKey = (showProjectFolders ? appCards : groupedRecentProjects).find(group => group.sessions.some(session => session.id === activeSessionId))?.key;
   useLayoutEffect(() => {
     if (!activeProjectKey) return;
     setCollapsedProjects(previous => {
@@ -321,7 +329,7 @@ export default function ThreadsSidebar({
       next.delete(activeProjectKey);
       return next;
     });
-  }, [activeProjectKey, activeSessionId]);
+  }, [activeProjectKey, activeSessionId, setCollapsedProjects]);
 
   const toggleProjectCollapsed = key => {
     setCollapsedProjects(previous => {
@@ -417,10 +425,12 @@ export default function ThreadsSidebar({
     };
   };
 
-  const renderCard = (session, _index, list = []) => {
+  const renderCard = (session, _index, list = [], inCard = false) => {
     const path = sessionProjectPath(session);
     const gitPath = gitOwners.get(session.id);
     const jumpIndex = showJumpHints ? jumpIds.indexOf(session.id) : -1;
+    const cardLayout = showProjectFolders && inCard;
+    const machine = cardLayout ? threadMachine(session, environment, homeName) : null;
     return (
       <ThreadsSessionItem
         key={session.id}
@@ -441,6 +451,9 @@ export default function ThreadsSidebar({
         busySince={sessionActivity?.[session.id]?.busySince || 0}
         gitDetails={gitPath ? gitDetails[gitPath] || null : null}
         jumpHint={jumpIndex >= 0 ? jumpIndex : null}
+        cardLayout={cardLayout}
+        machineName={machine?.name || ''}
+        machineColor={machine ? machineColor(machine) : ''}
         isActive={session.id === activeSessionId}
         hasActivity={sessionActivity?.[session.id]?.needsAttention}
         onSelect={onSelectSession}
@@ -549,7 +562,7 @@ export default function ThreadsSidebar({
                 <span>{row.snippet || 'No saved messages yet.'}</span>
               </button>)}
             </section>}
-            {visiblePinnedSessions.length > 0 && (
+            {!showProjectFolders && visiblePinnedSessions.length > 0 && (
               <div className="pro-tree-section threads-pinned">
                 <div className="pro-section-title">Pinned</div>
                 {visiblePinnedSessions.map(renderCard)}
@@ -558,48 +571,21 @@ export default function ThreadsSidebar({
 
             <div className="pro-tree-section threads-recent">
               {showProjectFolders ? <>
-              {groupedRecentProjects.map(group => {
-                const expanded = Boolean(normalizedQuery) || !collapsedProjects.has(group.key);
-                const groupBranch = group.projectPath ? branches?.[group.projectPath] || '' : '';
-                return (
-                  <section key={group.key} className="threads-project-group" aria-label={group.projectName}>
-                    <div className="threads-project-group-header">
-                      <button
-                        type="button"
-                        className="threads-project-group-toggle"
-                        ref={node => {
-                          if (node) projectTogglesRef.current.set(group.key, node);
-                          else projectTogglesRef.current.delete(group.key);
-                        }}
-                        aria-expanded={expanded}
-                        onClick={() => toggleProjectCollapsed(group.key)}
-                      >
-                        <span className={`threads-project-chevron${expanded ? ' expanded' : ''}`} aria-hidden="true">
-                          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m9 6 6 6-6 6" /></svg>
-                        </span>
-                        <span className="threads-project-group-name" title={group.projectPath || group.projectName}>{group.projectName}</span>
-                        {groupBranch && <span className="threads-project-group-branch" title={groupBranch}>{groupBranch}</span>}
-                      </button>
-                      {group.projectPath && onCreateSession && (
-                        <button
-                          type="button"
-                          className="threads-project-group-add"
-                          aria-label={`Start thread in ${group.projectName}`}
-                          title={`New thread in ${group.projectName}`}
-                          onClick={() => onCreateSession(group.projectPath)}
-                        >
-                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
-                        </button>
-                      )}
-                    </div>
-                    {expanded && group.sessions.length > 0 && (
-                      <div className="threads-project-group-list">
-                        {group.sessions.map(renderCard)}
-                      </div>
-                    )}
-                  </section>
-                );
-              })}
+              {appCards.map(group => (
+                <AppCard
+                  key={group.key}
+                  card={group}
+                  expanded={Boolean(normalizedQuery) || !collapsedProjects.has(group.key)}
+                  onToggle={() => toggleProjectCollapsed(group.key)}
+                  onAdd={group.projectPath && onCreateSession ? () => onCreateSession(group.projectPath) : undefined}
+                  toggleRef={node => {
+                    if (node) projectTogglesRef.current.set(group.key, node);
+                    else projectTogglesRef.current.delete(group.key);
+                  }}
+                >
+                  {group.sessions.length > 0 && <div className="app-card-rows">{group.sessions.map((session, index, list) => renderCard(session, index, list, true))}</div>}
+                </AppCard>
+              ))}
               </> : mainRecentSessions.map((session, index) => renderCard(session, index, mainRecentSessions))}
               {!hasAnyThread && !sessionLoadError && sessionsLoading && <div className="pro-empty-state" role="status">Loading threads…</div>}
               {!hasAnyThread && !sessionLoadError && !sessionsLoading && (normalizedQuery || projectFilter || !(onOpenWorkspaceStart || onCreateSession)

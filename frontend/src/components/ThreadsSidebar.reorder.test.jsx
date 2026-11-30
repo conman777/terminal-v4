@@ -97,9 +97,9 @@ describe('ThreadsSidebar reordering', () => {
     expect(card('x').getAttribute('draggable')).toBeNull();
   });
 
-  it('keeps pinned threads in the Pinned section above reordered threads', async () => {
+  it('keeps pinned threads in the Pinned section above reordered threads in the flat list', async () => {
     serve({ order: { revision: 2, projects: { '/repo': ['a', 'b', 'p'] } } });
-    render(<ThreadsSidebar {...props([thread('a'), thread('b'), thread('p', { pinned: true })])} />);
+    render(<ThreadsSidebar {...props([thread('a'), thread('b'), thread('p', { pinned: true })])} projectFolders={false} />);
     await waitFor(() => expect(titles()).toEqual(['a', 'b']));
     const pinned = document.querySelector('.threads-pinned');
     expect(within(pinned).getByRole('button', { name: 'Select p' })).toBeInTheDocument();

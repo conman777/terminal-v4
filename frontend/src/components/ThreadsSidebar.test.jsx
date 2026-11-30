@@ -5,6 +5,8 @@ import userEvent from '@testing-library/user-event';
 import { clearTokens, setUser } from '../utils/auth';
 import { setActiveEnvironment } from '../utils/remoteEnvironments';
 import { jumpToThread } from '../utils/threadJump';
+import { resetAppCardPreferences } from '../utils/appCardPreferences';
+import { homeDeviceName } from '../utils/appCards';
 
 const toggleTheme = vi.fn();
 const downloadProjectArchiveMock = vi.fn();
@@ -58,6 +60,8 @@ function buildSession(id, title, overrides = {}) {
     ...overrides
   };
 }
+
+const historyCalls = () => apiFetch.mock.calls.filter(([url]) => String(url).startsWith('/api/workspace/history'));
 
 function openApps() {
   fireEvent.click(screen.getByRole('button', { name: 'Workspace apps' }));
@@ -208,6 +212,15 @@ describe('ThreadsSidebar', () => {
     expect(screen.queryByRole('region', { name: 'Snoozed threads' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Select Snoozed work' })).toBeVisible();
   });
+  it('names the app on rows in a shelf, and leaves that to the card heading for rows inside a card', () => {
+    const snoozed = buildSession('ss-a', 'Snoozed work', { threadLifecycle: { supported: true, snoozed: true, requiresAttention: false } });
+    const props = buildProps({ sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [snoozed, buildSession('plain', 'Plain work')] }], pinnedSessions: [], archivedSessions: [] });
+    render(<ThreadsSidebar {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Snoozed (1)' }));
+    const shelfRow = screen.getByRole('region', { name: 'Snoozed threads' }).querySelector('.threads-card-foot');
+    const cardRow = document.querySelector('.app-card .threads-card-foot');
+    expect([shelfRow.querySelector('.threads-card-project').textContent, shelfRow.querySelector('.app-machine'), cardRow.querySelector('.threads-card-project'), cardRow.querySelector('.app-machine').textContent]).toEqual(['Project', null, null, homeDeviceName()]);
+  });
   it('preserves keyboard focus when a snoozed thread wakes', () => {
     const session = buildSession('ss-a', 'Snoozed work', { threadLifecycle: { supported: true, snoozed: true, requiresAttention: false } });
     const props = buildProps({ activeSessionId: session.id, sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [session] }], pinnedSessions: [], archivedSessions: [] });
@@ -240,6 +253,8 @@ describe('ThreadsSidebar', () => {
     expect(defaults).toContainElement(screen.getByRole('option', { name: 'Configured custom agent' }));
   });
   beforeEach(() => {
+    localStorage.clear();
+    resetAppCardPreferences();
     downloadProjectArchiveMock.mockReset();
     apiFetch.mockReset();
     apiFetch.mockResolvedValue({ ok: true, json: async () => [] });
@@ -255,8 +270,8 @@ describe('ThreadsSidebar', () => {
     expect([props.onArchiveSession.mock.calls.length, props.onUnarchiveSession.mock.calls.length, screen.queryByRole('button', { name: 'Undo' })]).toEqual([1, 1, null]);
   });
 
-  it('keeps one toolbar row and lists threads flat, newest first, unless project folders are switched on', () => {
-    const view = render(<ThreadsSidebar {...buildProps({ onCreateTerminal: vi.fn() })} />);
+  it('keeps one toolbar row and lists threads flat, newest first, when app cards are switched off', () => {
+    const view = render(<ThreadsSidebar {...buildProps({ onCreateTerminal: vi.fn(), projectFolders: false })} />);
     const toolbar = document.querySelector('.pro-sidebar-toolbar');
     const flat = {
       rows: toolbar.querySelectorAll('.pro-sidebar-toolbar-row').length,
@@ -268,18 +283,20 @@ describe('ThreadsSidebar', () => {
     expect(flat).toEqual({ rows: 1, toolbar: [true, true, true], folders: 0, titles: ['Implement feature', 'Fix layout'] });
   });
 
-  it('renders collapsible project groups when project folders are on', () => {
+  it('renders one collapsible card per app with pinned threads on top', () => {
     const onCreateSession = vi.fn();
-    render(<ThreadsSidebar {...buildProps({ onCreateSession, projectFolders: true })} />);
-    const cards = [...document.querySelectorAll('.threads-card-list > .threads-recent .threads-card')];
-    expect(cards.map(card => [card.querySelector('.threads-card-project').textContent, card.querySelector('.threads-session-topic').textContent])).toEqual([['terminal v4', 'Implement feature'], ['terminal v4', 'Fix layout']]);
+    render(<ThreadsSidebar {...buildProps({ onCreateSession })} />);
+    const cards = [...document.querySelectorAll('.threads-card-list > .threads-recent .app-card')];
+    expect(cards.map(card => [card.getAttribute('aria-label'), [...card.querySelectorAll('.threads-session-topic')].map(node => node.textContent)])).toEqual([['terminal v4', ['Pinned work', 'Implement feature', 'Fix layout']]]);
+    expect(document.querySelector('.threads-pinned')).toBeNull();
     const groupToggle = screen.getByRole('button', { name: 'terminal v4', exact: true });
     expect(groupToggle).toHaveAttribute('aria-expanded', 'true');
     fireEvent.click(groupToggle);
     expect(groupToggle).toHaveAttribute('aria-expanded', 'false');
     expect(document.querySelectorAll('.threads-card-list > .threads-recent .threads-card')).toHaveLength(0);
+    expect(screen.getByRole('img', { name: '3 threads' })).toBeInTheDocument();
     fireEvent.click(groupToggle);
-    expect(document.querySelectorAll('.threads-card-list > .threads-recent .threads-card')).toHaveLength(2);
+    expect(document.querySelectorAll('.threads-card-list > .threads-recent .threads-card')).toHaveLength(3);
     fireEvent.click(screen.getByRole('button', { name: 'Start thread in terminal v4' }));
     expect(onCreateSession).toHaveBeenCalledWith('C:\\repo');
   });
@@ -645,13 +662,18 @@ describe('ThreadsSidebar', () => {
 
   it('discards stale content results when the search changes', async () => {
     let resolveOld;
-    apiFetch.mockResolvedValueOnce({ ok: false, json: async () => ({}) });
-    apiFetch.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }))
-      .mockResolvedValueOnce({ ok: true, json: async () => [{ sessionId: 'new', title: 'New result', snippet: 'new text', workspacePath: '/repo' }] });
+    let searches = 0;
+    apiFetch.mockImplementation(url => {
+      if (!String(url).startsWith('/api/workspace/history')) return Promise.resolve({ ok: false, json: async () => ({}) });
+      searches += 1;
+      return searches === 1
+        ? new Promise(resolve => { resolveOld = resolve; })
+        : Promise.resolve({ ok: true, json: async () => [{ sessionId: 'new', title: 'New result', snippet: 'new text', workspacePath: '/repo' }] });
+    });
     render(<ThreadsSidebar {...buildProps()} />);
     const input = screen.getByRole('textbox', { name: 'Search threads' });
     fireEvent.change(input, { target: { value: 'old' } });
-    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(historyCalls()).toHaveLength(1));
     fireEvent.change(input, { target: { value: 'new' } });
     expect(await screen.findByText('new text')).toBeInTheDocument();
     await act(async () => resolveOld({ ok: true, json: async () => [{ sessionId: 'old', title: 'Old result', snippet: 'old text' }] }));
@@ -724,11 +746,11 @@ describe('ThreadsSidebar', () => {
 
   it('clears content results and ignores an in-flight response', async () => {
     let resolveSearch;
-    apiFetch.mockResolvedValueOnce({ ok: false, json: async () => ({}) });
-    apiFetch.mockImplementationOnce(() => new Promise(resolve => { resolveSearch = resolve; }));
+    apiFetch.mockImplementation(url => (String(url).startsWith('/api/workspace/history')
+      ? new Promise(resolve => { resolveSearch = resolve; }) : Promise.resolve({ ok: false, json: async () => ({}) })));
     render(<ThreadsSidebar {...buildProps()} />);
     fireEvent.change(screen.getByRole('textbox', { name: 'Search threads' }), { target: { value: 'compiler' } });
-    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(historyCalls()).toHaveLength(1));
     fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
     await act(async () => resolveSearch({ ok: true, json: async () => [{ sessionId: 'old', title: 'Old result', snippet: 'old text' }] }));
     expect(screen.queryByLabelText('Saved conversation results')).not.toBeInTheDocument();
@@ -759,7 +781,7 @@ describe('ThreadsSidebar', () => {
   });
 
   it('renders pinned section when pinned sessions exist', () => {
-    render(<ThreadsSidebar {...buildProps()} />);
+    render(<ThreadsSidebar {...buildProps({ projectFolders: false })} />);
 
     expect(screen.getByText('Pinned')).toBeInTheDocument();
   });

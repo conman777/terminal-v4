@@ -646,9 +646,9 @@ export function SettingsModal({
                     <button type="button" className={`mode-btn ${!sidebarProjectFolders ? 'active' : ''}`} aria-pressed={!sidebarProjectFolders}
                       onClick={() => writeSidebarProjectFolders(false)}>Newest first</button>
                     <button type="button" className={`mode-btn ${sidebarProjectFolders ? 'active' : ''}`} aria-pressed={sidebarProjectFolders}
-                      onClick={() => writeSidebarProjectFolders(true)}>Project folders</button>
+                      onClick={() => writeSidebarProjectFolders(true)}>App cards</button>
                   </div>
-                  <small>List threads newest first, or group them into a folder per project.</small>
+                  <small>Group threads into one card per app, or list them newest first.</small>
                 </div>
               </div>
 

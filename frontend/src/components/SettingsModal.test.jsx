@@ -335,14 +335,14 @@ describe('SettingsModal', () => {
 });
 
 describe('sidebar thread layout setting', () => {
-  it('switches the sidebar between newest-first and project folders', async () => {
+  it('switches the sidebar between newest-first and app cards', async () => {
     const { readSidebarProjectFolders } = await import('../utils/sidebarPreferences');
-    localStorage.removeItem('terminalV4SidebarProjectFolders');
+    localStorage.setItem('terminalV4SidebarProjectFolders', 'false');
     render(<SettingsModal {...buildProps()} />);
     fireEvent.click(screen.getByRole('button', { name: 'Interface' }));
     const group = screen.getByRole('group', { name: 'Sidebar thread layout' });
     const before = [readSidebarProjectFolders(), within(group).getByRole('button', { name: 'Newest first' }).getAttribute('aria-pressed')];
-    fireEvent.click(within(group).getByRole('button', { name: 'Project folders' }));
-    expect([before, readSidebarProjectFolders(), within(group).getByRole('button', { name: 'Project folders' }).getAttribute('aria-pressed')]).toEqual([[false, 'true'], true, 'true']);
+    fireEvent.click(within(group).getByRole('button', { name: 'App cards' }));
+    expect([before, readSidebarProjectFolders(), within(group).getByRole('button', { name: 'App cards' }).getAttribute('aria-pressed')]).toEqual([[false, 'true'], true, 'true']);
   });
 });
