@@ -35,7 +35,11 @@ export function FollowupQueueButton({ sessionId, queue = null, required = true, 
   function close() { setOpenSession(null); trigger.current?.focus(); }
   if (!required && queue?.status !== 'available') return null;
   return <>
-    {variant === 'icon' ? <button type="button" className="composer-queue-trigger" ref={trigger} aria-label="Open follow-up queue" title={`Follow-up queue${waiting > 0 ? ` · ${waiting} waiting` : ''}`} disabled={!sessionId} onClick={() => setOpenSession(sessionId)}>
+    {variant === 'menu' ? <button type="button" className="composer-menu-item composer-queue-menu-item" ref={trigger} aria-label="Open follow-up queue" disabled={!sessionId} onClick={() => setOpenSession(sessionId)}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M4 7h11M4 12h11M4 17h7M18 14v6M15 17h6" /></svg>
+      <span>Follow-up queue</span>
+      {waiting > 0 && <span className="composer-queue-count">{waiting}</span>}
+    </button> : variant === 'icon' ? <button type="button" className="composer-queue-trigger" ref={trigger} aria-label="Open follow-up queue" title={`Follow-up queue${waiting > 0 ? ` · ${waiting} waiting` : ''}`} disabled={!sessionId} onClick={() => setOpenSession(sessionId)}>
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M4 7h11M4 12h11M4 17h7M18 14v6M15 17h6" /></svg>
       {waiting > 0 && <span className="composer-queue-count">{waiting}</span>}
     </button> : <button type="button" className="workspace-tools-button" style={{ minHeight: 44 }} ref={trigger} aria-label="Open follow-up queue" disabled={!sessionId} onClick={() => setOpenSession(sessionId)}>Queue{waiting > 0 ? ` (${waiting})` : ''}</button>}

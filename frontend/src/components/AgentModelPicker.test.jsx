@@ -294,7 +294,7 @@ describe('AgentModelPicker compact reasoning and Codex speed', () => {
     render(<AgentModelPicker agentId="codex" compact composerTrigger syncSelection={false} value={{ model: 'gpt-5.5', reasoning: 'high', serviceTier: 'fast' }}
       onChange={vi.fn()} settings={<button type="button">Extra setting</button>} />);
     const trigger = await screen.findByRole('button', { name: /^Codex model GPT-5.5/ });
-    const bars = [...trigger.querySelectorAll('.effort-bars rect')].map(bar => bar.getAttribute('data-lit'));
+    const bars = [...trigger.querySelectorAll('.effort-bars i')].map(bar => bar.getAttribute('data-lit'));
     expect([trigger.textContent, trigger.getAttribute('aria-label'), trigger.title, bars, screen.queryByRole('button', { name: 'Extra setting' })]).toEqual([
       'GPT-5.5', 'Codex model GPT-5.5, High effort, Fast', 'GPT-5.5 · High effort · Fast', ['true', 'true', 'true', 'false'], null,
     ]);

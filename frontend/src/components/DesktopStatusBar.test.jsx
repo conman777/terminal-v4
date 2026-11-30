@@ -364,11 +364,11 @@ describe('DesktopStatusBar', () => {
     expect(trigger).toHaveFocus();
   });
 
-  it('shows the last reported phone context reading without changing the More control name', () => {
-    render(<DesktopStatusBar {...buildProps({ compactInputOptions: true,
+  it('rings the phone send button with the last reported context reading and keeps the More control name', () => {
+    render(<DesktopStatusBar {...buildProps({ compactInputOptions: true, composerValue: 'Ship it',
       composerContext: { percent: 25, label: 'Context 25%', tone: 'normal', detail: '50,000 of 200,000 tokens' } })} />);
     const more = screen.getByLabelText('More composer actions');
-    expect([more.textContent, document.querySelector('.composer-send-ring')]).toEqual(['···25%', null]);
+    expect([more.textContent, document.querySelector('.composer-send-ring')?.title]).toEqual(['', 'Context 25% · 50,000 of 200,000 tokens']);
     expect(more).toHaveAccessibleDescription('Last provider-reported context: 50,000 of 200,000 tokens.');
     fireEvent.click(more);
     expect(screen.getAllByText('Last provider-reported context: 50,000 of 200,000 tokens.').some(element => element.closest('.composer-input-options-menu'))).toBe(true);

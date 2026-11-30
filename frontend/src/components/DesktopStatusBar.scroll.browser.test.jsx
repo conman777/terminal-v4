@@ -108,7 +108,7 @@ describe('composer while reading the timeline', () => {
     } finally { await context.close(); }
   });
 
-  it.each([[1280, '', true], [1280, '?narrow', false], [1280, '?crowded', false], [390, '', false]])('keeps editing usable at %ipx %s', async (width, query, shouldCompact) => {
+  it.each([[1280, '', true], [1280, '?narrow', false], [1280, '?crowded', true], [390, '', false]])('keeps editing usable at %ipx %s', async (width, query, shouldCompact) => {
     const context = await browser.newContext({ viewport: { width, height: 800 }, hasTouch: width < 500 });
     try {
       const page = await context.newPage();
@@ -137,14 +137,13 @@ describe('composer while reading the timeline', () => {
       const after = await shell.boundingBox();
       if (shouldCompact) expect(after.height).toBeLessThan(before.height - 10);
       expect(await input.inputValue()).toBe('A draft to keep');
-      expect(await page.getByRole('button', { name: 'Model settings' }).isVisible()).toBe(true);
+      expect(await page.getByRole('button', { name: 'Model settings' }).isVisible()).toBe(!shouldCompact);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       if (process.env.V4_COMPOSER_SCROLL_SCREENSHOTS) await page.screenshot({ path: `${process.env.V4_COMPOSER_SCROLL_SCREENSHOTS}/composer-${width}${query ? '-narrow' : ''}.png` });
-      const [inputBox, modelBox] = await Promise.all([input.boundingBox(), page.getByRole('button', { name: 'Model settings' }).boundingBox()]);
-      if (shouldCompact) {
-        expect(inputBox.x + inputBox.width).toBeLessThanOrEqual(modelBox.x);
-        expect(modelBox.x + modelBox.width).toBeLessThanOrEqual(after.x + after.width);
-      }
+      if (shouldCompact) await input.click();
+      const [pillBox, modelBox] = await Promise.all([page.locator('.status-composer-pill').boundingBox(), page.getByRole('button', { name: 'Model settings' }).boundingBox()]);
+      expect(modelBox.y).toBeGreaterThanOrEqual(pillBox.y + pillBox.height);
+      expect(modelBox.x + modelBox.width).toBeLessThanOrEqual(after.x + after.width);
       await page.getByRole('button', { name: 'Model settings' }).click();
       const dialog = page.getByRole('dialog', { name: 'Conversation model settings' });
       expect(await dialog.isVisible()).toBe(true);

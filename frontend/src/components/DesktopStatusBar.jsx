@@ -75,6 +75,16 @@ function rawTextOffset(text, domOffset) {
 const NO_SKILLS = [];
 const NO_MENTIONS = [];
 
+function RecordingTimer() {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const startedAt = Date.now();
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - startedAt) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <span className="composer-recording-timer" aria-hidden="true">{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</span>;
+}
+
 export function DesktopStatusBar({
   sessionId,
   compactConversation = false,
@@ -135,17 +145,21 @@ export function DesktopStatusBar({
   showMicButtons = true,
   composerPrimaryAction = null,
   composerSecondaryAction = null,
+  composerStatusAction = null,
+  composerMenuBadge = false,
   composerContext = null,
   contextControl = null,
   showSessionContext = true,
 }) {
   const { autocorrectEnabled, toggleAutocorrect } = useAutocorrect();
   const isMobile = useMobileDetect();
+  const pillMode = compactConversation || compactInputOptions;
   const mobilePasteMenu = isMobile && !userImages && allowAnyFile && attachmentsEnabled && Boolean(composerDraftStore);
   const collapseOnScroll = useSyncExternalStore(subscribeComposerScrollPreference, getComposerScrollPreference, () => true);
   const composerInputRef = useRef(null);
   const composerShellRef = useRef(null);
   const [scrollCompact, setScrollCompact] = useState(false);
+  const [isMultiline, setIsMultiline] = useState(false);
   const pendingComposerSelection = useRef(null);
   const [composerSelection, setComposerSelection] = useState(null);
   const transcriptDraftRef = useRef(null);
@@ -162,23 +176,6 @@ export function DesktopStatusBar({
   const composerActionsRef = useRef(null);
   const contextId = useId();
   const [contextOpen, setContextOpen] = useState(false);
-  // The supplied mobile model control owns its trigger; keep its full selection in the accessible name.
-  useLayoutEffect(() => {
-    if (!compactInputOptions) return undefined;
-    const trigger = composerActionsRef.current?.querySelector('.mobile-model-trigger');
-    const model = trigger?.querySelector('span:nth-child(2)');
-    if (!trigger || !model) return undefined;
-    const originalLabel = trigger.getAttribute('aria-label');
-    const updateLabel = () => trigger.setAttribute('aria-label', `${originalLabel || 'Model settings'}: ${model.textContent}`);
-    updateLabel();
-    const observer = new MutationObserver(updateLabel);
-    observer.observe(model, { childList: true, characterData: true, subtree: true });
-    return () => {
-      observer.disconnect();
-      if (originalLabel === null) trigger.removeAttribute('aria-label');
-      else trigger.setAttribute('aria-label', originalLabel);
-    };
-  }, [compactInputOptions, composerPrimaryAction]);
   useLayoutEffect(() => {
     if (!contextOpen) return undefined;
     const panel = contextPanelRef.current;
@@ -223,9 +220,21 @@ export function DesktopStatusBar({
   const handleDirectVoiceState = useCallback(state => setVoiceStates(current => ({ ...current, direct: state })), []);
   const handleLocalVoiceState = useCallback(state => setVoiceStates(current => ({ ...current, local: state })), []);
   const handleGroqVoiceState = useCallback(state => setVoiceStates(current => ({ ...current, groq: state })), []);
-  const currentVoiceStates = showMicButtons ? Object.entries(voiceStates).filter(([key, state]) => state.sessionId === sessionId && (key !== 'direct' || compactInputOptions)) : [];
+  const currentVoiceStates = showMicButtons ? Object.entries(voiceStates).filter(([key, state]) => state.sessionId === sessionId && (key !== 'direct' || pillMode)) : [];
   const activeVoice = currentVoiceStates.find(([, state]) => state.isChecking || state.isRequesting || state.isRecording || state.isTranscribing);
   const voiceBusy = Boolean(activeVoice);
+  const recordingVoice = activeVoice?.[1].isRecording ? activeVoice : null;
+  const cancelRecordingVoice = recordingVoice?.[1].cancelRecording;
+  useEffect(() => {
+    if (!pillMode || !cancelRecordingVoice) return undefined;
+    const cancelOnEscape = event => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      cancelRecordingVoice();
+    };
+    document.addEventListener('keydown', cancelOnEscape);
+    return () => document.removeEventListener('keydown', cancelOnEscape);
+  }, [pillMode, cancelRecordingVoice]);
   const [voiceInterruptions, setVoiceInterruptions] = useState({});
   const previousVoiceOwner = useRef({ sessionId, voiceAvailable });
   useLayoutEffect(() => {
@@ -288,6 +297,10 @@ export function DesktopStatusBar({
     if (!input) return;
     input.style.height = 'auto';
     input.style.height = `${Math.min(input.scrollHeight, 120)}px`;
+    const style = window.getComputedStyle(input);
+    const lineHeight = parseFloat(style.lineHeight) || 20;
+    const padding = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+    setIsMultiline(input.scrollHeight - padding > lineHeight * 1.5);
     if (pendingComposerSelection.current?.text === draftText) {
       const { position } = pendingComposerSelection.current;
       pendingComposerSelection.current = null;
@@ -1373,7 +1386,7 @@ export function DesktopStatusBar({
     let lastTime = 0;
     let lastDirection = 0;
     const hasExtraContent = () => Boolean(shell.querySelector('[aria-expanded="true"], details[open]'))
-      || [...shell.children].some(child => !child.matches('textarea, input.status-composer-image-input, .status-bar-right'));
+      || [...shell.children].some(child => !child.matches('textarea, input.status-composer-image-input, .status-bar-right, .composer-dock-row, .composer-under-line'));
     const nestedCanScroll = (target, thread, direction) => {
       for (let node = target; node && node !== thread; node = node.parentElement) {
         const style = window.getComputedStyle(node);
@@ -1429,7 +1442,7 @@ export function DesktopStatusBar({
       if (shell.getBoundingClientRect().width < 720 || shell.scrollWidth > shell.clientWidth + 1
         || input.scrollHeight > input.clientHeight + 2
         || shell.querySelector('[aria-expanded="true"], details[open]')
-        || [...shell.children].some(child => !child.matches('textarea, input.status-composer-image-input, .status-bar-right'))) setScrollCompact(false);
+        || [...shell.children].some(child => !child.matches('textarea, input.status-composer-image-input, .status-bar-right, .composer-dock-row, .composer-under-line'))) setScrollCompact(false);
     };
     const frame = requestAnimationFrame(check);
     const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(check);
@@ -1473,7 +1486,7 @@ export function DesktopStatusBar({
 
   // Phones keep the context reading in the More control, and the wide "Retry cancellation" button is not ringed.
   const showsRetryOnly = showStop && !canSubmitComposer && requiresCleanup && !isInterrupting;
-  const sendRingContext = compactInputOptions || showsRetryOnly ? null : composerContext;
+  const sendRingContext = showsRetryOnly ? null : composerContext;
   const stopButton = showStop && <button
     type="button"
     className={`status-bar-btn status-response-stop${requiresCleanup && !isInterrupting ? ' status-response-retry' : ''}`}
@@ -1502,169 +1515,7 @@ export function DesktopStatusBar({
   </button>;
   const primarySubmitButton = sendButton || stopButton;
 
-  return (
-    <div className={`desktop-status-bar desktop-status-bar-shell workspace-composer${isActive ? ' pane-active' : ''}${userImages ? ' user-image-composer' : ''}${compactConversation ? ' unified-conversation-composer' : ''}`}>
-      <MountOnFirstOpen isOpen={isProviderAuthOpen}><LazyPanel name="provider sign-in" resetKey={isProviderAuthOpen}><ProviderAuthModal isOpen={isProviderAuthOpen} onClose={() => setIsProviderAuthOpen(false)} sessionId={sessionId} /></LazyPanel></MountOnFirstOpen>
-      {resolvedShowTopRow && (
-        <div className="status-bar-meta-row">
-          <div className="status-bar-left" />
-
-          <div className="status-bar-top-actions">
-            {showTerminalViewModeToggle && (
-              <div
-                className="status-view-mode-toggle"
-                role="group"
-                aria-label="Terminal view mode"
-              >
-                <button
-                  type="button"
-                  className={`status-view-mode-option ${isCodexViewMode ? 'active' : ''}`}
-                  onClick={() => handleTerminalViewModeSelect('codex')}
-                  disabled={!onToggleTerminalViewMode}
-                  aria-pressed={isCodexViewMode ? 'true' : 'false'}
-                  aria-label="Show Codex UI"
-                  title="Show the Codex-style transcript"
-                >
-                  Codex UI
-                </button>
-                <button
-                  type="button"
-                  className={`status-view-mode-option ${isRawTerminalViewMode ? 'active' : ''}`}
-                  onClick={() => handleTerminalViewModeSelect('terminal')}
-                  disabled={!onToggleTerminalViewMode}
-                  aria-pressed={isRawTerminalViewMode ? 'true' : 'false'}
-                  aria-label="Show Raw Terminal"
-                  title="Show the interactive raw terminal"
-                >
-                  Raw Terminal
-                </button>
-              </div>
-            )}
-            {showTerminalToggle && (
-              <button
-                type="button"
-                className={`status-terminal-toggle ${isTerminalPanelOpen ? 'active' : ''}`}
-                onClick={onToggleTerminalPanel}
-                disabled={!onToggleTerminalPanel}
-                aria-label={isTerminalPanelOpen ? 'Hide inline terminal panel' : 'Show inline terminal panel'}
-                title={isTerminalPanelOpen ? 'Hide inline terminal panel' : 'Show inline terminal panel'}
-              >
-                {isTerminalPanelOpen ? 'Hide Terminal' : 'Open Terminal'}
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
-      <form
-        ref={composerShellRef}
-        className={`status-composer-shell${scrollCompact ? ' scroll-compact' : ''}${composerDisabled ? ' disabled' : ''}${isImageDragOver ? ' image-drag-over' : ''}`}
-        onSubmit={handleComposerSubmit}
-        onFocusCapture={event => { if (event.target === composerInputRef.current) setScrollCompact(false); }}
-        onPointerDownCapture={event => {
-          if (event.target === event.currentTarget || event.target === composerInputRef.current) setScrollCompact(false);
-        }}
-        onClick={event => {
-          if (event.target === event.currentTarget && !composerDisabled) composerInputRef.current?.focus();
-          else if (event.target instanceof Element && event.target.closest('button, summary, select, a')) setScrollCompact(false);
-        }}
-        onDragOver={handleComposerDragOver}
-        onDragLeave={handleComposerDragLeave}
-        onDrop={handleComposerDrop}
-      >
-        {composerAttachments.length > 0 && (
-          <div className="status-composer-attachments" aria-label="Composer attachments">
-            {composerAttachments.map((attachment, index) => (
-              <div key={`${attachment.path}-${index}`} className="status-composer-attachment-chip">
-                <span className="status-composer-attachment-dot" aria-hidden="true" />
-                <span className="status-composer-attachment-name" title={attachment.name}>{attachment.name}</span>
-                <button
-                  type="button"
-                  className="status-composer-attachment-remove"
-                  aria-label={`Remove ${attachment.name}`}
-                  disabled={composerDisabled}
-                  onClick={() => onComposerAttachmentRemove?.(attachment.path)}
-                >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6" /></svg>
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-        {userImages && (imageScopeMatches ? <UserImageAttachments userImages={userImages} disabled={composerDisabled} onAction={imageAction} />
-          : <p role="status">Selected image draft is loading or unavailable.</p>)}
-        {currentImageError && currentImageError !== String(userImages?.error || '').slice(0, 400)
-          && <p className="user-image-draft-error" role="alert">{currentImageError}</p>}
-        {!userImages && !attachmentsEnabled && showImageButton && <div className="status-composer-upload-error">Attachments are not supported in V4 conversations yet.</div>}
-        {!userImages && uploadError && (
-          <div className="status-composer-upload-error" role="alert">
-            {uploadError}
-          </div>
-        )}
-        {pasteNotice?.view === pickerView && composerAttachments.some(item => item.name === pasteNotice.name) && <p role="status">Large paste attached as {pasteNotice.name}.{!isMobile && !compactInputOptions && <> Use {/Mac|iPhone|iPad|iPod/i.test(navigator.platform || '') ? '⌘⇧V' : 'Ctrl+Shift+V'} to paste as text.</>}</p>}
-        {pasteNextAsTextView === pickerView && <div className="status-composer-voice-status"><span role="status">Next paste will stay as text.</span><button type="button" onClick={() => { pasteNextAsTextRef.current = null; setPasteNextAsTextView(null); }}>Cancel</button></div>}
-        {!localReview && genericTransferReviews.length > 0 && <div className="status-composer-upload-error" role="alert">A previous file selection did not finish or may still be running in another tab. Check the files in this draft and other tabs before continuing.{genericTransferReviews.length > 1 ? ` ${genericTransferReviews.length} selections need review.` : ''}</div>}
-        {localReview && otherTransferReviews.length > 0 && <div className="status-composer-upload-error" role="status">{otherTransferReviews.length} other {otherTransferReviews.length === 1 ? 'selection needs' : 'selections need'} review, possibly in other tabs.</div>}
-        {(transferReviewStorageError || transferReviewSnapshot === 'unavailable') && <div className="status-composer-upload-error" role="status">Could not save or read the review warning. Keep this tab open until you have checked the files and restored device storage.</div>}
-        {largePasteReview?.view === pickerView && largePasteReview.state === 'loading' && <p role="status">Checking saved paste recovery…</p>}
-        {largePasteReview?.view === pickerView && largePasteReview.state === 'ready' && <div className="status-composer-upload-error status-large-paste-review" role="alert">
-          <p>A saved large paste needs review. Its text is stored on this device.</p>
-          {largePasteReview.record.status === 'claimed' && <p>The previous upload may still be running in another tab. Check other tabs before continuing.</p>}
-          {largePasteReview.record.status === 'uncertain' && <p>The previous upload may have saved a copy on the server. Retrying can create another copy.</p>}
-          {(userImages || !allowAnyFile || !attachmentsEnabled) && <p>Files cannot be attached in this conversation. You can restore the text or discard the saved copy.</p>}
-          <div className="status-large-paste-actions">
-          <button type="button" className="status-transfer-review" onClick={() => reviewLargePaste('restore')}>Restore saved text</button>
-          {largePasteReview.record.status === 'claimed'
-            ? <button type="button" className="status-transfer-review" onClick={() => reviewLargePaste('mark-uncertain')}>I checked other tabs</button>
-            : <><button type="button" className="status-transfer-review" disabled={Boolean(composerDraftStore?.getSnapshot().error) || Boolean(userImages) || !allowAnyFile || !attachmentsEnabled || composerDisabled} onClick={() => reviewLargePaste('attach')}>{largePasteReview.record.status === 'uncertain' ? 'Retry saved paste upload' : 'Attach saved paste'}</button>
-              <button type="button" className="status-transfer-review" disabled={Boolean(composerDraftStore?.getSnapshot().error)} onClick={() => reviewLargePaste('discard')}>Discard saved paste</button></>}
-          </div>
-          {composerDraftStore?.getSnapshot().error && <p>The current draft is not saved. Shorten it or restore device storage before discarding the saved paste.</p>}
-        </div>}
-        {largePasteReview?.view === pickerView && largePasteReview.state === 'missing' && <div className="status-composer-upload-error">The saved paste is not available yet. It may still be saving in another tab. <button type="button" className="status-transfer-review" onClick={() => reviewLargePaste('continue-without-recovery')}>Continue without recovery</button></div>}
-        {largePasteReview?.view === pickerView && largePasteReview.state === 'unavailable' && <p role="alert">Saved paste recovery is unavailable. Keep this tab open and restore device storage before continuing.</p>}
-        {(localReview || displayedTransferReviews.length > 0) && !reviewingLargePaste && transferReviewSnapshot !== 'unavailable' && <button type="button" className="status-transfer-review" onClick={() => {
-          const local = transferReviewRef.current === pickerViewRef.current;
-          const marker = transferReviewMarkerRef.current?.view === pickerViewRef.current ? transferReviewMarkerRef.current.id : null;
-          const reviewed = local ? (marker && displayedTransferReviews.includes(marker) ? [marker] : []) : displayedTransferReviews.slice(0, 1);
-          if (transferReviewStore.getSnapshot() === 'unavailable' || !transferReviewStore.clear(reviewed)) { setTransferReviewStorageError(true); return; }
-          if (local) { transferReviewRef.current = null; transferReviewMarkerRef.current = null; setTransferReviewView(null); setUploadError(''); setImageActionError(null); }
-          setTransferReviewStorageError(false);
-        }}>Continue with current files</button>}
-        {!composerOptionsOpen && (compactConversation || compactInputOptions) && showMicButtons && currentVoiceStates.filter(([key, state]) => key !== 'direct' && state.error).map(([key, state]) => (
-          <div className="status-composer-upload-error" role="alert" key={key}>{state.error}</div>
-        ))}
-        {voiceInterruptions[sessionId] && <div className="status-composer-upload-error" role="alert">
-          Voice input was cancelled before a transcript was added.
-          <button type="button" onClick={() => setVoiceInterruptions(current => ({ ...current, [sessionId]: false }))} aria-label="Dismiss voice cancellation">Dismiss</button>
-        </div>}
-        {activeVoice && <div className="status-composer-voice-status">
-          <span role="status">{activeVoice[1].isTranscribing ? 'Transcribing voice input…' : activeVoice[1].isRecording ? 'Recording voice input…' : activeVoice[1].isRequesting ? 'Requesting microphone access…' : 'Checking voice input…'}</span>
-          <button type="button" onClick={activeVoice[1].cancelRecording} aria-label="Cancel voice input">Cancel</button>
-        </div>}
-        {!userImages && isPastingImage && <p className="status-composer-upload-status" role="status">{allowAnyFile ? 'Uploading attachment…' : 'Uploading image…'}</p>}
-        {!userImages && isPreparingLegacyImage && !isPastingImage && <p className="status-composer-upload-status" role="status">Preparing attachment…</p>}
-        <ContextChips chips={contextChips} unavailable={isContextUnavailable} onRemove={index => onComposerChange?.(removeContext(composerValue, index))} />
-        {slashSuggestions.length > 0 && (
-          <div className="status-slash-menu" role="listbox" aria-label={activeMention != null ? (mentionThreads.length || mentionPullRequests.length ? 'Mentions' : 'File mentions') : 'Slash commands'}>
-            {slashSuggestions.map((suggestion, index) => (
-              <button
-                key={suggestion.key || suggestion.cmd}
-                type="button"
-                role="option"
-                aria-selected={index === activeSlashIndex ? 'true' : 'false'}
-                className={`status-slash-option${index === activeSlashIndex ? ' selected' : ''}`}
-                onClick={() => {
-                  insertSuggestion(suggestion);
-                  composerInputRef.current?.focus();
-                }}
-              >
-                <span className="status-slash-command">{suggestion.cmd}</span>
-                <span className="status-slash-description">{suggestion.desc}</span>
-              </button>
-            ))}
-          </div>
-        )}
+  const textareaEl = (
         <textarea
           ref={composerInputRef}
           className="status-composer-input"
@@ -1694,6 +1545,8 @@ export function DesktopStatusBar({
           spellCheck={autocorrectEnabled}
           disabled={composerDisabled || (!userImages && !allowAnyFile && isPastingImage)}
         />
+  );
+  const fileInputEl = (
         <input
           key={currentRestoreOpening ? `restore-${currentRestoreOpening.id}` : 'add'}
           ref={imageInputRef}
@@ -1706,9 +1559,8 @@ export function DesktopStatusBar({
           tabIndex={-1}
           aria-hidden={userImages ? undefined : true}
         />
-
-        <div className="status-bar-right" ref={composerActionsRef}>
-        {showImageButton && (
+  );
+  const attachButton = (
           <button
             type="button"
             className="status-bar-btn status-attach-btn"
@@ -1729,9 +1581,27 @@ export function DesktopStatusBar({
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5" />
             </svg>
+            <span className="composer-menu-label">{allowAnyFile && !userImages ? 'Attach file' : 'Add image'}</span>
           </button>
-        )}
-        {showAiSelector && (
+  );
+  const contextReading = contextControl ?? (sendRingContext && sendRingContext.tone !== 'normal' && <span className="composer-context-level" data-tone={sendRingContext.tone}
+    title={`${sendRingContext.label} · ${sendRingContext.detail}`}>{sendRingContext.percent}%</span>);
+  const submitActions = withContext => (
+        <div className="status-composer-submit-actions" role="group" aria-label="Message actions">
+        {withContext && contextReading}
+        {sendButton && stopButton}
+        {sendRingContext && primarySubmitButton ? <span className="composer-send-ring" data-tone={sendRingContext.tone} title={`${sendRingContext.label} · ${sendRingContext.detail}`}>
+          <span id={`${contextId}-ring`} hidden>{sendRingContext.label}: {sendRingContext.detail}</span>
+          <svg className="composer-send-ring-track" viewBox="0 0 40 40" aria-hidden="true">
+            <circle cx="20" cy="20" r="18.5" pathLength="100" />
+            <circle cx="20" cy="20" r="18.5" pathLength="100" className="composer-send-ring-value" strokeDasharray={`${Math.max(sendRingContext.percent, 1)} 100`} />
+          </svg>
+          {primarySubmitButton}
+        </span> : primarySubmitButton}
+        </div>
+  );
+
+  const aiControls = (
           <div className="status-ai-controls" ref={aiMenuRef} onKeyDown={handleAiMenuKeyDown}
             onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setIsAiMenuOpen(false); }}>
             <button
@@ -1801,7 +1671,252 @@ export function DesktopStatusBar({
               </div>
             )}
           </div>
+  );
+
+  const closeDock = () => { if (composerOptionsRef.current) composerOptionsRef.current.open = false; setComposerOptionsOpen(false); };
+  const dockMenu = <details className="composer-input-options composer-dock" ref={composerOptionsRef} onToggle={event => setComposerOptionsOpen(event.currentTarget.open)} onKeyDown={event => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeDock();
+    event.currentTarget.querySelector('summary')?.focus();
+  }}>
+    <summary aria-label="More composer actions" aria-describedby={compactInputOptions && composerContext ? `${contextId}-usage` : undefined} title="More composer actions"
+      onClick={event => {
+        event.preventDefault();
+        const details = composerOptionsRef.current;
+        if (!details) return;
+        details.open = !details.open;
+        setComposerOptionsOpen(details.open);
+      }}>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+      {composerMenuBadge && <span className="composer-dock-badge" aria-hidden="true" />}
+    </summary>
+    {compactInputOptions && composerContext && <span id={`${contextId}-usage`} hidden>Last provider-reported context: {composerContext.detail}.</span>}
+    <div className="composer-input-options-menu">
+      {compactInputOptions && composerContext && <p className="composer-context-description">Last provider-reported context: {composerContext.detail}.</p>}
+      {showImageButton && attachButton}
+      {composerSecondaryAction}
+      {!userImages && allowAnyFile && attachmentsEnabled && composerDraftStore && <button type="button" className="status-bar-btn" disabled={composerDisabled} onClick={() => {
+        pasteNextAsTextRef.current = pickerViewRef.current; setPasteNextAsTextView(pickerViewRef.current);
+        closeDock();
+        composerInputRef.current?.focus();
+      }}>Paste next as text</button>}
+      {showAutocorrectToggle && <button type="button" className={`status-bar-btn ${autocorrectEnabled ? 'active' : ''}`} onClick={toggleAutocorrect}
+        aria-label={autocorrectEnabled ? 'Disable autocorrect' : 'Enable autocorrect'} title={autocorrectEnabled ? 'Autocorrect: On' : 'Autocorrect: Off'}>
+        <span className="status-spelling-label composer-menu-icon" aria-hidden="true">Aa</span><span>Spelling: {autocorrectEnabled ? 'On' : 'Off'}</span>
+      </button>}
+      {showMicButtons && <>
+        <TerminalMicButton key={`local-${sessionId}`} sessionId={sessionId} provider="local" available={voiceAvailable} inline showLabel disclosureOpen={composerOptionsOpen}
+          onStateChange={handleLocalVoiceState} disabled={composerDisabled || isPastingImage || (voiceBusy && activeVoice[0] !== 'local')} onTranscript={handleComposerTranscript} />
+        <TerminalMicButton key={`groq-${sessionId}`} sessionId={sessionId} provider="groq" available={voiceAvailable} inline showLabel disclosureOpen={composerOptionsOpen}
+          onStateChange={handleGroqVoiceState} disabled={composerDisabled || isPastingImage || (voiceBusy && activeVoice[0] !== 'groq')} onTranscript={handleComposerTranscript} />
+      </>}
+      {sessionContext}
+      {showAiSelector && aiControls}
+    </div>
+  </details>;
+  const voiceStatusText = activeVoice && (activeVoice[1].isTranscribing ? 'Transcribing voice input…' : activeVoice[1].isRecording ? 'Listening — words appear when you stop' : activeVoice[1].isRequesting ? 'Requesting microphone access…' : 'Checking voice input…');
+  const pillBlock = <>
+    <div className="composer-dock-row">
+      {dockMenu}
+      <div className={`status-composer-pill${isMultiline ? ' multiline' : ''}`} data-voice={recordingVoice?.[0] === 'direct' ? 'recording' : voiceBusy ? 'busy' : undefined}>
+        {textareaEl}
+        {recordingVoice && recordingVoice[0] === 'direct' && <RecordingTimer />}
+        {showMicButtons && <div className="composer-direct-voice">
+          <TerminalMicButton
+            key={`direct-${sessionId}`}
+            sessionId={sessionId}
+            available={voiceAvailable}
+            inline
+            fluidWaveform
+            disabled={composerDisabled || isPastingImage || (voiceBusy && activeVoice[0] !== 'direct')}
+            onStateChange={handleDirectVoiceState}
+            onTranscript={handleComposerTranscript}
+          />
+        </div>}
+        {submitActions(false)}
+      </div>
+    </div>
+    <div className="composer-under-line" data-working={showStop ? 'true' : undefined} data-voice={activeVoice ? 'active' : undefined}>
+      <div className="composer-under-primary">{composerPrimaryAction}</div>
+      {activeVoice && <div className="status-composer-voice-status">
+        <span role="status">{voiceStatusText}</span>
+        <button type="button" onClick={activeVoice[1].cancelRecording} aria-label="Cancel voice input">Cancel</button>
+      </div>}
+      <div className="composer-under-state">{composerStatusAction}{contextReading}</div>
+    </div>
+  </>;
+
+  return (
+    <div className={`desktop-status-bar desktop-status-bar-shell workspace-composer${pillMode ? ' pill-composer' : ''}${isActive ? ' pane-active' : ''}${userImages ? ' user-image-composer' : ''}${compactConversation ? ' unified-conversation-composer' : ''}`}>
+      <MountOnFirstOpen isOpen={isProviderAuthOpen}><LazyPanel name="provider sign-in" resetKey={isProviderAuthOpen}><ProviderAuthModal isOpen={isProviderAuthOpen} onClose={() => setIsProviderAuthOpen(false)} sessionId={sessionId} /></LazyPanel></MountOnFirstOpen>
+      {resolvedShowTopRow && (
+        <div className="status-bar-meta-row">
+          <div className="status-bar-left" />
+
+          <div className="status-bar-top-actions">
+            {showTerminalViewModeToggle && (
+              <div
+                className="status-view-mode-toggle"
+                role="group"
+                aria-label="Terminal view mode"
+              >
+                <button
+                  type="button"
+                  className={`status-view-mode-option ${isCodexViewMode ? 'active' : ''}`}
+                  onClick={() => handleTerminalViewModeSelect('codex')}
+                  disabled={!onToggleTerminalViewMode}
+                  aria-pressed={isCodexViewMode ? 'true' : 'false'}
+                  aria-label="Show Codex UI"
+                  title="Show the Codex-style transcript"
+                >
+                  Codex UI
+                </button>
+                <button
+                  type="button"
+                  className={`status-view-mode-option ${isRawTerminalViewMode ? 'active' : ''}`}
+                  onClick={() => handleTerminalViewModeSelect('terminal')}
+                  disabled={!onToggleTerminalViewMode}
+                  aria-pressed={isRawTerminalViewMode ? 'true' : 'false'}
+                  aria-label="Show Raw Terminal"
+                  title="Show the interactive raw terminal"
+                >
+                  Raw Terminal
+                </button>
+              </div>
+            )}
+            {showTerminalToggle && (
+              <button
+                type="button"
+                className={`status-terminal-toggle ${isTerminalPanelOpen ? 'active' : ''}`}
+                onClick={onToggleTerminalPanel}
+                disabled={!onToggleTerminalPanel}
+                aria-label={isTerminalPanelOpen ? 'Hide inline terminal panel' : 'Show inline terminal panel'}
+                title={isTerminalPanelOpen ? 'Hide inline terminal panel' : 'Show inline terminal panel'}
+              >
+                {isTerminalPanelOpen ? 'Hide Terminal' : 'Open Terminal'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <form
+        ref={composerShellRef}
+        className={`status-composer-shell${pillMode ? ' composer-pill-mode' : ''}${scrollCompact ? ' scroll-compact' : ''}${composerDisabled ? ' disabled' : ''}${isImageDragOver ? ' image-drag-over' : ''}`}
+        onSubmit={handleComposerSubmit}
+        onFocusCapture={event => { if (event.target === composerInputRef.current) setScrollCompact(false); }}
+        onPointerDownCapture={event => {
+          if (event.target === event.currentTarget || event.target === composerInputRef.current) setScrollCompact(false);
+        }}
+        onClick={event => {
+          if ((event.target === event.currentTarget || (event.target instanceof Element && event.target.classList.contains('status-composer-pill'))) && !composerDisabled) composerInputRef.current?.focus();
+          else if (event.target instanceof Element && event.target.closest('button, summary, select, a')) setScrollCompact(false);
+        }}
+        onDragOver={handleComposerDragOver}
+        onDragLeave={handleComposerDragLeave}
+        onDrop={handleComposerDrop}
+      >
+        {composerAttachments.length > 0 && (
+          <div className="status-composer-attachments" aria-label="Composer attachments">
+            {composerAttachments.map((attachment, index) => (
+              <div key={`${attachment.path}-${index}`} className="status-composer-attachment-chip">
+                <span className="status-composer-attachment-dot" aria-hidden="true" />
+                <span className="status-composer-attachment-name" title={attachment.name}>{attachment.name}</span>
+                <button
+                  type="button"
+                  className="status-composer-attachment-remove"
+                  aria-label={`Remove ${attachment.name}`}
+                  disabled={composerDisabled}
+                  onClick={() => onComposerAttachmentRemove?.(attachment.path)}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6" /></svg>
+                </button>
+              </div>
+            ))}
+          </div>
         )}
+        {userImages && (imageScopeMatches ? <UserImageAttachments userImages={userImages} disabled={composerDisabled} onAction={imageAction} />
+          : <p role="status">Selected image draft is loading or unavailable.</p>)}
+        {currentImageError && currentImageError !== String(userImages?.error || '').slice(0, 400)
+          && <p className="user-image-draft-error" role="alert">{currentImageError}</p>}
+        {!userImages && !attachmentsEnabled && showImageButton && <div className="status-composer-upload-error">Attachments are not supported in V4 conversations yet.</div>}
+        {!userImages && uploadError && (
+          <div className="status-composer-upload-error" role="alert">
+            {uploadError}
+          </div>
+        )}
+        {pasteNotice?.view === pickerView && composerAttachments.some(item => item.name === pasteNotice.name) && <p role="status">Large paste attached as {pasteNotice.name}.{!isMobile && !compactInputOptions && <> Use {/Mac|iPhone|iPad|iPod/i.test(navigator.platform || '') ? '⌘⇧V' : 'Ctrl+Shift+V'} to paste as text.</>}</p>}
+        {pasteNextAsTextView === pickerView && <div className="status-composer-voice-status"><span role="status">Next paste will stay as text.</span><button type="button" onClick={() => { pasteNextAsTextRef.current = null; setPasteNextAsTextView(null); }}>Cancel</button></div>}
+        {!localReview && genericTransferReviews.length > 0 && <div className="status-composer-upload-error" role="alert">A previous file selection did not finish or may still be running in another tab. Check the files in this draft and other tabs before continuing.{genericTransferReviews.length > 1 ? ` ${genericTransferReviews.length} selections need review.` : ''}</div>}
+        {localReview && otherTransferReviews.length > 0 && <div className="status-composer-upload-error" role="status">{otherTransferReviews.length} other {otherTransferReviews.length === 1 ? 'selection needs' : 'selections need'} review, possibly in other tabs.</div>}
+        {(transferReviewStorageError || transferReviewSnapshot === 'unavailable') && <div className="status-composer-upload-error" role="status">Could not save or read the review warning. Keep this tab open until you have checked the files and restored device storage.</div>}
+        {largePasteReview?.view === pickerView && largePasteReview.state === 'loading' && <p role="status">Checking saved paste recovery…</p>}
+        {largePasteReview?.view === pickerView && largePasteReview.state === 'ready' && <div className="status-composer-upload-error status-large-paste-review" role="alert">
+          <p>A saved large paste needs review. Its text is stored on this device.</p>
+          {largePasteReview.record.status === 'claimed' && <p>The previous upload may still be running in another tab. Check other tabs before continuing.</p>}
+          {largePasteReview.record.status === 'uncertain' && <p>The previous upload may have saved a copy on the server. Retrying can create another copy.</p>}
+          {(userImages || !allowAnyFile || !attachmentsEnabled) && <p>Files cannot be attached in this conversation. You can restore the text or discard the saved copy.</p>}
+          <div className="status-large-paste-actions">
+          <button type="button" className="status-transfer-review" onClick={() => reviewLargePaste('restore')}>Restore saved text</button>
+          {largePasteReview.record.status === 'claimed'
+            ? <button type="button" className="status-transfer-review" onClick={() => reviewLargePaste('mark-uncertain')}>I checked other tabs</button>
+            : <><button type="button" className="status-transfer-review" disabled={Boolean(composerDraftStore?.getSnapshot().error) || Boolean(userImages) || !allowAnyFile || !attachmentsEnabled || composerDisabled} onClick={() => reviewLargePaste('attach')}>{largePasteReview.record.status === 'uncertain' ? 'Retry saved paste upload' : 'Attach saved paste'}</button>
+              <button type="button" className="status-transfer-review" disabled={Boolean(composerDraftStore?.getSnapshot().error)} onClick={() => reviewLargePaste('discard')}>Discard saved paste</button></>}
+          </div>
+          {composerDraftStore?.getSnapshot().error && <p>The current draft is not saved. Shorten it or restore device storage before discarding the saved paste.</p>}
+        </div>}
+        {largePasteReview?.view === pickerView && largePasteReview.state === 'missing' && <div className="status-composer-upload-error">The saved paste is not available yet. It may still be saving in another tab. <button type="button" className="status-transfer-review" onClick={() => reviewLargePaste('continue-without-recovery')}>Continue without recovery</button></div>}
+        {largePasteReview?.view === pickerView && largePasteReview.state === 'unavailable' && <p role="alert">Saved paste recovery is unavailable. Keep this tab open and restore device storage before continuing.</p>}
+        {(localReview || displayedTransferReviews.length > 0) && !reviewingLargePaste && transferReviewSnapshot !== 'unavailable' && <button type="button" className="status-transfer-review" onClick={() => {
+          const local = transferReviewRef.current === pickerViewRef.current;
+          const marker = transferReviewMarkerRef.current?.view === pickerViewRef.current ? transferReviewMarkerRef.current.id : null;
+          const reviewed = local ? (marker && displayedTransferReviews.includes(marker) ? [marker] : []) : displayedTransferReviews.slice(0, 1);
+          if (transferReviewStore.getSnapshot() === 'unavailable' || !transferReviewStore.clear(reviewed)) { setTransferReviewStorageError(true); return; }
+          if (local) { transferReviewRef.current = null; transferReviewMarkerRef.current = null; setTransferReviewView(null); setUploadError(''); setImageActionError(null); }
+          setTransferReviewStorageError(false);
+        }}>Continue with current files</button>}
+        {!composerOptionsOpen && pillMode && showMicButtons && currentVoiceStates.filter(([key, state]) => key !== 'direct' && state.error).map(([key, state]) => (
+          <div className="status-composer-upload-error" role="alert" key={key}>{state.error}</div>
+        ))}
+        {voiceInterruptions[sessionId] && <div className="status-composer-upload-error" role="alert">
+          Voice input was cancelled before a transcript was added.
+          <button type="button" onClick={() => setVoiceInterruptions(current => ({ ...current, [sessionId]: false }))} aria-label="Dismiss voice cancellation">Dismiss</button>
+        </div>}
+        {!pillMode && activeVoice && <div className="status-composer-voice-status">
+          <span role="status">{activeVoice[1].isTranscribing ? 'Transcribing voice input…' : activeVoice[1].isRecording ? 'Recording voice input…' : activeVoice[1].isRequesting ? 'Requesting microphone access…' : 'Checking voice input…'}</span>
+          <button type="button" onClick={activeVoice[1].cancelRecording} aria-label="Cancel voice input">Cancel</button>
+        </div>}
+        {!userImages && isPastingImage && <p className="status-composer-upload-status" role="status">{allowAnyFile ? 'Uploading attachment…' : 'Uploading image…'}</p>}
+        {!userImages && isPreparingLegacyImage && !isPastingImage && <p className="status-composer-upload-status" role="status">Preparing attachment…</p>}
+        <ContextChips chips={contextChips} unavailable={isContextUnavailable} onRemove={index => onComposerChange?.(removeContext(composerValue, index))} />
+        {slashSuggestions.length > 0 && (
+          <div className="status-slash-menu" role="listbox" aria-label={activeMention != null ? (mentionThreads.length || mentionPullRequests.length ? 'Mentions' : 'File mentions') : 'Slash commands'}>
+            {slashSuggestions.map((suggestion, index) => (
+              <button
+                key={suggestion.key || suggestion.cmd}
+                type="button"
+                role="option"
+                aria-selected={index === activeSlashIndex ? 'true' : 'false'}
+                className={`status-slash-option${index === activeSlashIndex ? ' selected' : ''}`}
+                onClick={() => {
+                  insertSuggestion(suggestion);
+                  composerInputRef.current?.focus();
+                }}
+              >
+                <span className="status-slash-command">{suggestion.cmd}</span>
+                <span className="status-slash-description">{suggestion.desc}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {!pillMode && textareaEl}
+        {fileInputEl}
+
+        {pillMode ? pillBlock : <div className="status-bar-right" ref={composerActionsRef}>
+        {showImageButton && attachButton}
+        {showAiSelector && aiControls}
 
         {composerPrimaryAction}
         {compactInputOptions && showMicButtons && <div className="composer-direct-voice">
@@ -1927,21 +2042,10 @@ export function DesktopStatusBar({
         )}
 </>}
         {!compactInputOptions && composerSecondaryAction}
+        {composerStatusAction}
         {!compactInputOptions && sessionContext}
-        <div className="status-composer-submit-actions" role="group" aria-label="Message actions">
-        {contextControl ?? (sendRingContext && sendRingContext.tone !== 'normal' && <span className="composer-context-level" data-tone={sendRingContext.tone}
-          title={`${sendRingContext.label} · ${sendRingContext.detail}`}>{sendRingContext.percent}%</span>)}
-        {sendButton && stopButton}
-        {sendRingContext && primarySubmitButton ? <span className="composer-send-ring" data-tone={sendRingContext.tone} title={`${sendRingContext.label} · ${sendRingContext.detail}`}>
-          <span id={`${contextId}-ring`} hidden>{sendRingContext.label}: {sendRingContext.detail}</span>
-          <svg className="composer-send-ring-track" viewBox="0 0 40 40" aria-hidden="true">
-            <circle cx="20" cy="20" r="18.5" pathLength="100" />
-            <circle cx="20" cy="20" r="18.5" pathLength="100" className="composer-send-ring-value" strokeDasharray={`${Math.max(sendRingContext.percent, 1)} 100`} />
-          </svg>
-          {primarySubmitButton}
-        </span> : primarySubmitButton}
-        </div>
-        </div>
+        {submitActions(true)}
+        </div>}
       </form>
 
 

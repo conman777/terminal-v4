@@ -32,6 +32,7 @@ let lastTerminalChatProps = null;
 let lastConversationViewProps = null;
 let crashingConversationSessionId = null;
 let lastStatusBarProps = null;
+const composerControls = () => <>{lastStatusBarProps.composerPrimaryAction}{lastStatusBarProps.composerStatusAction}{lastStatusBarProps.composerSecondaryAction}</>;
 const structuredSendMessage = vi.fn();
 let structuredIsStreaming = false;
 let structuredMessagesFixture = [];
@@ -172,7 +173,7 @@ vi.mock('./DesktopStatusBar', () => ({
         </div>
       ) : null}
       <button type="button" disabled={props.composerDisabled} onClick={() => props.onComposerSubmit?.(props.composerValue)}>Send composer</button>
-      {props.composerSecondaryAction}
+      {props.composerPrimaryAction}{props.composerStatusAction}{props.composerSecondaryAction}
       {props.contextControl}
     </div>);
   }
@@ -447,7 +448,7 @@ describe('TerminalPane', () => {
   it('lets agent chats choose how much they may do without asking', async () => {
     const openAccess = async (sessionId, session) => {
       const view = render(<TerminalPane {...buildProps({ pane: { id: 'pane-1', sessionId }, sessions: [{ id: sessionId, title: 'Fix it', cwd: '/repo', ...session }] })} />);
-      const host = render(lastStatusBarProps.composerSecondaryAction);
+      const host = render(composerControls());
       const chip = within(host.container).queryByRole('button', { name: 'Access' });
       fireEvent.click(await within(host.container).findByRole('button', { name: / model / }));
       const group = screen.getByRole('radiogroup', { name: 'Access' });
@@ -614,7 +615,7 @@ describe('TerminalPane', () => {
     const onStartThreadWithPrompt = vi.fn();
     const session = { id: 'ss-plan', aiType: 'claude', title: 'Search', cwd: '/work', model: 'sonnet' };
     render(<TerminalPane {...buildProps({ pane: { id: 'pane-1', sessionId: 'ss-plan' }, sessions: [session], onStartThreadWithPrompt })} />);
-    const controls = within(render(lastStatusBarProps.composerSecondaryAction).container);
+    const controls = within(render(composerControls()).container);
     expect(controls.queryByRole('button', { name: 'Plan mode' })).not.toBeInTheDocument();
     expect(controls.queryByRole('button', { name: 'Stashed drafts' })).not.toBeInTheDocument();
     await act(async () => { await lastConversationViewProps.onImplementPlan('1. Index'); });
@@ -636,7 +637,7 @@ describe('TerminalPane', () => {
       for (const child of [].concat(node.props?.children ?? [])) { const found = findPicker(child); if (found) return found; }
       return null;
     };
-    const picker = findPicker(lastStatusBarProps.composerSecondaryAction);
+    const picker = findPicker(composerControls());
     await act(async () => { await picker.props.onContinueIn({ agentId: 'codex', selection: { model: 'gpt-5.5', reasoning: 'high' } }); });
     const [[prompt, passedSession, target]] = onStartThreadWithPrompt.mock.calls;
     expect({

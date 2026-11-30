@@ -52,7 +52,7 @@ function normalizeSelection(value) {
 // syncSelection=false limits onChange to deliberate user choices (no catalog defaults or normalization).
 // `onContinueIn({ agentId, selection })`, given inside a thread, lets the menu offer other ready
 // conversation agents; choosing one of their models (after a confirm step) hands the thread over.
-export function AgentModelPicker({ agentId, value, onChange, providers = [], onSelectProvider, compact = false, disabled = false, syncSelection = true, menuControls = false, showSpeed = true, composerTrigger = false, settings = null, onContinueIn = null }) {
+export function AgentModelPicker({ agentId, value, onChange, providers = [], onSelectProvider, compact = false, disabled = false, syncSelection = true, menuControls = false, showSpeed = true, composerTrigger = false, settings = null, onContinueIn = null, pending = false, settingsError = '', className = '' }) {
   const [catalog, setCatalog] = useState(null);
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -209,6 +209,7 @@ export function AgentModelPicker({ agentId, value, onChange, providers = [], onS
     const mark = agentId === 'codex' ? 'C' : agentId === 'claude' ? 'A' : (providerLabel || 'V')[0].toUpperCase();
     return <ModelSettingsPopover value={selection} modelLabel={triggerLabel} providerLabel={providerLabel}
       mark={mark} disabled={disabled} composerTrigger={composerTrigger} reasoningLevels={reasoningLevels} settings={settings}
+      pending={pending} error={settingsError} className={className}
       triggerTitle={showSpeedControl ? 'Model, reasoning and speed' : 'Model and reasoning'}
       label={`${providerLabel} model ${triggerLabel}`} dialogLabel={`Choose ${providerLabel} model`}>
       <AgentModelMenu agent={agent} agentId={agentId} providers={providers} onSelectProvider={onSelectProvider} selection={selection} reasoningLevels={reasoningLevels} loading={loading} error={error}
