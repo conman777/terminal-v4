@@ -1,0 +1,37 @@
+/* A flat notice that floats under the top bar, like .session-load-notice, so no layout moves. */
+.server-version-banner {
+  position: fixed;
+  z-index: 1090;
+  top: calc(env(safe-area-inset-top, 0px) + 62px);
+  left: 50%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: min(560px, calc(100% - 24px));
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-default);
+  border-left: 3px solid var(--warning);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font: 400 13px/1.45 var(--font-ui);
+  box-shadow: none;
+}
+.server-version-banner p { flex: 1; min-width: 0; margin: 0; }
+.server-version-banner-built { color: var(--text-secondary); }
+.server-version-banner button {
+  flex: none;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-default);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+.server-version-banner button:hover { background: var(--bg-hover, var(--bg-elevated)); color: var(--text-primary); }
+.server-version-banner button:focus-visible { outline: 2px solid var(--accent, currentColor); outline-offset: 1px; }
+@media (pointer: coarse) { .server-version-banner button { min-height: 44px; min-width: 44px; } }
