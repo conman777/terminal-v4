@@ -543,7 +543,7 @@ function TeamLane({ team, task, showOpen = true, detail = false }) {
   const failed = !dependent && (Boolean(failure) || info?.state === 'failed' || snapshot?.state === 'failed' || info?.state === 'skipped');
   const unmerged = info?.state === 'done' && info.merge === 'notMerged';
   const canStop = detail && info?.state === 'working' && control?.status === 'running';
-  if (!worker && !failure && !failed) return null;
+  if (!worker && !failure && !failed && !unmerged) return null;
   return (
     <div className="orc-lane">
       {snapshot?.approvalError && <p className="orc-error" role="alert">{snapshot.approvalError}</p>}
@@ -586,9 +586,10 @@ function teamTasks(step, team) {
     // Why a task failed other than not starting: stopped by you, timed out, or the worker gave up.
     const reason = !failure && info?.state === 'failed' ? info.error : '';
     const skipped = info?.state === 'skipped' || Boolean(failure?.startsWith('Not started'));
-    const asking = Boolean(snapshot?.approval || info?.waitingForApprovalSince);
-    const note = failure ? (skipped ? failure : `Couldn't start: ${failure}`) : reason || (asking ? 'Waiting for your approval'
-      : snapshot?.activity || (worker || status === 'working' ? 'Starting…' : ''));
+    // The lane says it when only the server knows the worker is waiting; the box says it when the worker's own approval card is here.
+    const waitsOnServer = Boolean(info?.waitingForApprovalSince) && !snapshot?.approval;
+    const note = failure ? (skipped ? failure : `Couldn't start: ${failure}`) : reason || (snapshot?.approval ? 'Waiting for your approval'
+      : snapshot?.activity || (waitsOnServer ? '' : worker || status === 'working' ? 'Starting…' : ''));
     const outcome = status !== 'blocked' ? '' : skipped ? 'skipped' : failure || reason || team.states[task.index] === 'failed' ? 'failed' : '';
     return { ...task, status, outcome, note, steps: snapshot?.steps || 0, log: snapshot?.log || [], reply: snapshot?.reply || '', error: outcome ? note : '', helpers: snapshot?.helpers || [] };
   });
