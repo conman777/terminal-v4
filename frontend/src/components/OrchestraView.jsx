@@ -312,6 +312,9 @@ function handedOverActivity(previous) {
   return previous?.kind === 'build' && mergesInline(previous) && !previous.tracked ? <BuildActivity step={previous} /> : null;
 }
 
+// The server's run belongs to the newest build only: an older plan in the thread keeps the chat history's team and no controls.
+const runTeam = (team, isLatest) => (team && team.control && !isLatest ? { ...team, control: undefined } : team);
+
 // Once the server has a run it names each task's member; before that the team in the chat history decides.
 const taskMember = (team, task) => team.control?.members?.[task.index] || memberFor(team, task, task.index);
 
@@ -648,7 +651,8 @@ function ProgressSummary({ tasks }) {
 // Above a started team's tasks: how far it is, and one button that stops everything, asked twice.
 function RunHead({ tasks, control }) {
   const [confirming, setConfirming] = useState(false);
-  const running = control?.status === 'running';
+  // Stop all needs something to stop: with every task finished the run is only about to report.
+  const running = control?.status === 'running' && control.tasks.some(task => ['working', 'starting', 'waiting'].includes(task.state));
   return (
     <div className="orc-run-head">
       <ProgressSummary tasks={tasks} />
@@ -1112,6 +1116,7 @@ export const OrchestraView = memo(function OrchestraView({
   let lastAssistant = -1;
   visibleSteps.forEach((step, index) => { if (step.kind === 'assistant') lastAssistant = index; });
 
+  const latestBuildKey = [...steps].reverse().find(step => step.kind === 'build')?.key;
   const renderStep = (step, index) => {
     if (step.kind === 'user') {
       return (
@@ -1145,7 +1150,7 @@ export const OrchestraView = memo(function OrchestraView({
           </div>
           {open && step.text && <div className="orc-reply"><LightweightMarkdown content={step.text} workspacePath={workspacePath} onFileClick={onFileClick} /></div>}
           {open && Card && <Card card={step.card} active={awaiting && Boolean(onSend)} onSend={onSend}
-            contributions={step.card.type === 'done' && index > 0 ? doneContributions(visibleSteps[index - 1], team) : undefined}
+            contributions={step.card.type === 'done' && index > 0 ? doneContributions(visibleSteps[index - 1], runTeam(team, visibleSteps[index - 1].key === latestBuildKey)) : undefined}
             activity={step.card.type === 'done' && index > 0 ? handedOverActivity(visibleSteps[index - 1]) : undefined} />}
           {open && !step.text && !Card && <div className="orc-thinking">{step.cardPending ? 'Preparing options…' : 'Thinking…'}</div>}
         </div>
@@ -1153,7 +1158,7 @@ export const OrchestraView = memo(function OrchestraView({
     }
     if (step.kind === 'build') {
       return <BuildCanvas step={step} isStreaming={isStreaming} selectedKey={selectedKey} onSelect={onSelect} onClose={closeDetail} onSend={onSend}
-        renderInline={inner => renderStep(inner, -1)} team={team} model={model} modelLabel={modelLabel} merge={index >= 0 && visibleSteps[index + 1] ? mergeCount(step, visibleSteps[index + 1]) : 0} />;
+        renderInline={inner => renderStep(inner, -1)} team={runTeam(team, step.key === latestBuildKey)} model={model} modelLabel={modelLabel} merge={index >= 0 && visibleSteps[index + 1] ? mergeCount(step, visibleSteps[index + 1]) : 0} />;
     }
     if (step.kind === 'work') {
       return (

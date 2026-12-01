@@ -410,7 +410,8 @@ impl Coordinator {
                 if !error.contains("not found") {
                     self.update(&handle, |run| {
                         let task = &mut run.tasks[index];
-                        if task.state == TaskState::Failed
+                        if run.status == RunStatus::Running
+                            && task.state == TaskState::Failed
                             && task.error.as_deref() == Some(run::STOPPED_BY_USER)
                         {
                             task.state = TaskState::Working;

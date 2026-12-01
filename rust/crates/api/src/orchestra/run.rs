@@ -376,6 +376,14 @@ impl Run {
         if self.status != RunStatus::Running {
             return Err("This team run is not running".into());
         }
+        if !self.tasks.iter().any(|task| {
+            matches!(
+                task.state,
+                TaskState::Working | TaskState::Starting | TaskState::Waiting
+            )
+        }) {
+            return Err("Nothing is left to stop: every task has finished".into());
+        }
         let waves = self.plan_waves();
         let wave_of = |index: usize| waves.iter().position(|wave| wave.contains(&index));
         let stopped = self

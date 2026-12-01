@@ -175,7 +175,8 @@ replaces the old one in thread lineage, and the lead gets the results again afte
 
 ## When a task fails
 
-Waves are the adjacent `parallel: true` tasks (or every task alone in a shared folder). If any task of a
+Waves are the adjacent `parallel: true` tasks of the plan (a shared folder still runs them one at a time,
+but this rule uses the plan's waves, so a failed task's plan-wave siblings still run). If any task of a
 wave ends **Failed** (could not start, the worker gave up, the user stopped it, or it timed out),
 every task in a **later** wave that has not started is marked **Skipped** with the reason
 "Skipped because task N failed", a final reviewer task included. A task that is unmerged
@@ -194,7 +195,7 @@ Routes (all owner-scoped; a refusal is a 409 whose `error` the canvas shows):
   session manager's normal stop and marks the task Failed with "Stopped by you". It is saved first, so
   the driver never records a different reason; if the interrupt fails the task goes back to working
   and its skipped dependents are un-skipped. The run goes on by the wave rule above.
-- `POST /api/orchestra/runs/{id}/cancel`: stops every running worker, marks tasks that never started
+- `POST /api/orchestra/runs/{id}/cancel`: (refused when every task already finished) stops every running worker, marks tasks that never started
   Skipped, keeps finished but unmerged work as "not merged" and ends the run as **interrupted** (the
   existing status) with "You stopped the run. Retry a task to carry on." No report goes to the lead.
 - `POST /api/orchestra/runs/{id}/tasks/{index}/merge` and `/runs/{id}/resume`: see below.

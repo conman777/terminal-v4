@@ -641,6 +641,27 @@ fn a_worker_is_done_only_after_an_explicit_end_with_a_reply() {
 }
 
 #[test]
+fn stopping_a_run_with_nothing_left_to_stop_is_refused() {
+    let plan = started_plan(&lead_events(default_tasks())).unwrap();
+    let lead = snapshot(LEAD, "/repo", "claude", Vec::new());
+    let mut run = Run::new(OWNER, &lead, plan, Err("shared".into()));
+    for task in &mut run.tasks {
+        task.state = TaskState::Done;
+    }
+    assert_eq!(
+        run.stop_all().unwrap_err(),
+        "Nothing is left to stop: every task has finished"
+    );
+    assert_eq!(run.status, RunStatus::Running);
+    run.tasks[2].state = TaskState::Waiting;
+    assert_eq!(run.stop_all().unwrap(), Vec::<String>::new());
+    assert_eq!(
+        (run.status, run.tasks[2].state),
+        (RunStatus::Interrupted, TaskState::Skipped)
+    );
+}
+
+#[test]
 fn next_step_runs_waves_in_order_and_merges_before_the_next_wave() {
     let plan = started_plan(&lead_events(default_tasks())).unwrap();
     let lead = snapshot(LEAD, "/repo", "claude", Vec::new());

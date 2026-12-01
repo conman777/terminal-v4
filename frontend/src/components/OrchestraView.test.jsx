@@ -1641,5 +1641,15 @@ describe('OrchestraView run controls', () => {
     show(view({ 0: 'working', 1: 'working' }, [{ state: 'working' }, { state: 'working' }, { state: 'waiting' }], { members: server }));
     expect([...document.querySelectorAll('.orc-tree-task .orc-agent')].map(node => node.textContent)).toEqual(['Claude · Sonnet', 'Codex · gpt-6-astra', 'Claude · Sonnet']);
   });
+  it('uses the server run only for the newest plan of a thread', () => {
+    const twice = [...started, { role: 'user', content: teamResultsText([]), messageId: 'u2' },
+      { role: 'assistant', content: card({ type: 'done', summary: 'Done.' }), messageId: 'd1' }, { role: 'user', content: 'Now the other half', messageId: 'u3' },
+      { role: 'assistant', content: plan.replace('Add filters', 'Add sorting'), messageId: 'p2' }, { role: 'user', content: TEAM_START_TEXT, messageId: 'u4' }];
+    const server = [team.members[1], team.members[1], team.members[1]];
+    renderView({ messages: twice }, { team: view({ 0: 'working' }, [{ state: 'working' }, { state: 'waiting' }, { state: 'waiting' }], { members: server }) });
+    expect([...document.querySelectorAll('.orc-tree-task .orc-agent')].map(node => node.textContent)).toEqual([
+      'Codex · gpt-6-astra', 'Claude · Sonnet', 'Claude · Sonnet', 'Claude · Sonnet', 'Claude · Sonnet', 'Claude · Sonnet']);
+    expect(screen.getAllByRole('button', { name: 'Stop all' })).toHaveLength(1);
+  });
   function team_() { return team; }
 });
