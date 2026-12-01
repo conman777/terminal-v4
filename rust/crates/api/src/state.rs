@@ -66,6 +66,7 @@ struct AppStateInner {
     process_manager: crate::processes::ProcessManager,
     stats_collector: Arc<crate::system_stats::SystemStatsCollector>,
     passkey_service: crate::passkey::PasskeyService,
+    sign_in_throttle: crate::auth_throttle::SignInThrottle,
     cookie_store: crate::preview::cookie_jar::CookieStore,
     port_scanner: crate::preview::port_scan::PortScanner,
     preview_log_store: crate::preview::logs::PreviewLogStore,
@@ -464,6 +465,7 @@ impl AppState {
                     &config.data_dir,
                 )),
                 passkey_service,
+                sign_in_throttle: crate::auth_throttle::SignInThrottle::default(),
                 cookie_store: crate::preview::cookie_jar::CookieStore::new(),
                 port_scanner: crate::preview::port_scan::PortScanner::new(),
                 preview_log_store: crate::preview::logs::PreviewLogStore::new(),
@@ -759,6 +761,10 @@ impl AppState {
         self.inner.passkey_service.clone()
     }
 
+    pub(crate) fn sign_in_throttle(&self) -> &crate::auth_throttle::SignInThrottle {
+        &self.inner.sign_in_throttle
+    }
+
     pub fn auth_me(&self, user: &AuthenticatedUser) -> AuthMeResponse {
         AuthMeResponse {
             id: user.user_id.clone(),
@@ -772,7 +778,11 @@ impl AppState {
         password: &str,
     ) -> Result<Option<AuthResult>, String> {
         let Some(user) = self.get_user_by_username(identifier)? else {
-            return self.login_external(identifier, password).await;
+            let result = self.login_external(identifier, password).await?;
+            if result.is_none() && self.inner.external_auth.is_none() {
+                verify_off_thread(password, UNKNOWN_USER_HASH).await?;
+            }
+            return Ok(result);
         };
         if is_external_auth_mirror_user(&user) {
             return self.login_external(identifier, password).await;
@@ -781,7 +791,7 @@ impl AppState {
             return Ok(None);
         }
 
-        let is_valid = verify(password, &user.password_hash).map_err(|error| error.to_string())?;
+        let is_valid = verify_off_thread(password, &user.password_hash).await?;
         if !is_valid {
             return Ok(None);
         }
@@ -2645,9 +2655,10 @@ impl AppState {
             return Ok(None);
         };
         let Some(user) = provider.get_user_by_identifier(identifier).await? else {
+            verify_off_thread(password, UNKNOWN_USER_HASH).await?;
             return Ok(None);
         };
-        let is_valid = verify(password, &user.password_hash).map_err(|error| error.to_string())?;
+        let is_valid = verify_off_thread(password, &user.password_hash).await?;
         if !is_valid {
             return Ok(None);
         }
@@ -3053,6 +3064,18 @@ fn default_bookmark() -> Bookmark {
         created_at: iso_timestamp(),
         updated_at: None,
     }
+}
+
+/// A real bcrypt hash at the production cost, checked when a name is unknown so that unknown and
+/// known names take about the same time. It matches no password anyone could send.
+const UNKNOWN_USER_HASH: &str = "$2y$12$Lj3FWPRlh8M/EfJ.iiQXMO/.h0oZtEAzov3Mt6ZwEBs6nEPbIoEj6";
+
+async fn verify_off_thread(password: &str, hash: &str) -> Result<bool, String> {
+    let (password, hash) = (password.to_owned(), hash.to_owned());
+    tokio::task::spawn_blocking(move || verify(password, &hash))
+        .await
+        .map_err(|error| format!("Password check stopped: {error}"))?
+        .map_err(|error| error.to_string())
 }
 
 fn to_public_user(user: &StoredUser) -> UserPublic {

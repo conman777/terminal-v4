@@ -1547,7 +1547,8 @@ mod transport_tests {
         let bytes = (0..1024 * 1024)
             .map(|n| (n % 251) as u8)
             .collect::<Vec<_>>();
-        let file = target.directory.path().join("relay-transfer.bin");
+        let shared = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let file = shared.path().join("relay-transfer.bin");
         std::fs::write(&file, &bytes).unwrap();
         let download = client
             .get(format!("{proxy}/api/files/download"))

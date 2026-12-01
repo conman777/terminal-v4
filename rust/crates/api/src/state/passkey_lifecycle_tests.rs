@@ -293,7 +293,7 @@ async fn actual_router_preserves_passkey_ceremonies_persistence_and_username_pol
         json!({"username":"synthetic"}),
     )
     .await;
-    assert_eq!(status, 401);
+    assert_eq!(status, 400);
     let native = {
         let conn = denied.lock_db().unwrap();
         db::list_passkeys(&conn, &user.id).unwrap()[0]
@@ -421,7 +421,7 @@ async fn incompatible_legacy_rows_remain_intact_and_do_not_poison_native_registr
     assert!(body["error"]
         .as_str()
         .unwrap()
-        .contains("register a new passkey"));
+        .contains("not available for this account"));
     let (status, options) = request(
         &state,
         "POST",
@@ -493,7 +493,7 @@ async fn incompatible_legacy_rows_remain_intact_and_do_not_poison_native_registr
 }
 
 #[tokio::test]
-async fn pending_attempt_limits_reject_new_begins_without_eviction_and_expiry_recovers_capacity() {
+async fn pending_attempt_limits_evict_the_oldest_challenge_and_expiry_recovers_capacity() {
     let service = PasskeyService::new(&AppConfig::default()).unwrap();
     let key = key();
     let options = serde_json::to_value(
@@ -519,12 +519,26 @@ async fn pending_attempt_limits_reject_new_begins_without_eviction_and_expiry_re
             .unwrap(),
         );
     }
-    assert!(service
+    service
         .begin_authentication("bounded", std::slice::from_ref(&passkey))
         .await
+        .unwrap();
+    assert!(service
+        .complete_authentication("bounded", assertion(&attempts[0], &key, 1))
+        .await
         .unwrap_err()
-        .contains("Too many pending"));
-    let first = assertion(&attempts[0], &key, 1);
+        .contains("not found"));
+    assert_eq!(
+        service
+            .pending
+            .lock()
+            .await
+            .keys()
+            .filter(|entry| entry.0 == "bounded")
+            .count(),
+        MAX_PENDING_PER_USER
+    );
+    let first = assertion(&attempts[3], &key, 1);
     let (a, b) = tokio::join!(
         service.complete_authentication("bounded", first.clone()),
         service.complete_authentication("bounded", first)
@@ -574,12 +588,22 @@ async fn pending_attempt_limits_reject_new_begins_without_eviction_and_expiry_re
         );
     }
     drop(pending);
-    assert!(service
+    service
         .begin_authentication("new-owner", std::slice::from_ref(&passkey))
         .await
-        .unwrap_err()
-        .contains("Too many pending"));
-    assert_eq!(service.pending.lock().await.len(), MAX_PENDING_CHALLENGES);
+        .unwrap();
+    let pending = service.pending.lock().await;
+    assert_eq!(
+        (
+            pending.len(),
+            pending
+                .keys()
+                .filter(|entry| entry.0 == "new-owner")
+                .count()
+        ),
+        (MAX_PENDING_CHALLENGES, 1)
+    );
+    drop(pending);
     {
         let mut pending = service.pending.lock().await;
         for value in pending.values_mut() {

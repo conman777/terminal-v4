@@ -44,6 +44,16 @@ enum PendingChallenge {
     },
 }
 
+impl PendingChallenge {
+    fn expires_at(&self) -> i64 {
+        match self {
+            Self::Registration { expires_at, .. } | Self::Authentication { expires_at, .. } => {
+                *expires_at
+            }
+        }
+    }
+}
+
 impl PasskeyService {
     pub fn new(config: &AppConfig) -> Result<Self, String> {
         let rp_id = std::env::var("WEBAUTHN_RP_ID").unwrap_or_else(|_| "localhost".to_string());
@@ -176,17 +186,36 @@ impl PasskeyService {
         Ok(result)
     }
 
+    /// Makes room by dropping the oldest pending challenges instead of refusing a new one, so a
+    /// flood of begin requests can never lock a user out of starting a sign-in.
     async fn store_pending(&self, key: PendingKey, value: PendingChallenge) -> Result<(), String> {
         let mut pending = self.pending.lock().await;
         prune_expired(&mut pending);
-        if pending.len() >= MAX_PENDING_CHALLENGES
-            || pending.keys().filter(|entry| entry.0 == key.0).count() >= MAX_PENDING_PER_USER
-        {
-            return Err("Too many pending passkey attempts. Complete an existing attempt or wait five minutes.".into());
+        while pending.len() >= MAX_PENDING_CHALLENGES {
+            if !evict_oldest(&mut pending, |_| true) {
+                break;
+            }
+        }
+        while pending.keys().filter(|entry| entry.0 == key.0).count() >= MAX_PENDING_PER_USER {
+            if !evict_oldest(&mut pending, |entry| entry.0 == key.0) {
+                break;
+            }
         }
         pending.insert(key, value);
         Ok(())
     }
+}
+
+fn evict_oldest(
+    pending: &mut HashMap<PendingKey, PendingChallenge>,
+    matches: impl Fn(&PendingKey) -> bool,
+) -> bool {
+    let oldest = pending
+        .iter()
+        .filter(|(key, _)| matches(key))
+        .min_by_key(|(_, value)| value.expires_at())
+        .map(|(key, _)| key.clone());
+    oldest.is_some_and(|key| pending.remove(&key).is_some())
 }
 
 fn client_challenge(client_data: &[u8]) -> Result<Vec<u8>, String> {
@@ -208,8 +237,18 @@ fn prune_expired(pending: &mut HashMap<PendingKey, PendingChallenge>) {
     });
 }
 
+/// Strictly increasing, so the expiry also orders challenges by age when one must be dropped.
 fn expiry_timestamp() -> i64 {
-    now_millis() + CHALLENGE_TTL_MS
+    static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    let wanted = now_millis() + CHALLENGE_TTL_MS;
+    let previous = LAST
+        .fetch_update(
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+            |last| Some(wanted.max(last + 1)),
+        )
+        .unwrap_or(wanted);
+    wanted.max(previous + 1)
 }
 
 fn now_millis() -> i64 {
