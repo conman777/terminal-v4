@@ -2,6 +2,7 @@ use super::*;
 use std::time::Duration;
 
 const WINDOW_MS: u64 = 60;
+const LONG_WINDOW_MS: u64 = 400;
 
 fn manager(data: &Path) -> StructuredSessionManager {
     let manager = StructuredSessionManager::new(AppConfig {
@@ -235,6 +236,7 @@ async fn a_pause_flushes_the_text_once_and_leaves_no_timer_behind() {
     let data = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let manager = manager(data.path());
+    manager.set_stream_flush_window_ms(LONG_WINDOW_MS);
     let id = chat(&manager, workspace.path()).await;
     let (_, mut live) = manager.subscribe("owner", &id).await.unwrap();
 
@@ -247,7 +249,7 @@ async fn a_pause_flushes_the_text_once_and_leaves_no_timer_behind() {
         .await
         .unwrap();
     let held = events(&manager, &id).await;
-    tokio::time::sleep(Duration::from_millis(WINDOW_MS * 6)).await;
+    tokio::time::sleep(Duration::from_millis(LONG_WINDOW_MS * 4)).await;
     let flushed = events(&manager, &id).await;
     let broadcast = live.try_recv().unwrap();
     let session = manager.owned_session("owner", &id).await.unwrap().unwrap();
@@ -359,13 +361,14 @@ async fn a_crash_loses_at_most_the_text_still_waiting_for_its_window() {
     let data = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let first = manager(data.path());
+    first.set_stream_flush_window_ms(LONG_WINDOW_MS);
     let id = chat(&first, workspace.path()).await;
 
     first
         .record_event("owner", &id, delta("m1", "Saved text. "))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(WINDOW_MS * 6)).await;
+    tokio::time::sleep(Duration::from_millis(LONG_WINDOW_MS * 4)).await;
     first
         .record_event("owner", &id, delta("m1", "Not yet written."))
         .await
@@ -491,5 +494,77 @@ async fn with_the_window_off_every_token_is_saved_as_before() {
     assert_eq!(
         shape(&events(&manager, &id).await),
         vec!["delta:a", "delta:b", "delta:c"]
+    );
+}
+
+#[tokio::test]
+async fn a_provider_that_exits_with_text_waiting_gets_it_saved() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let manager = manager(data.path());
+    manager.set_stream_flush_window_ms(LONG_WINDOW_MS);
+    let id = chat(&manager, workspace.path()).await;
+    manager
+        .record_event("owner", &id, delta("m1", "Cut off mid-sen"))
+        .await
+        .unwrap();
+    manager.clear_generation("owner", &id, 0).await.unwrap();
+
+    let saved = events(&manager, &id).await;
+    let reloaded = events(&self::manager(data.path()), &id).await;
+    assert_eq!(
+        (shape(&saved), saved == reloaded),
+        (vec!["delta:Cut off mid-sen".to_owned()], true)
+    );
+}
+
+#[tokio::test]
+async fn text_that_cannot_be_saved_near_the_event_limit_never_blocks_the_end_of_a_turn() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let setup = manager(data.path());
+    let id = chat(&setup, workspace.path()).await;
+    let first = setup.get_session("owner", &id).await.unwrap().unwrap();
+    let mut full = first.clone();
+    full.events = (1..=(MAX_STRUCTURED_EVENTS - 8) as i64)
+        .map(|seq| StructuredSessionEvent::TurnCompleted {
+            ts: 1,
+            seq,
+            turn_id: format!("turn-{seq}"),
+            status: "completed".into(),
+        })
+        .collect();
+    let incarnation = storage::decode(
+        &fs::read(structured_session_path(&setup.inner.config, "owner", &id)).unwrap(),
+    )
+    .unwrap()
+    .session_incarnation;
+    fs::write(
+        structured_session_path(&setup.inner.config, "owner", &id),
+        storage::encode_checkpoint("owner", &full, incarnation).unwrap(),
+    )
+    .unwrap();
+    drop(setup);
+
+    let manager = self::manager(data.path());
+    manager.set_stream_flush_window_ms(LONG_WINDOW_MS);
+    manager.get_session("owner", &id).await.unwrap().unwrap();
+    manager
+        .record_event("owner", &id, delta("m1", "no room for this"))
+        .await
+        .unwrap();
+    let ended = manager.clear_generation("owner", &id, 0).await;
+    let session = manager.owned_session("owner", &id).await.unwrap().unwrap();
+    let (waiting, failure) = {
+        let state = session.state.lock().await;
+        (
+            state.streaming.pending.is_some(),
+            state.streaming.failure.clone(),
+        )
+    };
+    let stopped = manager.interrupt("owner", &id).await;
+    assert_eq!(
+        (ended.is_ok(), waiting, failure, stopped.is_ok()),
+        (true, false, None, true)
     );
 }

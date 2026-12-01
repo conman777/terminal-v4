@@ -35,8 +35,9 @@ pub(super) enum LoadError {
     Fatal(String),
     /// The file's content is not a valid conversation; it is set aside.
     Invalid(String),
-    /// The file was written by a newer version; it is left alone so it is not lost.
-    Unsupported(String),
+    /// The file cannot be loaded now (a newer version wrote it, or it cannot be brought up to
+    /// date) but is not known to be corrupt; it is left where it is so nothing is lost.
+    Left(String),
 }
 
 impl From<String> for LoadError {

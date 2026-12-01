@@ -3411,7 +3411,7 @@ impl StructuredSessionManager {
         if let Some(intent) = &intent {
             request_ledger::record_intent(&self.inner.config, user_id, id, intent)?;
         }
-        self.flush_streaming(&session, &mut state)?;
+        self.settle_streaming(&session, &mut state);
         let accepted = StructuredSessionEvent::MessageCompleted {
             ts: now_ts(),
             seq: next_session_seq(&state.events)?,
@@ -3653,8 +3653,7 @@ impl StructuredSessionManager {
             .checked_add(1)
             .ok_or_else(|| StructuredControlError::conflict("Session generation exhausted"))?;
         let turn_id = Uuid::new_v4().to_string();
-        self.flush_streaming(&session, &mut state)
-            .map_err(StructuredControlError::internal)?;
+        self.settle_streaming(&session, &mut state);
         let event = StructuredSessionEvent::UserMessageAccepted {
             ts: now_ts(),
             seq: next_session_seq(&state.events).map_err(StructuredControlError::internal)?,
@@ -5163,8 +5162,7 @@ impl StructuredSessionManager {
             .ok_or_else(|| StructuredControlError::conflict("Session generation exhausted"))?;
         let turn_id = Uuid::new_v4().to_string();
         let message_id = Uuid::new_v4().to_string();
-        self.flush_streaming(&session, &mut state)
-            .map_err(StructuredControlError::internal)?;
+        self.settle_streaming(&session, &mut state);
         let event = StructuredSessionEvent::UserMessageAccepted {
             ts: now_ts(),
             seq: next_session_seq(&state.events).map_err(StructuredControlError::internal)?,
@@ -5502,8 +5500,7 @@ impl StructuredSessionManager {
             .generation
             .checked_add(1)
             .ok_or_else(|| StructuredControlError::conflict("Session generation exhausted"))?;
-        self.flush_streaming(&session, &mut state)
-            .map_err(StructuredControlError::internal)?;
+        self.settle_streaming(&session, &mut state);
         let event = StructuredSessionEvent::CommandAccepted {
             ts: now_ts(),
             seq: next_session_seq(&state.events).map_err(StructuredControlError::internal)?,
@@ -5893,7 +5890,7 @@ impl StructuredSessionManager {
         if state.generation != target {
             return Err("Session generation changed during cleanup".into());
         }
-        self.flush_streaming(&session, &mut state)?;
+        self.settle_streaming(&session, &mut state);
         if state.provider == "codex" {
             let outstanding: Vec<_> = state.events.iter().filter_map(|event| match event {
                 StructuredSessionEvent::UserMessageAccepted {turn_id,..} if !state.events.iter().any(|event|matches!(event,StructuredSessionEvent::TurnCompleted {turn_id:id,..} if id==turn_id)) => Some(turn_id.clone()),
@@ -6068,8 +6065,7 @@ impl StructuredSessionManager {
             ));
         }
         let turn_id = latest.1;
-        self.flush_streaming(session, state)
-            .map_err(StructuredControlError::internal)?;
+        self.settle_streaming(session, state);
         let event = StructuredSessionEvent::ApprovalDecisionStarted {
             ts: now_ts(),
             seq: next_session_seq(&state.events).map_err(StructuredControlError::internal)?,
@@ -6270,9 +6266,7 @@ impl StructuredSessionManager {
                 let turn_id = latest.1;
                 let reservation_id = Uuid::new_v4().to_string();
                 let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-                manager
-                    .flush_streaming(&session, &mut current)
-                    .map_err(StructuredControlError::internal)?;
+                manager.settle_streaming(&session, &mut current);
                 let event = StructuredSessionEvent::ApprovalDecisionReserved {
                     ts: now_ts(),
                     seq: next_session_seq(&current.events)
@@ -6366,7 +6360,7 @@ impl StructuredSessionManager {
             if current.deleting || current.retiring || current.process.is_some() {
                 return Err(StructuredControlError::conflict("Stop the active provider and check the conversation before reviewing"));
             }
-            manager.flush_streaming(&session, &mut current).map_err(StructuredControlError::internal)?;
+            manager.settle_streaming(&session, &mut current);
             let event = StructuredSessionEvent::ApprovalDecisionReviewed {
                 ts: now_ts(), seq: next_session_seq(&current.events).map_err(StructuredControlError::internal)?,
                 approval_id, turn_id,
@@ -6936,7 +6930,7 @@ impl StructuredSessionManager {
         };
         let mut state = session.state.lock().await;
         if state.generation == generation {
-            self.flush_streaming(&session, &mut state)?;
+            self.settle_streaming(&session, &mut state);
         }
         if state.provider == "codex" && state.generation == generation && state.events.iter().any(|event| matches!(event,
             StructuredSessionEvent::UserMessageAccepted {turn_id,..} if !state.events.iter().any(|e|matches!(e,StructuredSessionEvent::TurnCompleted {turn_id:id,..} if id==turn_id)))) {
@@ -7217,6 +7211,19 @@ impl StructuredSessionManager {
             .store(milliseconds, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Like `flush_streaming`, for writers whose own work must not depend on the held text: if
+    /// it cannot be saved it is dropped and logged, and any earlier background failure is cleared.
+    fn settle_streaming(
+        &self,
+        session: &StructuredLiveSession,
+        state: &mut StructuredSessionState,
+    ) {
+        if let Err(error) = self.flush_streaming(session, state) {
+            tracing::warn!(session = %state.id, %error, "Streamed text could not be saved and was dropped");
+        }
+        state.streaming.failure = None;
+    }
+
     fn stream_flush_window(&self) -> std::time::Duration {
         std::time::Duration::from_millis(
             self.inner
@@ -7489,8 +7496,8 @@ impl StructuredSessionManager {
                     tracing::warn!(path = %path.display(), %reason, "Structured history file cannot be loaded and will be set aside");
                     set_aside.push(path);
                 }
-                Err(LoadError::Unsupported(reason)) => {
-                    tracing::warn!(path = %path.display(), %reason, "Structured history file was written by a newer version and is left in place");
+                Err(LoadError::Left(reason)) => {
+                    tracing::warn!(path = %path.display(), %reason, "Structured history file cannot be loaded now and is left in place");
                     notice.unreadable += 1;
                 }
                 Err(LoadError::Fatal(message)) => return Err(message.into()),
@@ -7661,7 +7668,7 @@ impl StructuredSessionManager {
         } else {
             let stored = storage::decode(&bytes).map_err(|error| {
                 if error == storage::UNSUPPORTED_VERSION {
-                    LoadError::Unsupported(error)
+                    LoadError::Left(error)
                 } else {
                     LoadError::Invalid(error)
                 }
@@ -7686,71 +7693,77 @@ impl StructuredSessionManager {
         let stored_runtime = snapshot.runtime.clone();
         let stored_events = snapshot.events.len();
         let needs_defaults = snapshot.title.trim().is_empty() || snapshot.thread.is_none();
-        if snapshot.events.len() > MAX_STRUCTURED_EVENTS {
-            return Err("Structured history exceeds its event limit".into());
-        }
-        if snapshot.title.trim().is_empty() {
-            snapshot.title = default_structured_title(&snapshot.provider);
-        }
-        if snapshot.thread.is_none() {
-            snapshot.thread = Some(default_structured_thread(
-                Some(snapshot.cwd.clone()),
-                &snapshot.updated_at,
-            ));
-        }
-        if crate::v4_agent::supports(&snapshot.provider) || snapshot.provider == "codex" {
-            snapshot.runtime = Some(
-                if snapshot.provider == "codex" {
-                    "codex"
-                } else {
-                    "v4"
-                }
-                .into(),
-            );
-            let accepted: Vec<_> = snapshot
-                .events
-                .iter()
-                .filter_map(|event| match event {
-                    StructuredSessionEvent::UserMessageAccepted { turn_id, .. }
-                    | StructuredSessionEvent::CommandAccepted { turn_id, .. } => {
-                        Some(turn_id.clone())
+        // Past this point the file is structurally valid; if it still cannot be brought up to
+        // date it is left where it is rather than set aside.
+        (|| -> Result<(), String> {
+            if snapshot.events.len() > MAX_STRUCTURED_EVENTS {
+                return Err("Structured history exceeds its event limit".into());
+            }
+            if snapshot.title.trim().is_empty() {
+                snapshot.title = default_structured_title(&snapshot.provider);
+            }
+            if snapshot.thread.is_none() {
+                snapshot.thread = Some(default_structured_thread(
+                    Some(snapshot.cwd.clone()),
+                    &snapshot.updated_at,
+                ));
+            }
+            if crate::v4_agent::supports(&snapshot.provider) || snapshot.provider == "codex" {
+                snapshot.runtime = Some(
+                    if snapshot.provider == "codex" {
+                        "codex"
+                    } else {
+                        "v4"
                     }
-                    _ => None,
-                })
-                .collect();
-            for turn_id in accepted {
-                if !snapshot.events.iter().any(|event|matches!(event,StructuredSessionEvent::TurnCompleted{turn_id:id,..} if id==&turn_id)){let seq=next_session_seq(&snapshot.events)?;                        let committed=snapshot.events.iter().find_map(|event|match event {
-                        StructuredSessionEvent::CommandAccepted {turn_id:id,command,input,..} if id==&turn_id && command=="compact"=>input["sourceRevision"].as_str(),_=>None,
-                    }).map(|revision|crate::v4_agent::committed_compaction(&self.inner.config.data_dir,user_id,Path::new(&snapshot.cwd),&engine_session_id(&snapshot.id)?,revision)).transpose()?.flatten();
-                    let status=if let Some(receipt)=committed {
-                        snapshot.events.push(StructuredSessionEvent::Compaction {ts:now_ts(),seq,turn_id:turn_id.clone(),status:"completed".into(),receipt:Some(receipt),message:None});
-                        "completed"
-                    }else{"interrupted"};
-                    snapshot.events.push(StructuredSessionEvent::TurnCompleted {ts:now_ts(),seq:next_session_seq(&snapshot.events)?,turn_id,status:status.into()});}
+                    .into(),
+                );
+                let accepted: Vec<_> = snapshot
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        StructuredSessionEvent::UserMessageAccepted { turn_id, .. }
+                        | StructuredSessionEvent::CommandAccepted { turn_id, .. } => {
+                            Some(turn_id.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                for turn_id in accepted {
+                    if !snapshot.events.iter().any(|event|matches!(event,StructuredSessionEvent::TurnCompleted{turn_id:id,..} if id==&turn_id)){let seq=next_session_seq(&snapshot.events)?;                        let committed=snapshot.events.iter().find_map(|event|match event {
+                            StructuredSessionEvent::CommandAccepted {turn_id:id,command,input,..} if id==&turn_id && command=="compact"=>input["sourceRevision"].as_str(),_=>None,
+                        }).map(|revision|crate::v4_agent::committed_compaction(&self.inner.config.data_dir,user_id,Path::new(&snapshot.cwd),&engine_session_id(&snapshot.id)?,revision)).transpose()?.flatten();
+                        let status=if let Some(receipt)=committed {
+                            snapshot.events.push(StructuredSessionEvent::Compaction {ts:now_ts(),seq,turn_id:turn_id.clone(),status:"completed".into(),receipt:Some(receipt),message:None});
+                            "completed"
+                        }else{"interrupted"};
+                        snapshot.events.push(StructuredSessionEvent::TurnCompleted {ts:now_ts(),seq:next_session_seq(&snapshot.events)?,turn_id,status:status.into()});}
+                }
+                let pending: Vec<_> = snapshot
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        StructuredSessionEvent::ApprovalRequired {
+                            approval_id: Some(approval_id),
+                            turn_id: Some(turn_id),
+                            ..
+                        } => Some((approval_id.clone(), turn_id.clone())),
+                        _ => None,
+                    })
+                    .collect();
+                for (approval_id, turn_id) in pending {
+                    let uncertain_code = format!("codex_approval_uncertain:{approval_id}");
+                    let uncertain = snapshot.events.iter().any(|event| matches!(event, StructuredSessionEvent::Error { code: Some(code), .. } if code == &uncertain_code)
+                        || matches!(event, StructuredSessionEvent::ApprovalDecisionReserved { approval_id: id, .. } | StructuredSessionEvent::ApprovalDecisionStarted { approval_id: id, .. } | StructuredSessionEvent::ApprovalDecisionReviewed { approval_id: id, .. } if id == &approval_id));
+                    if !uncertain && !snapshot.events.iter().any(|event|matches!(event,StructuredSessionEvent::ApprovalResolved{approval_id:id,..} if id==&approval_id)){let seq=next_session_seq(&snapshot.events)?;snapshot.events.push(StructuredSessionEvent::ApprovalResolved {ts:now_ts(),seq,approval_id,turn_id,approved:false,reason:Some("Session restarted".into())});}
+                }
+            } else if snapshot.provider == "claude" {
+                recover_interrupted_claude_turn(&mut snapshot.events)?;
             }
-            let pending: Vec<_> = snapshot
-                .events
-                .iter()
-                .filter_map(|event| match event {
-                    StructuredSessionEvent::ApprovalRequired {
-                        approval_id: Some(approval_id),
-                        turn_id: Some(turn_id),
-                        ..
-                    } => Some((approval_id.clone(), turn_id.clone())),
-                    _ => None,
-                })
-                .collect();
-            for (approval_id, turn_id) in pending {
-                let uncertain_code = format!("codex_approval_uncertain:{approval_id}");
-                let uncertain = snapshot.events.iter().any(|event| matches!(event, StructuredSessionEvent::Error { code: Some(code), .. } if code == &uncertain_code)
-                    || matches!(event, StructuredSessionEvent::ApprovalDecisionReserved { approval_id: id, .. } | StructuredSessionEvent::ApprovalDecisionStarted { approval_id: id, .. } | StructuredSessionEvent::ApprovalDecisionReviewed { approval_id: id, .. } if id == &approval_id));
-                if !uncertain && !snapshot.events.iter().any(|event|matches!(event,StructuredSessionEvent::ApprovalResolved{approval_id:id,..} if id==&approval_id)){let seq=next_session_seq(&snapshot.events)?;snapshot.events.push(StructuredSessionEvent::ApprovalResolved {ts:now_ts(),seq,approval_id,turn_id,approved:false,reason:Some("Session restarted".into())});}
-            }
-        } else if snapshot.provider == "claude" {
-            recover_interrupted_claude_turn(&mut snapshot.events)?;
-        }
-        snapshot.status = Some(status_from_events(&snapshot.events));
-        storage::encode_checkpoint(user_id, &snapshot, session_incarnation)?;
+            snapshot.status = Some(status_from_events(&snapshot.events));
+            storage::encode_checkpoint(user_id, &snapshot, session_incarnation)?;
+            Ok(())
+        })()
+        .map_err(LoadError::Left)?;
         let unchanged = current_format
             && private
             && !needs_defaults
@@ -10991,7 +11004,7 @@ mod owned_controller_regressions {
         );
     }
     #[tokio::test]
-    async fn oversized_recovery_is_set_aside_and_the_earlier_one_still_loads() {
+    async fn oversized_recovery_is_left_in_place_and_the_earlier_one_still_loads() {
         let data = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
         let first = manager(data.path());
@@ -11046,9 +11059,9 @@ mod owned_controller_regressions {
                 listed.len(),
                 recovered.snapshot.status,
                 paths[1].exists(),
-                directory.join("quarantine").read_dir().unwrap().count(),
+                directory.join("quarantine").exists(),
             ),
-            (1, Some("idle".into()), false, 1)
+            (1, Some("idle".into()), true, false)
         );
     }
     async fn wait_ended(

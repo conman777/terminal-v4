@@ -567,3 +567,52 @@ async fn a_legacy_folder_file_never_replaces_a_current_file_that_was_not_loaded(
         (true, true, json!(3))
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_turn_the_running_server_saved_loads_without_being_rewritten() {
+    use std::os::unix::fs::MetadataExt;
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let running = manager(data.path());
+    running.set_stream_flush_window_ms(0);
+    let id = chat(&running, workspace.path()).await.id;
+    for event in [
+        message(0, "user", "Please look"),
+        StructuredSessionEvent::SessionStarted {
+            ts: 1,
+            seq: 0,
+            session_id: "cli-1".into(),
+            provider: "claude".into(),
+        },
+        StructuredSessionEvent::MessageDelta {
+            ts: 1,
+            seq: 0,
+            message_id: None,
+            turn_id: None,
+            role: "assistant".into(),
+            content: "Looking".into(),
+        },
+        message(0, "assistant", "Looking"),
+        StructuredSessionEvent::SessionEnded {
+            ts: 2,
+            seq: 0,
+            session_id: "cli-1".into(),
+            reason: "completed".into(),
+        },
+    ] {
+        running.record_event("owner", &id, event).await.unwrap();
+    }
+    let path = user_dir(data.path()).join(format!("{id}.json"));
+    let written = (fs::read(&path).unwrap(), fs::metadata(&path).unwrap().ino());
+
+    let restarted = manager(data.path());
+    let loaded = restarted.get_session("owner", &id).await.unwrap().unwrap();
+    assert_eq!(
+        (
+            loaded.events.len(),
+            (fs::read(&path).unwrap(), fs::metadata(&path).unwrap().ino()) == written,
+        ),
+        (5, true)
+    );
+}
