@@ -4,7 +4,7 @@ import { LightweightMarkdown } from './LightweightMarkdown';
 import { OrchestraMark } from './OrchestraMark';
 import { orchestraAnswerText } from '../utils/orchestraCards';
 import { PLAN_ACCEPTED_TEXT, PLAN_CHANGE_PREFIX, RESULT_REVISE_PREFIX, planTasks, withPlanEdits } from '../utils/orchestraGraph';
-import { MAX_TEAM_BUILDERS, TEAM_START_TEXT, addBuilderFor, memberFor, normalizeTeam, reassignAgents, sameTeam } from '../utils/orchestraTeam';
+import { IN_THREAD_BUILDER_LIMIT, TEAM_START_TEXT, addBuilderFor, memberFor, normalizeTeam, pinAgents, reassignAgents, sameTeam } from '../utils/orchestraTeam';
 import { RUN_MODES, canvasDocks, progressSummary, runModeFlags, taskCounts, waveLayout } from '../utils/orchestraBoard';
 import { modelAppearance, taskSegments } from '../utils/orchestraAppearance';
 import { useConversationScroll } from '../hooks/useConversationScroll';
@@ -197,7 +197,7 @@ function TeamControl({ team, open, onToggle, panelId, disabled }) {
 function TeamPanel({ panelId, agents, members, onChange, disabled }) {
   return (
     <div id={panelId} className="orc-team-panel">
-      <OrchestraTeamPicker agents={agents} members={members} onChange={onChange} disabled={disabled} />
+      <OrchestraTeamPicker agents={agents} members={members} onChange={onChange} disabled={disabled} maxBuilders={IN_THREAD_BUILDER_LIMIT} />
     </div>
   );
 }
@@ -788,9 +788,11 @@ function PlanTaskEditor({ number, item, team, others, leadModel, open, canRemove
   );
 }
 
+// Moves every task with its member when the team changes, then pins the tasks that named none.
 const reassignDraft = (draft, from, to) => {
   const { agents } = reassignAgents(draft.map(item => item.agent), from, to);
-  return draft.map((item, index) => ({ ...item, agent: agents[index] }));
+  const pinned = pinAgents(agents, to);
+  return draft.map((item, index) => ({ ...item, agent: pinned[index] }));
 };
 
 // `team` is the team the thread's history carries, which is what the lead planned for. `teamEdit` is
@@ -818,7 +820,8 @@ function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, wo
     previousTeam.current = editTeam;
     if (sameTeam(previous, editTeam)) return;
     const result = reassignAgents(draftRef.current.map(item => item.agent), previous, editTeam);
-    setDraft(current => current.map((item, index) => ({ ...item, agent: result.agents[index] ?? item.agent })));
+    const pinned = pinAgents(result.agents, editTeam);
+    setDraft(current => current.map((item, index) => ({ ...item, agent: pinned[index] ?? item.agent })));
     const text = moveNotice(result, editTeam);
     if (text) setNotice(text);
   }, [editTeam]);
@@ -871,8 +874,8 @@ function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, wo
   };
   const chooseAgent = (id, choice) => {
     if (choice.kind !== 'model') { update(id, { agent: choice.kind === 'lead' ? '' : choice.name }); setNotice(''); return; }
-    const added = addBuilderFor(teamEdit.members, choice.option);
-    if (added.limit) { setNotice(`A team can have up to ${MAX_TEAM_BUILDERS} builders. Remove one to add another.`); return; }
+    const added = addBuilderFor(teamEdit.members, choice.option, IN_THREAD_BUILDER_LIMIT);
+    if (added.limit) { setNotice(`A team can have up to ${IN_THREAD_BUILDER_LIMIT} builders here. Remove one to add another.`); return; }
     if (added.members !== teamEdit.members) teamEdit.onChange(added.members);
     update(id, { agent: added.name });
     setNotice(!editTeam && draft.length > 1 ? `A team runs the whole plan, so the other tasks go to ${choice.option.label} too until you pick another model for them.` : '');

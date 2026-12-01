@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_TEAM_BUILDERS,
   TEAM_RESULTS_PREFIX,
+  IN_THREAD_BUILDER_LIMIT,
   addBuilderFor,
+  pinAgents,
   reassignAgents,
   sameTeam,
   isTeamResultsText,
@@ -232,5 +234,25 @@ describe('addBuilderFor', () => {
     const full = Array.from({ length: MAX_TEAM_BUILDERS }, (_, index) => ({ role: 'builder', agentId: 'codex', model: `m${index}`, label: `M${index}` }));
     const result = addBuilderFor(full, OPUS);
     expect({ limit: result.limit, same: result.members === full, name: result.name }).toEqual({ limit: true, same: true, name: '' });
+  });
+});
+
+describe('pinAgents', () => {
+  it('gives tasks that name no member the member the team would hand them to, so a later team change cannot move them', () => {
+    expect([
+      pinAgents(['', 'builder-2', '', 'gone'], TEAM),
+      pinAgents(['', 'builder-1'], null),
+    ]).toEqual([['builder-1', 'builder-2', 'builder-1', 'builder-2'], ['', 'builder-1']]);
+  });
+});
+
+describe('IN_THREAD_BUILDER_LIMIT', () => {
+  it('never exceeds the cap the team itself allows', () => {
+    expect(IN_THREAD_BUILDER_LIMIT).toBeLessThanOrEqual(MAX_TEAM_BUILDERS);
+  });
+
+  it('is what addBuilderFor stops at when given as the limit', () => {
+    const full = Array.from({ length: IN_THREAD_BUILDER_LIMIT }, (_, index) => ({ role: 'builder', agentId: 'codex', model: `m${index}`, label: `M${index}` }));
+    expect([addBuilderFor(full, { agentId: 'claude', model: 'opus', label: 'Opus' }, IN_THREAD_BUILDER_LIMIT).limit, addBuilderFor(full, { agentId: 'claude', model: 'opus', label: 'Opus' }).limit]).toEqual([true, false]);
   });
 });

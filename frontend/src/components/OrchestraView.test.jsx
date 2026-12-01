@@ -4,7 +4,7 @@ import { OrchestraView } from './OrchestraView';
 import { useOrchestraThreadTeam } from '../hooks/useOrchestraThreadTeam';
 import { PLAN_ACCEPTED_TEXT, RESULT_REVISE_PREFIX, buildOrchestraGraph, parsePlanEdits, withPlanEdits } from '../utils/orchestraGraph';
 import { withOrchestraInstructions } from '../utils/orchestraMode';
-import { MAX_TEAM_BUILDERS, TEAM_START_TEXT, normalizeTeam, teamResultsText } from '../utils/orchestraTeam';
+import { IN_THREAD_BUILDER_LIMIT, TEAM_START_TEXT, normalizeTeam, teamResultsText } from '../utils/orchestraTeam';
 
 const prompts = ['Find where the attachment tray should go. Report paths.', 'Measure how tall the input can grow'];
 const approval = { approvalId: 'ap1', toolName: 'delegate_tasks', toolInput: { prompts }, description: 'Run 2 read-only investigations' };
@@ -1164,13 +1164,30 @@ describe('OrchestraView team set up inside the thread', () => {
     expect(headers(container)).toEqual(['', '', ''].map(() => 'Orchestra'));
   });
 
-  it('shows a short message at the builder limit and changes nothing', () => {
-    const full = Array.from({ length: MAX_TEAM_BUILDERS }, (_, index) => ({ role: 'builder', agentId: 'codex', model: `m${index + 1}`, label: `Model ${index + 1}` }));
+  it('shows a short message at the in-thread builder limit and changes nothing', () => {
+    const full = Array.from({ length: IN_THREAD_BUILDER_LIMIT }, (_, index) => ({ role: 'builder', agentId: 'codex', model: `m${index + 1}`, label: `Model ${index + 1}` }));
     const { container } = mount({ history: full, tasks: [{ title: 'One', agent: 'builder-1' }] });
     pickAgent(1, 'model:claude\nopus');
     expect({ note: screen.getByRole('status').textContent, header: headers(container), team: teamText() }).toEqual({
-      note: `A team can have up to ${MAX_TEAM_BUILDERS} builders. Remove one to add another.`, header: ['Model 1'], team: `Team · ${MAX_TEAM_BUILDERS}`,
+      note: `A team can have up to ${IN_THREAD_BUILDER_LIMIT} builders here. Remove one to add another.`, header: ['Model 1'], team: `Team · ${IN_THREAD_BUILDER_LIMIT}`,
     });
+  });
+
+  it('does not offer the picker\'s Add a builder button once the team is at the in-thread limit', () => {
+    const full = Array.from({ length: IN_THREAD_BUILDER_LIMIT }, (_, index) => ({ role: 'builder', agentId: 'codex', model: `m${index + 1}`, label: `Model ${index + 1}` }));
+    mount({ history: full, tasks: [{ title: 'One', agent: 'builder-1' }] });
+    fireEvent.click(teamButton());
+    expect(screen.queryByRole('button', { name: 'Add a builder' })).toBeNull();
+  });
+
+  it('keeps tasks nobody touched on the model they showed when the team grows', async () => {
+    const { container, onSend } = mount();
+    pickAgent(1, 'model:claude\nopus');
+    pickAgent(3, 'model:codex\ngpt-6-astra');
+    expect(headers(container)).toEqual(['Claude · Opus', 'Claude · Opus', 'Codex · gpt-6-astra']);
+    start();
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(sentPlan(onSend).tasks.map(task => task.agent)).toEqual(['builder-1', 'builder-1', 'builder-2']);
   });
 
   it('shows the team as model squares with a count and opens the picker', () => {
@@ -1254,7 +1271,7 @@ describe('OrchestraView team set up inside the thread', () => {
     expect(sentPlan(onSend)).toEqual({ text: TEAM_START_TEXT, tasks: [{ title: 'A', parallel: false, agent: 'builder-1' }] });
   });
 
-  it('shows the same team and assignments after a reload before Start', () => {
+  it('keeps the team after a reload before Start, and each task goes back to the builder its plan names', () => {
     const first = mount({ history: [CODEX], tasks: [{ title: 'A', agent: 'builder-1' }, { title: 'B', agent: 'builder-1' }] });
     pickAgent(2, 'model:claude\nopus');
     first.unmount();

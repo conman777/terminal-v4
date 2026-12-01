@@ -49,7 +49,9 @@ Start, the canvas lets the user change it:
   first, then a divider and every other available conversation model (the options of
   `teamModelOptions(agents)`, from the catalog the pane already loads for the lead's label). Picking a
   model that is not a member adds it as the last builder (an identical member is reused, never
-  copied) and gives the task to it; at 8 builders a short message appears instead. The menu opens
+  copied) and gives the task to it; at the in-thread limit a short message appears instead (see "A
+  server older than the frontend" below for why that limit is 4, not 8). Tasks that name no member are
+  pinned to the member they show as soon as a team exists, so adding a builder never moves them. The menu opens
   inline inside the task panel, so the panel never clips it. "Lead does it" is offered only while the
   team is empty: with a team, the server hands every task to a member (`member_for`), so a per-task
   lead option would be a promise it cannot keep. Adding the first member to a plan that had no team
@@ -83,7 +85,10 @@ plan waits for Start.
 A server older than the frontend: the team and the edits reach it the same way, so it runs
 whatever the start message says, with one difference: it reads only 4 builders. With 5 to 8
 builders it hands the tasks of builders 5 to 8 to the first four by turns, which is not the model
-the canvas shows. Rebuild the API binary before using more than 4 builders.
+the canvas shows. So the canvas adds builders to a thread's team only up to
+`IN_THREAD_BUILDER_LIMIT` (4, in `utils/orchestraTeam.js`); raise it to `MAX_TEAM_BUILDERS` once the
+API binary is rebuilt. The new-thread screen still allows 8, so rebuild the binary before using more
+than 4 builders there.
 
 A thread that already has a team cannot go back to no team: a message without a `Team:` line does
 not cancel an earlier one (the canvas and the server both keep looking back), so the team control

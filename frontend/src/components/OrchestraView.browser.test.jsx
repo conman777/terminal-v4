@@ -137,7 +137,8 @@ async function open(scenario, width, { theme = 'dark', touch = false, height = 9
   await page.evaluate(mode => document.documentElement.setAttribute('data-theme', mode), theme);
   await page.locator('.orc-tree-task').first().waitFor();
   if (act === 'team' || act === 'picker') await page.getByRole('button', { name: /^(Team, \d+ members?|Add a team)$/ }).click();
-  if (act === 'picker') await page.getByRole('button', { name: 'Add a builder' }).click();
+  // A team at the in-thread limit has no Add a builder button, so its picker menu is the reviewer's.
+  if (act === 'picker') await page.getByRole('button', { name: /^(Add a builder|Reviewer)$/ }).first().click();
   if (act === 'menu') await page.getByRole('combobox', { name: `Agent for task ${task}` }).click();
   return { context, page };
 }
