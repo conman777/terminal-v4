@@ -173,6 +173,22 @@ Key files:
 ### Structured Session Manager
 - Persists per-user structured sessions under
   `<data_dir>/structured-sessions/<sha256-owner>/<session-id>.json`.
+- Each file is a checkpoint line plus an append-only journal of fsynced event records. Streamed
+  text is held for up to 150 ms (or 2 KB) and written as one `MessageDelta`, so a long answer is a
+  few events rather than one per token. The held text has no sequence number until it is written,
+  and every other writer writes it first, so the journal stays the single ordered stream, every
+  broadcast event is already saved, and `last_seq` replay is exact. A crash loses at most one
+  window of text; the completion event carries the whole message. Older per-token journals load
+  unchanged.
+- Loading an account reads its newest 2000 conversation files. A file that cannot be parsed or
+  validated is moved to a sibling `quarantine/` folder (name plus time, never deleted) and loading
+  continues; files from a newer version, files that cannot be brought up to date, and files beyond
+  the newest 2000 stay where they are, unloaded. The counts ride on the conversation inventory rows
+  as `historyNotice` (`quarantined`, `archived`, `unreadable`). A file is rewritten at load only
+  when recovery changed it, it is not the current format, or it is not private.
+- "Allow for this chat" on a Claude approval remembers the exact command for command-running tools
+  and the whole tool for the rest; approvals still waiting when a chat is stopped or its turn ends
+  are declined and recorded.
 - Exposes `POST/GET /api/structured/sessions`, `PATCH /api/structured/sessions/:id`,
   `GET/PATCH /api/structured/sessions/:id/thread`, per-session message/control
   routes, and `/api/structured/sessions/:id/ws` for canonical event streaming.
