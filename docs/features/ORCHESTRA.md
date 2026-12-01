@@ -69,9 +69,10 @@ Start, the canvas lets the user change it:
   on) and, below a divider, "Remove task" (hidden for the only task). While a plan is proposed the
   header shows no "Up next" state; started tasks keep their state and stay read-only.
 - **Removing a model** (the × on its chip) reassigns its tasks by member identity (agent and model),
-  not by position, because builders are renumbered: tasks follow their model, a removed model's tasks
-  go to the builder now in its place (reviewer tasks to the first builder), and with no builder left
-  they go to the lead. One muted line names what moved.
+  not by position, because builders are renumbered: tasks follow their model. A removed model's tasks
+  go to the first builder that is left (the chip's × is absent on the last one), and one muted line
+  names what moved. Changes made in another pane still go through `reassignAgents` (the builder that
+  took the member's place, reviewer tasks to the first builder, the lead when none is left).
 
 How it reaches the server: no new message or endpoint. Every Orchestra message already carries the
 team in the hidden `Team:` line, and the server takes the latest `Team:` line at or before the start

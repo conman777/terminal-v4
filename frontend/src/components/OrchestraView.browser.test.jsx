@@ -268,6 +268,14 @@ describe('Orchestra task panels in a real browser', () => {
     } finally { await row.context.close(); await menu.context.close(); await more.context.close(); }
   }, 60000);
 
+  it('shows a model name in full whenever the header has room for it', async () => {
+    const { context, page } = await open('modelsEdit', 1100);
+    try {
+      const names = await page.locator('.orc-model-btn .orc-agent').evaluateAll(nodes => nodes.map(node => [node.textContent, node.scrollWidth > node.clientWidth + 1]));
+      expect(names.filter(([text]) => text === 'Kimi · K3')).toEqual([['Kimi · K3', false]]);
+    } finally { await context.close(); }
+  }, 60000);
+
   it('opens the menu and picks a model from the keyboard', async () => {
     const { context, page } = await open('teamEdit', 880);
     try {
@@ -524,7 +532,7 @@ describe('Orchestra task panels in a real browser', () => {
 
   // The canvas scrolls and follows its newest content, so each shot lets it grow to its full height and starts at the top.
   const shoot = async (page, path) => {
-    await page.addStyleTag({ content: 'html, body, #root { height: auto !important; overflow: visible !important; } #root > div { height: auto !important; min-height: 100vh; } .orchestra-view { overflow: visible !important; } .orc-pane { overflow: visible !important; }' });
+    await page.addStyleTag({ content: '*, *::before, *::after { transition: none !important; } html, body, #root { height: auto !important; overflow: visible !important; } #root > div { height: auto !important; min-height: 100vh; } .orchestra-view { overflow: visible !important; } .orc-pane { overflow: visible !important; }' });
     await page.screenshot({ path, fullPage: true });
   };
 
@@ -543,7 +551,7 @@ describe('Orchestra task panels in a real browser', () => {
     try { await shoot(detail.page, `${shotsDir}/board-detail-${width}-${theme}.png`); } finally { await detail.context.close(); }
   }, 120000);
 
-  it.each([[1100, 'dark'], [390, 'dark']])('saves models screenshots at %ipx (%s)', async (width, theme) => {
+  it.each([[1100, 'dark'], [390, 'dark'], [1100, 'light']])('saves models screenshots at %ipx (%s)', async (width, theme) => {
     if (!shotsDir) return;
     const options = { theme, touch: width < 500, height: 900 };
     const shots = [['models-row', 'modelsEdit', {}], ['models-task-menu', 'modelsEdit', { act: 'menu', task: 1 }], ['models-more-menu', 'modelsEdit', { act: 'more', task: 2 }], ['models-no-team', 'noTeam', {}],

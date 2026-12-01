@@ -1143,10 +1143,10 @@ describe('OrchestraView models set up inside the thread', () => {
       expect(screen.queryByRole('menu')).toBeNull();
     });
 
-    it('has no second model dropdown under the task, and no builder or reviewer names anywhere', () => {
+    it('has no second model dropdown under the task, and no builder-1 or reviewer names in the menu or on the page', () => {
       const { container } = mount({ history: [CODEX, SONNET, REVIEWER], tasks: [...named, { title: 'Check', agent: 'reviewer' }] });
       const menu = openMenu(1);
-      expect({ dropdowns: screen.queryAllByRole('combobox').length, bar: container.querySelector('.orc-edit-bar'), menu: /builder-\d|reviewer/i.test(menu.textContent), page: /builder-\d/.test(container.textContent) })
+      expect({ dropdowns: screen.queryAllByRole('combobox').length, bar: container.querySelector('.orc-edit-bar'), menu: /builder-\d|reviewer/i.test(menu.textContent), page: /builder-\d|\breviewer\b/.test(container.textContent) })
         .toEqual({ dropdowns: 0, bar: null, menu: false, page: false });
     });
 
@@ -1309,13 +1309,21 @@ describe('OrchestraView models set up inside the thread', () => {
       expect(screen.queryByRole('button', { name: '+ Add model' })).toBeNull();
     });
 
-    it('moves the removed model\'s tasks to the builder that took its place and says so in one line', () => {
-      const { container } = mount({ history: [CODEX, SONNET, OPUS], tasks: [{ title: 'A', agent: 'builder-1' }, { title: 'B', agent: 'builder-2' }, { title: 'C', agent: 'builder-3' }] });
+    it('moves the removed model\'s tasks to the first builder that is left and says so in one line', () => {
+      const { container } = mount({ history: [CODEX, SONNET, OPUS], tasks: [{ title: 'A', agent: 'builder-1' }, { title: 'B', agent: 'builder-2' }, { title: 'C', agent: 'builder-3' }, { title: 'D', agent: 'builder-2' }] });
       removeFromTeam('Claude · Sonnet');
       expect({ headers: headers(container), note: screen.getByRole('status').textContent, chips: chips() }).toEqual({
-        headers: ['Codex · gpt-6-astra', 'Claude · Opus', 'Claude · Opus'], note: 'Task 2 moved to Claude · Opus: its model left the team.',
-        chips: ['Codex · gpt-6-astra · 1 task', 'Claude · Opus · 2 tasks'],
+        headers: ['Codex · gpt-6-astra', 'Codex · gpt-6-astra', 'Claude · Opus', 'Codex · gpt-6-astra'], note: 'Tasks 2 and 4 moved to Codex · gpt-6-astra: their models left the team.',
+        chips: ['Codex · gpt-6-astra · 3 tasks', 'Claude · Opus · 1 task'],
       });
+    });
+
+    it('sends the moved tasks on the right members when Start follows a removal', async () => {
+      const { onSend } = mount({ history: [CODEX, SONNET, OPUS], tasks: [{ title: 'A', agent: 'builder-1' }, { title: 'B', agent: 'builder-2' }, { title: 'C', agent: 'builder-3' }] });
+      removeFromTeam('Claude · Sonnet');
+      start();
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(sentPlan(onSend).tasks.map(task => task.agent)).toEqual(['builder-1', 'builder-1', 'builder-2']);
     });
 
     it('keeps a task with its model when a builder before it leaves, and starts with the new names', async () => {

@@ -182,7 +182,7 @@
 .orc-pm { position: relative; min-width: 0; }
 .orc-pm-trigger { display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; border: 1px solid transparent; background: transparent; color: var(--text-primary); font: 12px/1.4 var(--font-ui); cursor: pointer; transition: background-color 120ms, border-color 120ms; pointer-events: auto; }
 .orc-pm-trigger:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
-.orc-pm-menu { position: absolute; z-index: 20; box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 1fr); max-height: min(320px, 55dvh); overflow-y: auto; overscroll-behavior: contain; padding: 5px; border: 1px solid var(--border-default); border-radius: 10px; background: var(--bg-elevated); color: var(--text-primary); box-shadow: var(--shadow-md); pointer-events: auto; text-align: left; }
+.orc-pm-menu { position: absolute; z-index: 20; box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 1fr); max-height: min(440px, 65dvh); overflow-y: auto; overscroll-behavior: contain; padding: 5px; border: 1px solid var(--border-default); border-radius: 10px; background: var(--bg-elevated); color: var(--text-primary); box-shadow: var(--shadow-md); pointer-events: auto; text-align: left; }
 .orc-pm-item { display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; min-height: 30px; padding: 5px 7px; border: 0; border-radius: 6px; background: transparent; color: var(--text-primary); font: 12.5px/1.4 var(--font-ui); text-align: left; cursor: pointer; }
 .orc-pm-item:hover, .orc-pm-item:focus-visible { background: var(--bg-hover); }
 .orc-pm-item:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
@@ -200,7 +200,8 @@
 .orc-task-head .orc-pm-menu { top: calc(100% + 4px); left: 6px; right: 6px; }
 .orc-task-head .orc-pm-menu.is-more { left: auto; width: min(230px, calc(100% - 12px)); }
 .orc-task-head:has([aria-expanded="true"]) { z-index: 6; background: var(--bg-hover); }
-.orc-model-btn { padding: 3px 6px; margin: -3px 0 -3px -6px; border-radius: 6px; font-weight: 600; }
+.orc-task-head .orc-tree-agent > .orc-pm { margin: -3px 0 -3px -6px; }
+.orc-model-btn { padding: 3px 6px; border-radius: 6px; font-weight: 600; }
 .orc-model-btn:hover, .orc-model-btn[aria-expanded="true"] { background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
 .orc-model-btn .orc-sq { width: 18px; height: 18px; border-radius: 5px; font-size: 10px; }
 .orc-model-btn .orc-agent { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

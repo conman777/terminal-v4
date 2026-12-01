@@ -910,6 +910,17 @@ function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, wo
     setNotice('');
   };
   const builders = planTeam?.members.filter(member => member.role === 'builder') || [];
+  // A removed model's tasks go to the first builder that is left, before the team changes, so the
+  // team-change effect then only renames members and has nothing else to move.
+  const removeModel = member => {
+    const remaining = planTeam.members.filter(other => other.name !== member.name);
+    const target = remaining.find(other => other.role === 'builder');
+    if (!target) return;
+    const moved = memberNames.flatMap((name, index) => (name === member.name ? [{ index, to: target.name }] : []));
+    if (moved.length) setDraft(current => current.map((item, index) => (moved.some(entry => entry.index === index) ? { ...item, agent: target.name } : item)));
+    applyTeamMembers(remaining);
+    if (moved.length) setNotice(moveNotice({ moved, toLead: false }, planTeam));
+  };
   const entries = planTeam
     ? planTeam.members.map(member => ({
       value: member.name, label: member.label, look: modelAppearance(member), count: counts[member.name] || 0, choice: { kind: 'member', name: member.name },
@@ -938,7 +949,7 @@ function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, wo
   const modelsRow = editable && teamEdit
     ? <ModelsRow builders={builders} reviewer={planTeam?.members.find(member => member.role === 'reviewer') || null} counts={counts} addOptions={others} reviewerOptions={allOptions}
       canAdd={builders.length < IN_THREAD_BUILDER_LIMIT} onAdd={addModel}
-      onRemove={member => applyTeamMembers(planTeam.members.filter(other => other.name !== member.name))}
+      onRemove={removeModel}
       onReviewer={option => applyTeamMembers([...builders, ...(option ? [{ role: 'reviewer', agentId: option.agentId, model: option.model, label: option.label }] : [])])} />
     : null;
   return (
