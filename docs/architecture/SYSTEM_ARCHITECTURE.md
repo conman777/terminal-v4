@@ -491,6 +491,16 @@ default, overridable via `TERMINAL_DATA_DIR` or `DATA_DIR`).
   paths outside allowed roots. Allowed roots default to the user's home
   directory plus the server working directory; deployments can add roots with
   `TERMINAL_V4_ALLOWED_FILE_ROOTS`.
+- Inside the allowed roots, file access (the file manager, project file views,
+  transfers, archives, unzip and open-in-editor) also refuses, after resolving
+  symlinks, the server data folder (except `workspace-git` checkouts), the app
+  settings folder, the JWT secret location, and `~/.ssh`, `~/.gnupg`, `~/.aws`,
+  `~/.config/gh`, `~/.docker/config.json`, `~/.netrc`, `~/.npmrc`,
+  `~/.git-credentials` and `~/Library/Keychains` (`file_access.rs`). Writes also
+  refuse shell start-up files and `~/Library/LaunchAgents`, for every caller.
+  Listings and archives leave protected entries out; direct requests get 403.
+- Sign-in routes are throttled in memory and browser downloads use single-use
+  tickets; see `docs/architecture/API_ARCHITECTURE.md`.
 - Dev proxy allows localhost ports across the valid TCP range (1-65535),
   excluding the Terminal V4 UI port to prevent self-preview recursion.
 - External proxy blocks localhost and private IP ranges.

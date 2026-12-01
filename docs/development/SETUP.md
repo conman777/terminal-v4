@@ -291,7 +291,8 @@ Current scope:
 File-manager access is limited to canonical allowed roots. By default this is
 the user's home directory and the server working directory. Set
 `TERMINAL_V4_ALLOWED_FILE_ROOTS` to a path-list value to add explicit roots for
-local development or packaged deployments.
+local development or packaged deployments. The server's own data folder and
+credential folders such as `~/.ssh` stay off limits even inside those roots.
 
 Current limitation:
 - The legacy Node backend still exists in `backend/` as a migration reference, but the desktop runtime no longer falls back to it.

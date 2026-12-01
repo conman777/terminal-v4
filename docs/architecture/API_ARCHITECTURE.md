@@ -4,7 +4,8 @@
 
 - Base path: `/api/*`
 - Auth: `Authorization: Bearer <accessToken>`
-- SSE/WS: `?token=<accessToken>` is supported for EventSource/WebSocket clients
+- SSE/WS: `?token=<accessToken>` is accepted only for WebSocket upgrades, the EventSource streams (`/api/terminal/{id}/stream`, `/api/preview/{port}/log-stream`) and the preview frames (`/api/preview`, `/api/proxy-external`); every other route needs the `Authorization` header
+- Downloads that a browser opens without headers use a ticket: `POST /api/download-tickets` with `{ "path": "<exact GET path and query>" }` returns a one-minute, single-use `ticket` bound to that account and request (downloads and `/api/latency/ws` only); append it as the last query parameter, `&ticket=<ticket>`
 - JSON request/response for most endpoints (streaming for SSE/WS, binary for downloads)
 
 ## Authentication
@@ -13,9 +14,19 @@
 | --- | --- | --- | --- |
 | POST | `/api/auth/login` | Public | Login, returns `{ user, tokens }` |
 | POST | `/api/auth/refresh` | Public | Refresh tokens |
+| POST | `/api/download-tickets` | Yes | Issue a single-use download ticket (see Conventions) |
 | POST | `/api/auth/logout` | Yes | Invalidate the owner's local refresh, access and preview credentials |
 | GET | `/api/auth/me` | Yes | Current user info |
 | POST | `/api/auth/register` | Public | Disabled (always 403) |
+
+Login, refresh and passkey sign-in (`/api/auth/passkey/authenticate/begin|complete`) are
+throttled in memory: five failures per (client address, account name) and twenty per address
+are free, then the wait doubles from 30 seconds up to 15 minutes, a correct sign-in clears the
+account count, and a refused request gets `429` with `Retry-After` and the wait in `error`.
+The client address is the socket peer; `X-Forwarded-For` is read only when the peer is this
+computer. A restart clears the counts. New passwords need at least 10 characters; existing
+passwords are unchanged. Passkey begin returns one error for unknown users and users without
+passkeys, and drops the oldest pending challenge instead of refusing a new one.
 
 Logout atomically advances an owner-specific credential generation and removes
 that owner's refresh tokens in the local database before waiting for session
@@ -164,7 +175,7 @@ real server cookie jar endpoints. Paired preflight requires `agentExecute`.
 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
-| GET | `/api/files/list` | Yes | List directory contents |
+| GET | `/api/files/list` | Yes | List directory contents (omits protected entries) |
 | POST | `/api/files/mkdir` | Yes | Create directory |
 | POST | `/api/files/upload` | Yes | Upload files |
 | GET | `/api/files/download` | Yes | Download file or zip directory |
