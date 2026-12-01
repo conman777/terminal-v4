@@ -14,8 +14,8 @@ The frontend owns the conversation protocol (`frontend/src/utils/orchestraTeam.j
 
 - Each Orchestra message carries hidden lead instructions in an `<orchestra-mode>` block.
   With a team, the block ends with a `Team: {...}` line listing the members.
-- The lead proposes a ```` ```orchestra ```` plan card. Tasks marked `"parallel": true`
-  next to each other form one **wave**; every other task is a wave of its own.
+- The lead proposes a ```` ```orchestra ```` plan card of up to 12 tasks. Tasks marked
+  `"parallel": true` next to each other form one **wave**; every other task is a wave of its own.
 - Starting the plan sends `TEAM_START_TEXT` (with an `<orchestra-plan-edits>` block when
   the user edited the tasks).
 - At the end the lead receives one message starting with `TEAM_RESULTS_PREFIX`, with a
@@ -23,6 +23,55 @@ The frontend owns the conversation protocol (`frontend/src/utils/orchestraTeam.j
 
 `rust/crates/api/src/orchestra/plan.rs` and `text.rs` mirror this protocol on the server;
 keep them in step with the frontend when either changes.
+
+## The team
+
+A team is up to **8 builders** (`builder-1` … `builder-8`) and at most one `reviewer`, each on any
+agent and model the user picked, and any task can go to any member. The cap lives in two places that
+must agree: `MAX_TEAM_BUILDERS` in `frontend/src/utils/orchestraTeam.js` (also used by the team
+picker) and `MAX_BUILDERS` in `rust/crates/api/src/orchestra/plan.rs`. A server older than the
+frontend still reads only 4 builders and hands the others' tasks to the first four by turns, so
+update the API binary together with the frontend. The per-task agent select in the proposed plan
+lists every member.
+
+The lead line on the canvas shows the model the way the team picker names it
+(`Agent · Model`, from the agent catalog), and falls back to the raw model id.
+
+## The board
+
+The canvas draws the plan as a tree of task panels (model, role, state, a title and step
+segments). It scales to a full plan:
+
+- A wave of up to three tasks branches out of the line above it, as before. A **wave of more
+  than three** is a wrapping grid of the same panels: 3 per row, 2 below about 680px of canvas
+  and 1 on phones (measured on the canvas, not the window), fed by one plain line in and one out.
+  Titles clamp to two lines in a grid and every panel carries its task number.
+- Above the first task row of a started team plan, a status line reads
+  "3 of 10 done · 3 working · 4 waiting" (blocked and failed counts appear when not zero) with a
+  4px bar filled to the done fraction. The text changes only when a count does.
+- Selecting a task opens its **detail**: the model, role and "Open thread", "What it was asked"
+  (the brief), "What it's doing" (finished steps oldest first, the current one emphasised, from the
+  worker's `log`), the result or error, and the task's approval card and Retry. On a canvas about
+  900px or wider it is a 340px pane docked to the right that stays in place while the tasks
+  scroll; narrower, it opens directly under the selected panel's row. Escape or the close button
+  closes it and returns focus to the panel. The next message still goes to the selected task.
+
+## Run modes
+
+Next to Start in the proposed plan, a control picks how the tasks run:
+
+- **One at a time**: every task's `parallel` flag becomes false.
+- **Smart order** (default): the lead's own flags, plus any the user changed by hand.
+- **All at once**: every task is parallel, except that a final task given to the reviewer still
+  runs last on its own.
+
+The mode works by rewriting each task's `parallel` flag in the `<orchestra-plan-edits>` block that
+goes with `TEAM_START_TEXT`; the server already builds waves from those flags (`team_waves` in
+`plan.rs`), so no protocol change is needed. The per-task Parallel chips show the result, and
+editing one by hand moves the control back to Smart order. An unchanged Smart plan still sends the
+bare `TEAM_START_TEXT`. The control is shown only for a team plan with more than one task. A
+folder that is not a Git project runs one task at a time whatever the mode (see Worker
+isolation); the canvas does not know that before the run starts, so it says nothing about it.
 
 ## How a run works
 
@@ -108,3 +157,7 @@ down as failed work.
   restart recovery, start failures, a busy lead, owner scoping and the routes.
 - `frontend/src/hooks/useOrchestraTeam.test.jsx` covers the viewer: starting a run once,
   mapping states, retries and visibility-aware refreshes.
+- `frontend/src/utils/orchestraBoard.test.js` covers the run-mode flags, the summary counts and
+  the grid and dock choices. `OrchestraView.test.jsx` covers the board, run modes and detail in
+  jsdom; `OrchestraView.browser.test.jsx` checks real Chromium layout (grid columns, nothing past
+  the canvas from 360 to 1300px with ten tasks, the docked pane staying put, 44px touch targets).

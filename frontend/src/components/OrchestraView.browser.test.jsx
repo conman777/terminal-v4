@@ -10,7 +10,7 @@ let browser, server, origin, bundle;
 const shotsDir = process.env.V4_ORCHESTRA_SHOTS_DIR || '';
 
 const FIXTURE = `
-  import React from 'react';
+  import React, { useState } from 'react';
   import { createRoot } from 'react-dom/client';
   import './src/styles.css';
   import './src/WorkspaceUI.css';
@@ -57,13 +57,40 @@ const FIXTURE = `
       { 2: 'Could not start the worker because the model rejected the request' }) },
     wideProposed: { messages: [request, plan(wide)], team: view({}, {}), interactive: true },
   };
+  const members10 = normalizeTeam({ members: [
+    { role: 'builder', agentId: 'codex', model: 'gpt-6-astra', label: 'Codex · GPT 6.2' },
+    { role: 'builder', agentId: 'claude', model: 'sonnet', label: 'Claude · Sonnet 5.5' },
+    { role: 'builder', agentId: 'claude', model: 'haiku', label: 'Claude · Haiku 5.5' },
+    { role: 'builder', agentId: 'kimi', model: 'kimi-k3', label: 'Kimi K3' },
+    { role: 'reviewer', agentId: 'codex', model: 'gpt-6-astra', label: 'Codex · GPT 6.2' },
+  ] }).members;
+  const titles10 = ['Sidebar text is cut off on phones', 'Menu opens off-screen when the window is narrow and the sidebar is open', 'Buttons too small to tap', 'Dark mode: unreadable grey text in the thread list',
+    'Find bar ignores Escape', 'Scroll jumps during updates', 'Empty state has no message', 'Icons misaligned in toolbar', 'Settings page overflows', 'Check everything together'];
+  const agents10 = ['builder-2', 'builder-1', 'builder-2', 'builder-3', 'builder-1', 'builder-4', 'builder-3', 'builder-2', 'builder-4', 'reviewer'];
+  const tenTasks = parallelAll => titles10.map((title, index) => ({ title, brief: 'Make it right: ' + title + '.', agent: agents10[index], parallel: parallelAll ? true : index > 0 && index < 9 }));
+  const log = (...items) => items;
+  const view10 = (states, snapshots) => ({ members: members10, workers: Object.fromEntries(Object.keys(snapshots).map((id, index) => [index, { sessionId: id }])), snapshots, states, failures: {},
+    onApproveWorker: () => {}, onOpenWorker: id => { (window.__log ||= []).push(['open', id]); }, onRetryWorker: () => {} });
+  const done10 = text => ({ state: 'done', activity: text, reply: text + ' Checked it in the running app.', steps: 6, log: log('Found the cause', 'Edited 2 files', 'Ran the tests') });
+  scenarios.tenProposed = { messages: [request, plan(tenTasks(false))], team: view10({}, {}), interactive: true, members: members10 };
+  scenarios.tenRunning = { messages: [request, plan(tenTasks(true)), start], isStreaming: true, team: view10({ 0: 'done', 1: 'done', 2: 'working', 3: 'working', 4: 'done', 5: 'working' }, {
+    w0: done10('Fixed the sidebar text.'), w1: done10('Fixed the menu.'),
+    w2: { state: 'working', activity: 'Editing Composer.css…', reply: '', steps: 3, log: log('Found 6 buttons under 44px', 'Updated the composer buttons', 'Read Composer.css') },
+    w3: { state: 'working', activity: 'Checking contrast…', reply: '', steps: 2, log: log('Listed the thread rows', 'Read the colour tokens') },
+    w4: done10('Find bar closes on Escape.'),
+    w5: { state: 'working', activity: 'Reading OrchestraView.jsx…', reply: '', steps: 1, log: log('Searched the scroll hook') } }) };
+  const query = new URLSearchParams(location.search);
   const [name = 'proposed', pane] = location.hash.slice(1).split('@');
   const scenario = scenarios[name];
   const { steps, flow } = buildOrchestraGraph({ messages: scenario.messages });
+  function Harness() {
+    const [selected, setSelected] = useState(query.has('sel') ? { key: 'p1:task:' + query.get('sel'), label: 'Task ' + (Number(query.get('sel')) + 1) } : null);
+    return <OrchestraView steps={steps} flow={flow} model="claude-sonnet-4-6" modelLabel={query.has('plainlead') ? '' : 'Claude Code · Sonnet 4.6'} isStreaming={Boolean(scenario.isStreaming)} team={scenario.team} onSend={scenario.interactive ? async () => {} : undefined}
+      selectedKey={selected?.key ?? null} onSelect={value => { (window.__log ||= []).push(['select', value]); setSelected(value); }} />;
+  }
   createRoot(document.getElementById('root')).render(
     <div style={{ height: '100vh', width: pane ? pane + 'px' : '100%', display: 'flex' }}>
-      <OrchestraView steps={steps} flow={flow} model="claude-sonnet-4-6" isStreaming={Boolean(scenario.isStreaming)} team={scenario.team} onSend={scenario.interactive ? async () => {} : undefined}
-        onSelect={value => { (window.__log ||= []).push(['select', value]); }} />
+      <Harness />
     </div>);
 `;
 
@@ -89,11 +116,11 @@ afterAll(async () => {
   if (server) await new Promise(resolve => server.close(resolve));
 });
 
-async function open(scenario, width, { theme = 'dark', touch = false, height = 900, pane = 0 } = {}) {
+async function open(scenario, width, { theme = 'dark', touch = false, height = 900, pane = 0, select = null } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, ...(touch ? { hasTouch: true, isMobile: true } : {}) });
   await context.addInitScript(mode => { localStorage.setItem('theme', mode); }, theme);
   const page = await context.newPage();
-  await page.goto(`${origin}/#${scenario}${pane ? `@${pane}` : ''}`);
+  await page.goto(`${origin}/${select === null ? '' : `?sel=${select}`}#${scenario}${pane ? `@${pane}` : ''}`);
   await page.evaluate(mode => document.documentElement.setAttribute('data-theme', mode), theme);
   await page.locator('.orc-tree-task').first().waitFor();
   return { context, page };
@@ -103,10 +130,16 @@ async function open(scenario, width, { theme = 'dark', touch = false, height = 9
 const fits = page => page.evaluate(() => {
   const inner = document.querySelector('.orc-inner').getBoundingClientRect();
   const view = document.querySelector('.orchestra-view');
-  const outside = [...document.querySelectorAll('.orc-tree-task, .orc-say, .orc-fork, .orc-card, .orc-node')].flatMap(node => {
+  const docked = document.querySelector('.orc-pane');
+  const outside = [...document.querySelectorAll('.orc-tree-task, .orc-say, .orc-fork, .orc-card, .orc-node, .orc-detail, .orc-progress, .orc-modes')].filter(node => !docked?.contains(node)).flatMap(node => {
     const box = node.getBoundingClientRect();
     return box.left < inner.left - 0.5 || box.right > inner.right + 0.5 ? [`${node.className}: ${Math.round(box.left)}–${Math.round(box.right)} outside ${Math.round(inner.left)}–${Math.round(inner.right)}`] : [];
   });
+  if (docked) {
+    const shell = document.querySelector('.orc-shell').getBoundingClientRect();
+    const box = docked.getBoundingClientRect();
+    if (box.left < shell.left - 0.5 || box.right > shell.right + 0.5 || docked.scrollWidth > docked.clientWidth + 1) outside.push('orc-pane: ' + Math.round(box.left) + '–' + Math.round(box.right) + ' outside the canvas');
+  }
   const clipped = [...document.querySelectorAll('.orc-tree-task')].flatMap(panel => {
     const box = panel.getBoundingClientRect();
     const state = panel.querySelector('.orc-task-state').getBoundingClientRect();
@@ -129,20 +162,20 @@ describe('Orchestra task panels in a real browser', () => {
 
   it('never runs past the canvas at any pane width from a phone to a wide desktop', async () => {
     const overflowing = [];
-    for (const scenario of ['proposed', 'wideProposed', 'running', 'wide']) {
+    for (const [scenario, select] of [['proposed'], ['wideProposed'], ['running'], ['wide'], ['tenProposed'], ['tenRunning'], ['tenRunning', 2], ['tenProposed', 3]]) {
       for (let width = 360; width <= 1300; width += 40) {
-        const { context, page } = await open(scenario, width, { touch: width < 500 });
+        const { context, page } = await open(scenario, width, { touch: width < 500, select: select ?? null });
         try {
           const result = await fits(page);
-          if (result.outside.length || result.clipped.length || result.sideways) overflowing.push({ scenario, width, ...result });
+          if (result.outside.length || result.clipped.length || result.sideways) overflowing.push({ scenario, select, width, ...result });
         } finally { await context.close(); }
       }
     }
     expect(overflowing).toEqual([]);
-  }, 180000);
+  }, 420000);
 
   it.each([880, 520, 400])('keeps every box inside a %ipx pane in a wide window', async pane => {
-    for (const scenario of ['proposed', 'wideProposed', 'running', 'wide']) {
+    for (const scenario of ['proposed', 'wideProposed', 'running', 'wide', 'tenProposed', 'tenRunning']) {
       const { context, page } = await open(scenario, 1400, { pane });
       try {
         expect({ scenario, ...(await fits(page)) }).toEqual({ scenario, outside: [], clipped: [], sideways: false });
@@ -207,6 +240,156 @@ describe('Orchestra task panels in a real browser', () => {
       expect([await opacity(proposed.page), await opacity(running.page)]).toEqual([['1', '1', '1'], ['1', '1', '0.55']]);
     } finally { await proposed.context.close(); await running.context.close(); }
   }, 60000);
+
+  const columns = (page, selector = '.orc-tree-row.is-grid') => page.locator(selector).first().evaluate(row => ({
+    tracks: getComputedStyle(row).gridTemplateColumns.split(' ').length,
+    rows: new Set([...row.children].map(cell => Math.round(cell.getBoundingClientRect().top))).size,
+    cells: row.children.length,
+  }));
+
+  it.each([[1100, 3, 4], [640, 2, 5], [390, 1, 10]])('lays a ten-task wave out as a grid at %ipx: %i columns in %i rows', async (width, tracks, rows) => {
+    const { context, page } = await open('tenRunning', width, { touch: width < 500 });
+    try {
+      expect(await columns(page)).toEqual({ tracks, rows, cells: 10 });
+      const clamp = await page.locator('.orc-tree-title').evaluateAll(nodes => [...new Set(nodes.map(node => getComputedStyle(node).webkitLineClamp))]);
+      const numbers = await page.locator('.orc-tree-n').allTextContents();
+      expect({ clamp, numbers }).toEqual({ clamp: ['2'], numbers: ['1.', '2.', '3.', '4.', '5.', '6.', '7.', '8.', '9.', '10.'] });
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('draws one plain line into a big wave and one out of it instead of a curve per task', async () => {
+    const { context, page } = await open('tenProposed', 1100);
+    try {
+      await page.getByRole('radio', { name: 'All at once' }).click();
+      const lines = await page.locator('.orc-tree > .orc-fork path').evaluateAll(paths => paths.map(path => path.getAttribute('d')));
+      const rows = await page.locator('.orc-tree-row').evaluateAll(nodes => nodes.map(node => node.className.replace('orc-tree-row ', '')));
+      expect({ forks: lines.length, curves: lines.filter(line => /[QC]/.test(line)).length, rows }).toEqual({ forks: 2, curves: 0, rows: ['is-grid', 'is-cols-1'] });
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('moves the run mode and the parallel chips together, and a hand-edited chip falls back to smart order', async () => {
+    const { context, page } = await open('tenProposed', 880);
+    try {
+      const state = async () => ({
+        mode: await page.getByRole('radio', { checked: true }).textContent(),
+        pressed: (await page.getByRole('button', { name: /^Run task \d+ in parallel$/ }).evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-pressed')))).join(''),
+        hint: await page.getByText('Agents work in separate copies').count(),
+      });
+      const smart = await state();
+      await page.getByRole('radio', { name: 'One at a time' }).click();
+      const sequential = await state();
+      await page.getByRole('radio', { name: 'All at once' }).click();
+      const parallel = await state();
+      await page.getByRole('button', { name: 'Run task 2 in parallel' }).click();
+      const edited = await state();
+      expect([smart, sequential, parallel, edited]).toEqual([
+        { mode: 'Smart order', pressed: 'false' + 'true'.repeat(8) + 'false', hint: 0 },
+        { mode: 'One at a time', pressed: 'false'.repeat(10), hint: 0 },
+        { mode: 'All at once', pressed: 'true'.repeat(9) + 'false', hint: 1 },
+        { mode: 'Smart order', pressed: 'truefalse' + 'true'.repeat(7) + 'false', hint: 0 },
+      ]);
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('docks the detail pane beside a wide canvas, keeps it in place while the tasks scroll, and closes it with Escape', async () => {
+    const { context, page } = await open('tenRunning', 1100, { height: 700 });
+    try {
+      await page.getByRole('button', { name: 'Select task 3: Buttons too small to tap' }).click();
+      const pane = page.locator('.orc-pane');
+      await pane.waitFor();
+      const top = async () => ({ pane: Math.round((await pane.boundingBox()).y), width: Math.round((await pane.boundingBox()).width) });
+      const before = await top();
+      await page.locator('.orchestra-view').evaluate(node => { node.scrollTop = 400; });
+      const after = await top();
+      expect({
+        before, after,
+        scrolled: await page.locator('.orchestra-view').evaluate(node => node.scrollTop > 100),
+        inline: await page.locator('.orc-inner .orc-detail').count(),
+        sections: await pane.locator('.orc-detail-label').allTextContents(),
+        steps: await pane.locator('.orc-steps li').allTextContents(),
+        now: await pane.locator('.orc-steps li[aria-current="step"]').textContent(),
+        asked: await pane.locator('.orc-brief').first().textContent(),
+      }).toEqual({
+        before: { pane: 0, width: 340 }, after: { pane: 0, width: 340 }, scrolled: true, inline: 0,
+        sections: ['What it was asked', 'What it’s doing'],
+        steps: ['Found 6 buttons under 44px', 'Updated the composer buttons', 'Read Composer.css', 'Editing Composer.css…'],
+        now: 'Editing Composer.css…',
+        asked: 'Make it right: Buttons too small to tap.',
+      });
+      await page.getByRole('button', { name: 'Select task 1: Sidebar text is cut off on phones' }).click();
+      expect(await pane.locator('.orc-detail-title').textContent()).toBe('Task 1 · Sidebar text is cut off on phones');
+      await page.keyboard.press('Escape');
+      expect({
+        open: await page.locator('.orc-pane').count(),
+        focus: await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+      }).toEqual({ open: 0, focus: 'Select task 1: Sidebar text is cut off on phones' });
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('opens the detail right under the selected task\'s row on a narrow canvas, and the close button returns focus to the panel', async () => {
+    const { context, page } = await open('tenRunning', 700);
+    try {
+      await page.getByRole('button', { name: 'Select task 5: Find bar ignores Escape' }).click();
+      const detail = page.locator('.orc-detail');
+      await detail.waitFor();
+      expect({
+        docked: await page.locator('.orc-pane').count(),
+        under: await detail.evaluate(node => node.parentElement.classList.contains('is-grid') && node.previousElementSibling.querySelector('.is-selected') !== null),
+        inRow: await detail.evaluate(node => { const panel = node.parentElement.querySelector('.is-selected').getBoundingClientRect(); const box = node.getBoundingClientRect(); const lower = [...node.parentElement.querySelectorAll('.orc-tree-task')].filter(item => item.getBoundingClientRect().top > panel.top + 1 && item.getBoundingClientRect().top < box.top - 1); return { below: box.top >= panel.bottom, between: lower.length }; }),
+        result: await detail.locator('.orc-detail-result').textContent(),
+        openThread: await detail.getByRole('button', { name: 'Open thread' }).count(),
+      }).toEqual({ docked: 0, under: true, inRow: { below: true, between: 0 }, result: 'Find bar closes on Escape. Checked it in the running app.', openThread: 1 });
+      await detail.getByRole('button', { name: 'Open thread' }).click();
+      await page.getByRole('button', { name: 'Close task details' }).click();
+      expect({
+        open: await page.locator('.orc-detail').count(),
+        focus: await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+        log: (await page.evaluate(() => window.__log)).map(entry => entry[0]),
+      }).toEqual({ open: 0, focus: 'Select task 5: Find bar ignores Escape', log: ['select', 'open', 'select'] });
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('summarises a started plan with a flat success bar, and names the lead by its friendly label', async () => {
+    const { context, page } = await open('tenRunning', 880);
+    try {
+      const summary = page.locator('.orc-progress');
+      expect({
+        text: await summary.locator('.orc-progress-text').textContent(),
+        role: await summary.getAttribute('role'),
+        live: await summary.getAttribute('aria-live'),
+        fill: await summary.locator('i').evaluate(node => ({ width: node.style.width, image: getComputedStyle(node).backgroundImage, colour: getComputedStyle(node).backgroundColor !== 'rgba(0, 0, 0, 0)' })),
+        height: (await summary.locator('.orc-progress-bar').boundingBox()).height,
+        lead: await page.locator('.orc-lead-name').textContent(),
+      }).toEqual({ text: '3 of 10 done · 3 working · 4 waiting', role: 'status', live: 'polite', fill: { width: '30%', image: 'none', colour: true }, height: 4, lead: 'Claude Code · Sonnet 4.6' });
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('keeps 44px targets for the run mode and the detail close button on a phone', async () => {
+    const proposed = await open('tenProposed', 390, { touch: true });
+    const running = await open('tenRunning', 390, { touch: true, select: 2 });
+    try {
+      const small = async (page, selector) => page.locator(selector).evaluateAll(nodes => nodes
+        .map(node => ({ label: node.getAttribute('aria-label') || node.textContent, height: node.getBoundingClientRect().height, width: node.getBoundingClientRect().width }))
+        .filter(box => box.height < 43.5 || box.width < 43.5));
+      expect([await small(proposed.page, '.orc-mode'), await small(running.page, '.orc-detail-close, .orc-detail .orc-link-btn')]).toEqual([[], []]);
+    } finally { await proposed.context.close(); await running.context.close(); }
+  }, 60000);
+
+  it.each([[1100, 'dark'], [390, 'dark']])('saves board screenshots at %ipx (%s)', async (width, theme) => {
+    if (!shotsDir) return;
+    const phone = width < 500;
+    const options = { theme, touch: phone, height: phone ? 1700 : 1100 };
+    const proposed = await open('tenProposed', width, options);
+    try {
+      await proposed.page.screenshot({ path: `${shotsDir}/board-proposed-${width}-${theme}.png`, fullPage: true });
+      await proposed.page.getByRole('radio', { name: 'All at once' }).click();
+      await proposed.page.screenshot({ path: `${shotsDir}/board-proposed-all-at-once-${width}-${theme}.png`, fullPage: true });
+    } finally { await proposed.context.close(); }
+    const running = await open('tenRunning', width, options);
+    try { await running.page.screenshot({ path: `${shotsDir}/board-running-${width}-${theme}.png`, fullPage: true }); } finally { await running.context.close(); }
+    const detail = await open('tenRunning', width, { ...options, select: 2 });
+    try { await detail.page.screenshot({ path: `${shotsDir}/board-detail-${width}-${theme}.png`, fullPage: true }); } finally { await detail.context.close(); }
+  }, 120000);
 
   it.each([[880, 'dark'], [880, 'light'], [390, 'dark']])('screenshots at %ipx (%s)', async (width, theme) => {
     if (!shotsDir) return;

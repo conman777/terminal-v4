@@ -339,6 +339,26 @@ describe('workerSnapshot', () => {
     ]).toEqual(['Editing app.js', 'Run the tests', 'Searched 1 time']);
   });
 
+  it('lists the steps a worker finished this turn, oldest first, and leaves the list out when there are none', () => {
+    const tool = (toolName, toolInput) => ({ role: 'tool', toolName, toolInput, toolCallId: `${toolName}${JSON.stringify(toolInput)}` });
+    const steps = [tool('Read', { file_path: '/repo/app.js' }), tool('Edit', { file_path: '/repo/app.js' }), tool('Bash', { command: 'npm test', description: 'Run the tests' })];
+    expect([
+      workerSnapshot({ messages: [prompt, ...steps], isStreaming: true }),
+      workerSnapshot({ messages: [prompt], isStreaming: true }).log,
+      workerSnapshot({ messages: [user('Earlier turn'), ...steps, user('Next'), tool('Grep', { pattern: 'x' })], isStreaming: true }).log,
+    ]).toEqual([
+      { state: 'working', activity: 'Working…', reply: '', steps: 3, log: ['Reading app.js', 'Editing app.js', 'Run the tests'] },
+      undefined,
+      ['Searched 1 time'],
+    ]);
+  });
+
+  it('keeps only the newest forty steps in the list while still counting every step', () => {
+    const many = Array.from({ length: 45 }, (_, index) => ({ role: 'tool', toolName: 'Bash', toolInput: { command: `step ${index}` }, toolCallId: `t${index}` }));
+    const snapshot = workerSnapshot({ messages: [prompt, ...many], isStreaming: true });
+    expect([snapshot.steps, snapshot.log.length, snapshot.log[0], snapshot.log.at(-1)]).toEqual([45, 40, 'Running step 5', 'Running step 44']);
+  });
+
   it('needs the user while an approval waits, with the command to approve', () => {
     const approval = { toolName: 'Bash', toolInput: { command: 'python3 -m http.server 8123' }, description: 'Claude wants to use Bash.' };
     expect(workerSnapshot({ messages: [prompt], pendingApproval: approval, isStreaming: true })).toEqual({ state: 'needs', activity: 'Wants to run python3 -m http.server 8123', reply: '' });
