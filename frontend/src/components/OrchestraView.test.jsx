@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { OrchestraView } from './OrchestraView';
 import { useOrchestraThreadTeam } from '../hooks/useOrchestraThreadTeam';
@@ -9,14 +9,31 @@ import { IN_THREAD_BUILDER_LIMIT, TEAM_START_TEXT, normalizeTeam, teamResultsTex
 const prompts = ['Find where the attachment tray should go. Report paths.', 'Measure how tall the input can grow'];
 const approval = { approvalId: 'ap1', toolName: 'delegate_tasks', toolInput: { prompts }, description: 'Run 2 read-only investigations' };
 
-// A task's model menu the way a person uses it: open it from its button, then click an option.
+// A task's model menu the way a person uses it: click the model in its header, then click an item.
+const modelButton = number => screen.getByRole('button', { name: new RegExp(`^Model for task ${number}: `) });
 const openMenu = number => {
-  fireEvent.click(screen.getByRole('combobox', { name: `Agent for task ${number}` }));
-  return screen.getByRole('listbox', { name: `Models for task ${number}` });
+  fireEvent.click(modelButton(number));
+  return screen.getByRole('menu', { name: `Models for task ${number}` });
 };
-const optionFor = (list, value) => [...list.querySelectorAll('[role="option"]')].find(option => option.dataset.value === value);
+const itemsOf = menu => [...menu.querySelectorAll('[role^="menuitem"]')];
+const optionFor = (menu, value) => itemsOf(menu).find(item => item.dataset.value === value);
 const pickAgent = (number, value) => fireEvent.click(optionFor(openMenu(number), value));
-const menuValue = number => screen.getByRole('combobox', { name: `Agent for task ${number}` }).dataset.value;
+const menuValue = number => modelButton(number).dataset.value;
+// The "···" menu of a task: its actions are clicked by their words.
+const openMore = number => {
+  fireEvent.click(screen.getByRole('button', { name: `Options for task ${number}` }));
+  return screen.getByRole('menu', { name: `Options for task ${number}` });
+};
+const actionFor = (menu, text) => itemsOf(menu).find(item => item.querySelector('.orc-pm-label').textContent === text);
+const doAction = (number, text) => fireEvent.click(actionFor(openMore(number), text));
+const labelOf = item => item.querySelector('.orc-pm-label').textContent;
+const closeMenu = () => fireEvent.keyDown(document.activeElement, { key: 'Escape' });
+const parallelOf = number => {
+  const on = actionFor(openMore(number), 'Run alongside the task before').getAttribute('aria-checked') === 'true';
+  closeMenu();
+  return on;
+};
+const parallelFlags = count => Array.from({ length: count }, (_, index) => parallelOf(index + 1));
 
 function renderView(graphInput, props = {}) {
   const { steps } = buildOrchestraGraph(graphInput);
@@ -171,8 +188,8 @@ describe('OrchestraView', () => {
       const plan = screen.getByRole('group', { name: 'Proposed plan' });
       expect({
         rows: [...container.querySelectorAll('.orc-tree-row')].map(row => [...row.querySelectorAll('.orc-tree-title')].map(title => title.textContent)),
-        states: within(plan).getAllByLabelText('Not started').length,
-      }).toEqual({ rows: [['Check the composer', 'Check the sidebar'], ['Fix it']], states: 3 });
+        states: within(plan).queryAllByLabelText('Not started').length,
+      }).toEqual({ rows: [['Check the composer', 'Check the sidebar'], ['Fix it']], states: 0 });
       fireEvent.click(screen.getByRole('button', { name: 'Change plan' }));
       fireEvent.change(screen.getByRole('textbox', { name: 'What should change in the plan?' }), { target: { value: 'Skip step 2' } });
       fireEvent.click(screen.getByRole('button', { name: 'Send change' }));
@@ -293,7 +310,7 @@ describe('OrchestraView team runs', () => {
   const started = [...proposed, { role: 'user', content: TEAM_START_TEXT, messageId: 'u1' }];
   const taskNames = view => within(view).getAllByText(/^(Add filters|Add editing|Check it all)$/).map(node => {
     const lane = node.closest('.orc-tree-task');
-    return [node.textContent, lane.querySelector('.orc-agent')?.textContent, lane.querySelector('.orc-task-state').getAttribute('aria-label'), lane.querySelector('.orc-build-live, .orc-build-note')?.textContent ?? ''];
+    return [node.textContent, lane.querySelector('.orc-agent')?.textContent, lane.querySelector('.orc-task-state')?.getAttribute('aria-label') ?? '', lane.querySelector('.orc-build-live, .orc-build-note')?.textContent ?? ''];
   });
 
   it('shows who gets each task and starts the plan for the team', async () => {
@@ -479,8 +496,8 @@ describe('OrchestraView plan editing', () => {
 
   it('sends the exact start text when nothing changed, even after a change was undone', async () => {
     const { onSend } = mount(teamTasks, { team: { members: team.members } });
-    fireEvent.click(screen.getByRole('button', { name: 'Run task 1 in parallel' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Run task 1 in parallel' }));
+    doAction(1, 'Run alongside the task before');
+    doAction(1, 'Run alongside the task before');
     pickAgent(3, 'builder-1');
     expect(menuValue(3)).toBe('builder-1');
     pickAgent(3, 'reviewer');
@@ -493,29 +510,29 @@ describe('OrchestraView plan editing', () => {
   it('lets you pick the team member for each task from every member', () => {
     mount(teamTasks, { team: { members: team.members } });
     expect({
-      options: within(openMenu(1)).getAllByRole('option').map(option => option.getAttribute('aria-label')),
-      values: screen.getAllByRole('combobox').map(item => item.dataset.value),
+      options: within(openMenu(1)).getAllByRole('menuitemradio').map(option => [option.dataset.value, option.querySelector('.orc-pm-label').textContent]),
+      values: [1, 2, 3].map(menuValue),
     }).toEqual({
-      options: ['builder-1 · Codex · gpt-6-astra', 'builder-2 · Claude · Sonnet', 'reviewer · Claude · Sonnet'],
+      options: [['builder-1', 'Codex · gpt-6-astra'], ['builder-2', 'Claude · Sonnet'], ['reviewer', 'Claude · Sonnet']],
       values: ['builder-1', 'builder-2', 'reviewer'],
     });
   });
 
   it('starts with the edited title, brief, parallel flag and model, and redraws the plan as you edit', async () => {
     const { onSend, container } = mount(teamTasks, { team: { members: team.members } });
-    fireEvent.click(screen.getByRole('button', { name: 'Edit task 1' }));
+    doAction(1, 'Edit task');
     fireEvent.change(screen.getByRole('textbox', { name: 'Task 1 title' }), { target: { value: 'Add filter buttons' } });
     fireEvent.change(screen.getByRole('textbox', { name: 'Task 1 brief' }), { target: { value: 'Buttons and render() in app.js' } });
     pickAgent(2, 'builder-1');
-    fireEvent.click(screen.getByRole('button', { name: 'Run task 3 in parallel' }));
+    doAction(3, 'Run alongside the task before');
     expect({
       rows: [...container.querySelectorAll('.orc-tree-row')].map(row => [...row.querySelectorAll('.orc-tree-title')].map(title => title.textContent)),
       agents: [...container.querySelectorAll('.orc-tree-agent .orc-agent')].map(agent => agent.textContent),
-      pressed: screen.getAllByRole('button', { name: /^Run task \d in parallel$/ }).map(button => button.getAttribute('aria-pressed')),
+      pressed: parallelFlags(3),
     }).toEqual({
       rows: [['Add filter buttons', 'Add editing', 'Check it all']],
       agents: ['Codex · gpt-6-astra', 'Codex · gpt-6-astra', 'Claude · Sonnet'],
-      pressed: ['true', 'true', 'true'],
+      pressed: [true, true, true],
     });
     start();
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
@@ -530,7 +547,7 @@ describe('OrchestraView plan editing', () => {
     const { onSend } = mount(plain);
     fireEvent.click(screen.getByRole('button', { name: '+ Add task' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Task 3 title' }), { target: { value: 'Write the docs' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Remove task 1' }));
+    doAction(1, 'Remove task');
     start();
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
     expect(sent(onSend)).toEqual({ text: PLAN_ACCEPTED_TEXT, tasks: [{ title: 'Fix it', parallel: false }, { title: 'Write the docs', parallel: false }] });
@@ -538,9 +555,10 @@ describe('OrchestraView plan editing', () => {
 
   it('keeps at least one task and stops offering new ones at the plan limit', () => {
     mount([{ title: 'Only task' }]);
-    expect(screen.queryByRole('button', { name: 'Remove task 1' })).not.toBeInTheDocument();
+    const removable = () => { const text = itemsOf(openMore(1)).map(item => item.querySelector('.orc-pm-label').textContent); closeMenu(); return text.includes('Remove task'); };
+    expect(removable()).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: '+ Add task' }));
-    expect(screen.getByRole('button', { name: 'Remove task 1' })).toBeInTheDocument();
+    expect(removable()).toBe(true);
     for (let count = 2; count < 12; count += 1) fireEvent.click(screen.getByRole('button', { name: '+ Add task' }));
     expect(screen.queryByRole('button', { name: '+ Add task' })).not.toBeInTheDocument();
   });
@@ -559,7 +577,7 @@ describe('OrchestraView plan editing', () => {
 
   it('offers no editing when the plan is not waiting for you', () => {
     mount(teamTasks, { team: { members: team.members }, onSend: undefined });
-    expect([screen.queryByRole('combobox'), screen.queryByRole('button', { name: '+ Add task' }), screen.queryByRole('button', { name: 'Edit task 1' })]).toEqual([null, null, null]);
+    expect([screen.queryByRole('button', { name: /^Model for task/ }), screen.queryByRole('button', { name: '+ Add task' }), screen.queryByRole('button', { name: 'Options for task 1' })]).toEqual([null, null, null]);
   });
 
   it('shows the edited plan on the canvas without the hidden payload once it starts', () => {
@@ -819,7 +837,7 @@ describe('OrchestraView big plans', () => {
       return { onSend, ...view };
     };
     const checked = () => screen.getByRole('radio', { checked: true }).textContent;
-    const chips = () => screen.getAllByRole('button', { name: /^Run task \d in parallel$/ }).map(button => button.getAttribute('aria-pressed') === 'true');
+    const chips = () => parallelFlags(screen.getAllByRole('button', { name: /^Options for task \d+$/ }).length);
     const start = () => fireEvent.click(screen.getByRole('button', { name: 'Start' }));
     const flags = onSend => parsePlanEdits(onSend.mock.calls.at(-1)[0]).tasks?.map(task => task.parallel);
 
@@ -868,7 +886,7 @@ describe('OrchestraView big plans', () => {
     it('moves to smart order when a chip is edited by hand and keeps that edit, and smart order restores the lead\'s flags otherwise', async () => {
       const { onSend } = mountPlan();
       fireEvent.click(screen.getByRole('radio', { name: 'One at a time' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Run task 3 in parallel' }));
+      doAction(3, 'Run alongside the task before');
       expect({ mode: checked(), chips: chips() }).toEqual({ mode: 'Smart order', chips: [false, false, true, false] });
       start();
       await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
@@ -888,7 +906,7 @@ describe('OrchestraView big plans', () => {
       expect(menuValue(4)).toBe('reviewer');
       fireEvent.click(screen.getByRole('button', { name: '+ Add task' }));
       const afterAdd = chips();
-      fireEvent.click(screen.getByRole('button', { name: 'Remove task 5' }));
+      doAction(5, 'Remove task');
       expect([afterReassign, afterAdd, chips()]).toEqual([[true, true, true, true], [true, true, true, true, true], [true, true, true, false]]);
     });
 
@@ -999,7 +1017,7 @@ describe('OrchestraView big plans', () => {
       const onSelect = vi.fn();
       const { steps, flow } = buildOrchestraGraph({ messages: messages(tasks(2), false) });
       render(<OrchestraView steps={steps} flow={flow} onSend={vi.fn()} onSelect={onSelect} selectedKey="p1:task:0" team={{ members: team.members }} />);
-      fireEvent.click(screen.getByRole('button', { name: 'Edit task 1' }));
+      doAction(1, 'Edit task');
       fireEvent.keyDown(screen.getByRole('textbox', { name: 'Task 1 title' }), { key: 'Escape' });
       expect(onSelect).not.toHaveBeenCalled();
     });
@@ -1064,17 +1082,17 @@ describe('OrchestraView big plans', () => {
   });
 
   describe('builders', () => {
-    it('lists every team member, eight builders and the reviewer, in each task\'s agent select', () => {
+    it('lists every team member, eight builders and the reviewer, in each task\'s agent menu', () => {
       const big = normalizeTeam({ members: [...Array.from({ length: 8 }, (_, index) => ({ role: 'builder', agentId: 'claude', model: `m${index + 1}`, label: `Model ${index + 1}` })), { role: 'reviewer', agentId: 'codex', model: 'gpt-6-astra', label: 'Codex' }] });
       renderView({ messages: messages([{ title: 'One', agent: 'builder-8' }, { title: 'Two', agent: 'reviewer' }], false) }, { team: { members: big.members }, onSend: vi.fn(), flow: { cardKey: 'p1' } });
-      expect({ values: within(openMenu(1)).getAllByRole('option').map(option => option.dataset.value), selected: menuValue(1) }).toEqual({
+      expect({ values: within(openMenu(1)).getAllByRole('menuitemradio').map(option => option.dataset.value), selected: menuValue(1) }).toEqual({
         values: ['builder-1', 'builder-2', 'builder-3', 'builder-4', 'builder-5', 'builder-6', 'builder-7', 'builder-8', 'reviewer'], selected: 'builder-8',
       });
     });
   });
 });
 
-describe('OrchestraView team set up inside the thread', () => {
+describe('OrchestraView models set up inside the thread', () => {
   const card = value => `\`\`\`orchestra\n${JSON.stringify(value)}\n\`\`\``;
   const catalog = [
     { id: 'claude', label: 'Claude', runtime: 'claude', available: true, capabilities: { structured: true }, models: [{ id: 'sonnet', label: 'Sonnet' }, { id: 'opus', label: 'Opus' }] },
@@ -1087,7 +1105,10 @@ describe('OrchestraView team set up inside the thread', () => {
   const plain = [{ title: 'Add filters' }, { title: 'Add editing' }, { title: 'Write the README' }];
   const named = [{ title: 'Add filters', agent: 'builder-1' }, { title: 'Add editing', agent: 'builder-2' }, { title: 'Write the README', agent: 'builder-1' }];
   const headers = container => [...container.querySelectorAll('.orc-tree-agent .orc-agent')].map(node => node.textContent);
-  const teamText = () => teamButton().lastElementChild.textContent;
+  const row = () => screen.getByRole('group', { name: 'Models' });
+  const chips = () => [...row().querySelectorAll('span.orc-mchip')].map(chip => `${chip.querySelector('.orc-mchip-name').textContent} ${chip.querySelector('.orc-mchip-count').textContent}`);
+  const metaOf = item => item.querySelector('.orc-pm-meta')?.textContent ?? '';
+  const labels = menu => itemsOf(menu).map(labelOf);
 
   function Thread({ history = null, tasks = plain, onSend, awaiting = true, agents = catalog }) {
     const base = history ? normalizeTeam({ members: history }) : null;
@@ -1102,203 +1123,373 @@ describe('OrchestraView team set up inside the thread', () => {
   };
   const start = () => fireEvent.click(screen.getByRole('button', { name: 'Start' }));
   const sentPlan = onSend => parsePlanEdits(onSend.mock.calls.at(-1)[0]);
-  const teamButton = () => screen.getByRole('button', { name: /^(Team, \d+ members?|Add a team)$/ });
   const removeFromTeam = label => fireEvent.click(screen.getByRole('button', { name: `Remove ${label}` }));
+  const openAdd = () => { fireEvent.click(screen.getByRole('button', { name: '+ Add model' })); return screen.getByRole('menu', { name: 'Models to add' }); };
+  const openChecker = () => { fireEvent.click(screen.getByRole('button', { name: /^Checked by: / })); return screen.getByRole('menu', { name: 'Who checks the work' }); };
 
   beforeEach(() => localStorage.clear());
 
-  it('offers a model for every task even when the thread has no team: the lead first, then every model on the machine', () => {
-    mount();
-    const list = openMenu(1);
-    expect({
-      button: teamText(),
-      current: menuValue(2),
-      groups: [...list.querySelectorAll('[role="group"]')].map(group => group.getAttribute('aria-label')),
-      options: within(list).getAllByRole('option').map(option => option.getAttribute('aria-label')),
-      divider: list.querySelectorAll('.orc-model-divider').length,
-    }).toEqual({
-      button: 'Add a team', current: '',
-      groups: ['Lead', 'Other models'],
-      options: ['Lead does it', 'Add Claude · Sonnet to the team', 'Add Claude · Opus to the team', 'Add Codex · gpt-6-astra to the team'],
-      divider: 1,
+  describe('the model in a task header', () => {
+    it('is a button named for its task and model that opens the menu, and closes it on Escape and on a click outside', () => {
+      mount({ history: [CODEX, SONNET], tasks: named });
+      const button = modelButton(2);
+      expect({ name: button.getAttribute('aria-label'), expanded: button.getAttribute('aria-expanded'), inHeader: button.closest('.orc-task-head') !== null }).toEqual({ name: 'Model for task 2: Claude · Sonnet', expanded: 'false', inHeader: true });
+      fireEvent.click(button);
+      expect({ expanded: button.getAttribute('aria-expanded'), menu: screen.queryByRole('menu', { name: 'Models for task 2' }) !== null }).toEqual({ expanded: 'true', menu: true });
+      fireEvent.keyDown(document.activeElement, { key: 'Escape' });
+      expect({ menu: screen.queryByRole('menu'), focus: document.activeElement === button }).toEqual({ menu: null, focus: true });
+      fireEvent.click(button);
+      fireEvent.pointerDown(document.body);
+      expect(screen.queryByRole('menu')).toBeNull();
+    });
+
+    it('has no second model dropdown under the task, and no builder-1 or reviewer names in the menu or on the page', () => {
+      const { container } = mount({ history: [CODEX, SONNET, REVIEWER], tasks: [...named, { title: 'Check', agent: 'reviewer' }] });
+      const menu = openMenu(1);
+      expect({ dropdowns: screen.queryAllByRole('combobox').length, bar: container.querySelector('.orc-edit-bar'), menu: /builder-\d|reviewer/i.test(menu.textContent), page: /builder-\d|\breviewer\b/.test(container.textContent) })
+        .toEqual({ dropdowns: 0, bar: null, menu: false, page: false });
+    });
+
+    it('lists the models in use with their task counts and a tick, then the rest, then "Use … for every task"', () => {
+      mount({ history: [CODEX, SONNET], tasks: named });
+      const menu = openMenu(2);
+      const items = itemsOf(menu);
+      expect({
+        inUse: items.slice(0, 2).map(item => [labelOf(item), metaOf(item), item.getAttribute('aria-checked')]),
+        rest: items.slice(2, 4).map(labelOf),
+        action: labelOf(items.at(-1)),
+        dividers: menu.querySelectorAll('[role="separator"]').length,
+        headings: /Team|Other models/.test(menu.textContent),
+      }).toEqual({
+        inUse: [['Codex · gpt-6-astra', '2 tasks', 'false'], ['Claude · Sonnet', '1 task', 'true']],
+        rest: ['Claude · Opus', 'Use Claude · Sonnet for every task'],
+        action: 'Use Claude · Sonnet for every task', dividers: 2, headings: false,
+      });
+    });
+
+    it('offers a model for every task even with no team: the lead first, then every model on the machine', () => {
+      mount();
+      const menu = openMenu(1);
+      expect({
+        labels: labels(menu),
+        lead: [metaOf(itemsOf(menu)[0]), itemsOf(menu)[0].getAttribute('aria-checked')],
+        dividers: menu.querySelectorAll('[role="separator"]').length,
+        current: menuValue(2),
+      }).toEqual({ labels: ['Lead does it', 'Claude · Sonnet', 'Claude · Opus', 'Codex · gpt-6-astra'], lead: ['3 tasks', 'true'], dividers: 1, current: '' });
+    });
+
+    it('adds a model that is not in use as a builder, gives the task to it and updates the header and the Models row', () => {
+      const { container } = mount({ history: [CODEX], tasks: named.map(task => ({ ...task, agent: 'builder-1' })) });
+      pickAgent(2, 'model:claude\nopus');
+      expect({ headers: headers(container), value: menuValue(2), chips: chips() }).toEqual({
+        headers: ['Codex · gpt-6-astra', 'Claude · Opus', 'Codex · gpt-6-astra'], value: 'builder-2', chips: ['Codex · gpt-6-astra · 2 tasks', 'Claude · Opus · 1 task'],
+      });
+    });
+
+    it('puts the whole plan on a new team when the thread had none, and says so', async () => {
+      const { container, onSend } = mount();
+      pickAgent(2, 'model:claude\nopus');
+      expect({ headers: headers(container), chips: chips(), note: screen.getByRole('status').textContent }).toEqual({
+        headers: ['Claude · Opus', 'Claude · Opus', 'Claude · Opus'], chips: ['Claude · Opus · 3 tasks'],
+        note: 'A team runs the whole plan, so the other tasks go to Claude · Opus too until you pick another model for them.',
+      });
+      start();
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(sentPlan(onSend)).toEqual({ text: TEAM_START_TEXT, tasks: [
+        { title: 'Add filters', parallel: false, agent: 'builder-1' }, { title: 'Add editing', parallel: false, agent: 'builder-1' }, { title: 'Write the README', parallel: false, agent: 'builder-1' },
+      ] });
+    });
+
+    it('lets a task go to the lead while the thread has no team', () => {
+      const { container } = mount();
+      pickAgent(1, '');
+      expect(headers(container)).toEqual(['', '', ''].map(() => 'Orchestra'));
+    });
+
+    it('moves every builder task to this model with "Use … for every task" and leaves the reviewer task alone', async () => {
+      const { container, onSend } = mount({ history: [CODEX, SONNET, REVIEWER], tasks: [{ title: 'A', agent: 'builder-1' }, { title: 'B', agent: 'builder-2' }, { title: 'C', agent: 'builder-2' }, { title: 'D', agent: 'reviewer' }] });
+      fireEvent.click(actionFor(openMenu(2), 'Use Claude · Sonnet for every task'));
+      expect({ headers: headers(container), chips: chips(), focus: document.activeElement === modelButton(2) }).toEqual({
+        headers: ['Claude · Sonnet', 'Claude · Sonnet', 'Claude · Sonnet', 'Claude · Sonnet'], chips: ['Codex · gpt-6-astra · 0 tasks', 'Claude · Sonnet · 3 tasks'], focus: true,
+      });
+      start();
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(sentPlan(onSend).tasks.map(task => task.agent)).toEqual(['builder-2', 'builder-2', 'builder-2', 'reviewer']);
+    });
+
+    it('offers no "Use … for every task" when every builder task already has the model, or on the lead and the reviewer', () => {
+      mount({ history: [CODEX, SONNET, REVIEWER], tasks: [{ title: 'A', agent: 'builder-1' }, { title: 'B', agent: 'builder-1' }, { title: 'C', agent: 'reviewer' }] });
+      const every = number => { const result = labels(openMenu(number)).some(label => label.startsWith('Use ')); closeMenu(); return result; };
+      expect([every(1), every(3)]).toEqual([false, false]);
+    });
+
+    it('shows a short message at the in-thread builder limit and changes nothing', () => {
+      const full = Array.from({ length: IN_THREAD_BUILDER_LIMIT }, (_, index) => ({ role: 'builder', agentId: 'codex', model: `m${index + 1}`, label: `Model ${index + 1}` }));
+      const { container } = mount({ history: full, tasks: [{ title: 'One', agent: 'builder-1' }] });
+      pickAgent(1, 'model:claude\nopus');
+      expect({ note: screen.getByRole('status').textContent, header: headers(container), chips: chips().length }).toEqual({
+        note: `A team can have up to ${IN_THREAD_BUILDER_LIMIT} builders here. Remove one to add another.`, header: ['Model 1'], chips: IN_THREAD_BUILDER_LIMIT,
+      });
+    });
+
+    it('keeps tasks nobody touched on the model they showed when the team grows', async () => {
+      const { container, onSend } = mount();
+      pickAgent(1, 'model:claude\nopus');
+      pickAgent(3, 'model:codex\ngpt-6-astra');
+      expect(headers(container)).toEqual(['Claude · Opus', 'Claude · Opus', 'Codex · gpt-6-astra']);
+      start();
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(sentPlan(onSend).tasks.map(task => task.agent)).toEqual(['builder-1', 'builder-1', 'builder-2']);
+    });
+
+    it('opens from the keyboard, moves with the arrow keys, and Escape only closes the menu', () => {
+      const onSelect = vi.fn();
+      const onSend = vi.fn(async () => {});
+      const { steps, flow } = buildOrchestraGraph({ messages: [{ role: 'user', content: 'Build it', messageId: 'u0' }, { role: 'assistant', content: card({ type: 'plan', tasks: named.slice(0, 2) }), messageId: 'p1' }] });
+      const team = normalizeTeam({ members: [CODEX, SONNET] });
+      render(<OrchestraView steps={steps} flow={flow} onSend={onSend} onSelect={onSelect} selectedKey={`${steps.at(-1).key}:task:0`} team={{ members: team.members }}
+        teamEdit={{ team, members: team.members, agents: catalog, onChange: vi.fn() }} />);
+      const trigger = modelButton(2);
+      trigger.focus();
+      fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+      const focused = document.activeElement;
+      fireEvent.keyDown(focused, { key: 'ArrowUp' });
+      const afterUp = document.activeElement;
+      fireEvent.keyDown(afterUp, { key: 'Escape' });
+      expect({ opened: focused.getAttribute('role'), selected: focused.dataset.value, up: afterUp.dataset.value, closed: screen.queryByRole('menu'), back: document.activeElement === trigger, kept: onSelect.mock.calls.length })
+        .toEqual({ opened: 'menuitemradio', selected: 'builder-2', up: 'builder-1', closed: null, back: true, kept: 0 });
     });
   });
 
-  it('lists the team first, then a divider and every other model, without repeating a member', () => {
-    mount({ history: [CODEX, SONNET], tasks: named });
-    const list = openMenu(1);
-    expect({
-      groups: [...list.querySelectorAll('[role="group"]')].map(group => group.getAttribute('aria-label')),
-      team: within(list.querySelector('[role="group"]')).getAllByRole('option').map(option => option.dataset.value),
-      others: [...list.querySelectorAll('[role="group"]')].at(-1).querySelectorAll('[role="option"]').length,
-      other: optionFor(list, 'model:claude\nopus').getAttribute('aria-label'),
-      lead: within(list).queryByRole('option', { name: 'Lead does it' }),
-    }).toEqual({ groups: ['Team', 'Other models'], team: ['builder-1', 'builder-2'], others: 1, other: 'Add Claude · Opus to the team', lead: null });
-  });
+  describe('the Models row', () => {
+    it('shows one chip per builder model with its task count, and the model that checks', () => {
+      mount({ history: [CODEX, SONNET, REVIEWER], tasks: named });
+      const squares = [...row().querySelectorAll('span.orc-mchip .orc-sq')].map(square => square.textContent);
+      expect({
+        label: row().querySelector('.orc-models-label').textContent, chips: chips(), squares, add: screen.getByRole('button', { name: '+ Add model' }).textContent,
+        checker: screen.getByRole('button', { name: 'Checked by: Claude · Sonnet' }).textContent.replace(/^S/, ''),
+        between: row().closest('.orc-plan-actions') !== null && row().compareDocumentPosition(screen.getByRole('button', { name: 'Start' })) === Node.DOCUMENT_POSITION_PRECEDING,
+      }).toEqual({
+        label: 'Models', chips: ['Codex · gpt-6-astra · 2 tasks', 'Claude · Sonnet · 1 task'], squares: ['G', 'S'], add: '+ Add model', checker: 'Claude · Sonnet', between: true,
+      });
+      expect(screen.queryByRole('button', { name: /^Team, |^Add a team$/ })).toBeNull();
+    });
 
-  it('adds a model that is not on the team as a builder, gives the task to it and updates the panel header', () => {
-    const { container } = mount({ history: [CODEX], tasks: named.map(task => ({ ...task, agent: 'builder-1' })) });
-    pickAgent(2, 'model:claude\nopus');
-    expect({ headers: headers(container), value: menuValue(2), team: teamText() }).toEqual({
-      headers: ['Codex · gpt-6-astra', 'Claude · Opus', 'Codex · gpt-6-astra'], value: 'builder-2', team: 'Team · 2',
+    it('with no team shows only the label and "+ Add model"', () => {
+      mount();
+      expect({ label: row().querySelector('.orc-models-label').textContent, chips: chips(), add: screen.getByRole('button', { name: '+ Add model' }).textContent, checker: screen.queryByRole('button', { name: /^Checked by/ }), removes: screen.queryAllByRole('button', { name: /^Remove / }).length })
+        .toEqual({ label: 'Models', chips: [], add: '+ Add model', checker: null, removes: 0 });
+    });
+
+    it('adds a model from "+ Add model", listing only models not in use, without moving any task', () => {
+      const { container } = mount({ history: [CODEX], tasks: named.map(task => ({ ...task, agent: 'builder-1' })) });
+      const menu = openAdd();
+      expect(labels(menu)).toEqual(['Claude · Sonnet', 'Claude · Opus']);
+      fireEvent.click(itemsOf(menu)[1]);
+      expect({ chips: chips(), headers: headers(container), add: screen.getByRole('button', { name: '+ Add model' }).getAttribute('aria-expanded') }).toEqual({
+        chips: ['Codex · gpt-6-astra · 3 tasks', 'Claude · Opus · 0 tasks'], headers: ['Codex · gpt-6-astra', 'Codex · gpt-6-astra', 'Codex · gpt-6-astra'], add: 'false',
+      });
+    });
+
+    it('puts the whole plan on the first model added when the thread had no team, and says so', async () => {
+      const { container, onSend } = mount();
+      fireEvent.click(itemsOf(openAdd())[0]);
+      expect({ headers: headers(container), chips: chips(), note: screen.getByRole('status').textContent }).toEqual({
+        headers: ['Claude · Sonnet', 'Claude · Sonnet', 'Claude · Sonnet'], chips: ['Claude · Sonnet · 3 tasks'],
+        note: 'A team runs the whole plan, so every task goes to Claude · Sonnet until you pick another model for a task.',
+      });
+      start();
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(sentPlan(onSend).tasks.map(task => task.agent)).toEqual(['builder-1', 'builder-1', 'builder-1']);
+    });
+
+    it('stops offering "+ Add model" once the team is at the in-thread limit', () => {
+      const full = Array.from({ length: IN_THREAD_BUILDER_LIMIT }, (_, index) => ({ role: 'builder', agentId: 'codex', model: `m${index + 1}`, label: `Model ${index + 1}` }));
+      mount({ history: full, tasks: [{ title: 'One', agent: 'builder-1' }] });
+      expect(screen.queryByRole('button', { name: '+ Add model' })).toBeNull();
+    });
+
+    it('moves the removed model\'s tasks to the first builder that is left and says so in one line', () => {
+      const { container } = mount({ history: [CODEX, SONNET, OPUS], tasks: [{ title: 'A', agent: 'builder-1' }, { title: 'B', agent: 'builder-2' }, { title: 'C', agent: 'builder-3' }, { title: 'D', agent: 'builder-2' }] });
+      removeFromTeam('Claude · Sonnet');
+      expect({ headers: headers(container), note: screen.getByRole('status').textContent, chips: chips() }).toEqual({
+        headers: ['Codex · gpt-6-astra', 'Codex · gpt-6-astra', 'Claude · Opus', 'Codex · gpt-6-astra'], note: 'Tasks 2 and 4 moved to Codex · gpt-6-astra: their models left the team.',
+        chips: ['Codex · gpt-6-astra · 3 tasks', 'Claude · Opus · 1 task'],
+      });
+    });
+
+    it('sends the moved tasks on the right members when Start follows a removal', async () => {
+      const { onSend } = mount({ history: [CODEX, SONNET, OPUS], tasks: [{ title: 'A', agent: 'builder-1' }, { title: 'B', agent: 'builder-2' }, { title: 'C', agent: 'builder-3' }] });
+      removeFromTeam('Claude · Sonnet');
+      start();
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(sentPlan(onSend).tasks.map(task => task.agent)).toEqual(['builder-1', 'builder-1', 'builder-2']);
+    });
+
+    it('keeps a task with its model when a builder before it leaves, and starts with the new names', async () => {
+      const { onSend } = mount({ history: [CODEX, SONNET], tasks: [{ title: 'A', agent: 'builder-1' }, { title: 'B', agent: 'builder-2' }] });
+      removeFromTeam('Codex · gpt-6-astra');
+      expect(menuValue(2)).toBe('builder-1');
+      start();
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(sentPlan(onSend).tasks.map(task => task.agent)).toEqual(['builder-1', 'builder-1']);
+    });
+
+    it('has no remove button on the last model, whether the thread had a team before or the model was just added', () => {
+      mount({ history: [CODEX], tasks: [{ title: 'A', agent: 'builder-1' }] });
+      expect(screen.queryAllByRole('button', { name: /^Remove / }).length).toBe(0);
+      cleanup();
+      localStorage.clear();
+      mount();
+      pickAgent(1, 'model:claude\nopus');
+      expect(screen.queryAllByRole('button', { name: /^Remove / }).length).toBe(0);
+    });
+
+    it('shows the remove buttons only while more than one model is left', () => {
+      mount({ history: [CODEX, SONNET], tasks: [{ title: 'A', agent: 'builder-1' }, { title: 'B', agent: 'builder-2' }] });
+      const before = screen.getAllByRole('button', { name: /^Remove / }).map(button => button.getAttribute('aria-label'));
+      removeFromTeam('Claude · Sonnet');
+      expect([before, screen.queryAllByRole('button', { name: /^Remove / }).length]).toEqual([['Remove Codex · gpt-6-astra', 'Remove Claude · Sonnet'], 0]);
+    });
+
+    it('changes who checks from the chip, and "No check" hands the reviewer\'s tasks to the first builder', async () => {
+      const { container, onSend } = mount({ history: [CODEX, REVIEWER], tasks: [{ title: 'A', agent: 'builder-1' }, { title: 'B', agent: 'reviewer' }] });
+      const menu = openChecker();
+      expect({ labels: labels(menu), checked: itemsOf(menu).filter(item => item.getAttribute('aria-checked') === 'true').map(labelOf) }).toEqual({
+        labels: ['No check', 'Claude · Sonnet', 'Claude · Opus', 'Codex · gpt-6-astra'], checked: ['Claude · Sonnet'],
+      });
+      fireEvent.click(itemsOf(menu)[2]);
+      expect(screen.getByRole('button', { name: 'Checked by: Claude · Opus' })).toBeInTheDocument();
+      fireEvent.click(actionFor(openChecker(), 'No check'));
+      expect({ checker: screen.getByRole('button', { name: 'Checked by: No check' }).textContent, headers: headers(container) }).toEqual({ checker: 'No check', headers: ['Codex · gpt-6-astra', 'Codex · gpt-6-astra'] });
+      start();
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(sentPlan(onSend).tasks.map(task => task.agent)).toEqual(['builder-1', 'builder-1']);
+    });
+
+    it('lets a task go to a reviewer whose model no builder uses, and counts it in the menu', async () => {
+      const { onSend } = mount({ history: [CODEX], tasks: [{ title: 'A', agent: 'builder-1' }, { title: 'B', agent: 'builder-1' }] });
+      fireEvent.click(itemsOf(openAdd())[1]);
+      fireEvent.click(itemsOf(openChecker()).find(item => labelOf(item) === 'Claude · Sonnet'));
+      pickAgent(2, 'reviewer');
+      expect({ chips: chips(), menu: itemsOf(openMenu(1)).slice(0, 3).map(item => [labelOf(item), metaOf(item)]) }).toEqual({
+        chips: ['Codex · gpt-6-astra · 1 task', 'Claude · Opus · 0 tasks'],
+        menu: [['Codex · gpt-6-astra', '1 task'], ['Claude · Opus', '0 tasks'], ['Claude · Sonnet', '1 task']],
+      });
+      closeMenu();
+      start();
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(sentPlan(onSend)).toEqual({ text: TEAM_START_TEXT, tasks: [{ title: 'A', parallel: false, agent: 'builder-1' }, { title: 'B', parallel: false, agent: 'reviewer' }] });
     });
   });
 
-  it('puts the whole plan on a new team when the thread had none, and says so', async () => {
-    const { container, onSend } = mount();
-    pickAgent(2, 'model:claude\nopus');
-    expect({ headers: headers(container), team: teamText(), note: screen.getByRole('status').textContent }).toEqual({
-      headers: ['Claude · Opus', 'Claude · Opus', 'Claude · Opus'], team: 'Team · 1',
-      note: 'A team runs the whole plan, so the other tasks go to Claude · Opus too until you pick another model for them.',
+  describe('starting', () => {
+    it('still starts with the bare start text when neither the team nor the tasks changed', async () => {
+      const { onSend } = mount({ history: [CODEX, SONNET], tasks: named.slice(0, 2) });
+      fireEvent.click(itemsOf(openAdd())[0]);
+      removeFromTeam('Claude · Opus');
+      start();
+      await waitFor(() => expect(onSend).toHaveBeenCalledWith(TEAM_START_TEXT));
     });
-    start();
-    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-    expect(sentPlan(onSend)).toEqual({ text: TEAM_START_TEXT, tasks: [
-      { title: 'Add filters', parallel: false, agent: 'builder-1' }, { title: 'Add editing', parallel: false, agent: 'builder-1' }, { title: 'Write the README', parallel: false, agent: 'builder-1' },
-    ] });
-  });
 
-  it('lets a task go to the lead while the thread has no team', () => {
-    const { container } = mount();
-    pickAgent(1, '');
-    expect(headers(container)).toEqual(['', '', ''].map(() => 'Orchestra'));
-  });
-
-  it('shows a short message at the in-thread builder limit and changes nothing', () => {
-    const full = Array.from({ length: IN_THREAD_BUILDER_LIMIT }, (_, index) => ({ role: 'builder', agentId: 'codex', model: `m${index + 1}`, label: `Model ${index + 1}` }));
-    const { container } = mount({ history: full, tasks: [{ title: 'One', agent: 'builder-1' }] });
-    pickAgent(1, 'model:claude\nopus');
-    expect({ note: screen.getByRole('status').textContent, header: headers(container), team: teamText() }).toEqual({
-      note: `A team can have up to ${IN_THREAD_BUILDER_LIMIT} builders here. Remove one to add another.`, header: ['Model 1'], team: `Team · ${IN_THREAD_BUILDER_LIMIT}`,
+    it('sends the plan edits when only the team changed, so the start message names every task\'s member', async () => {
+      const { onSend } = mount({ history: [CODEX], tasks: [{ title: 'A', agent: 'builder-1' }] });
+      pickAgent(1, 'model:claude\nopus');
+      pickAgent(1, 'builder-1');
+      start();
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(sentPlan(onSend)).toEqual({ text: TEAM_START_TEXT, tasks: [{ title: 'A', parallel: false, agent: 'builder-1' }] });
     });
-  });
 
-  it('does not offer the picker\'s Add a builder button once the team is at the in-thread limit', () => {
-    const full = Array.from({ length: IN_THREAD_BUILDER_LIMIT }, (_, index) => ({ role: 'builder', agentId: 'codex', model: `m${index + 1}`, label: `Model ${index + 1}` }));
-    mount({ history: full, tasks: [{ title: 'One', agent: 'builder-1' }] });
-    fireEvent.click(teamButton());
-    expect(screen.queryByRole('button', { name: 'Add a builder' })).toBeNull();
-  });
+    it('keeps the team after a reload before Start, and each task goes back to the builder its plan names', () => {
+      const first = mount({ history: [CODEX], tasks: [{ title: 'A', agent: 'builder-1' }, { title: 'B', agent: 'builder-1' }] });
+      pickAgent(2, 'model:claude\nopus');
+      first.unmount();
+      const second = mount({ history: [CODEX], tasks: [{ title: 'A', agent: 'builder-1' }, { title: 'B', agent: 'builder-1' }] });
+      expect({ chips: chips(), headers: headers(second.container) }).toEqual({ chips: ['Codex · gpt-6-astra · 2 tasks', 'Claude · Opus · 0 tasks'], headers: ['Codex · gpt-6-astra', 'Codex · gpt-6-astra'] });
+    });
 
-  it('keeps tasks nobody touched on the model they showed when the team grows', async () => {
-    const { container, onSend } = mount();
-    pickAgent(1, 'model:claude\nopus');
-    pickAgent(3, 'model:codex\ngpt-6-astra');
-    expect(headers(container)).toEqual(['Claude · Opus', 'Claude · Opus', 'Codex · gpt-6-astra']);
-    start();
-    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-    expect(sentPlan(onSend).tasks.map(task => task.agent)).toEqual(['builder-1', 'builder-1', 'builder-2']);
-  });
-
-  it('shows the team as model squares with a count and opens the picker', () => {
-    mount({ history: [CODEX, SONNET, REVIEWER], tasks: named });
-    const button = teamButton();
-    const squares = [...button.querySelectorAll('.orc-sq')].map(square => square.textContent);
-    expect({ label: button.getAttribute('aria-label'), text: button.lastElementChild.textContent, squares, closed: screen.queryByRole('group', { name: 'Orchestra team' }), expanded: button.getAttribute('aria-expanded') })
-      .toEqual({ label: 'Team, 3 members', text: 'Team · 3', squares: ['G', 'S', 'S'], closed: null, expanded: 'false' });
-    fireEvent.click(button);
-    const panel = screen.getByRole('group', { name: 'Orchestra team' }).closest('.orc-team-panel');
-    expect({ expanded: button.getAttribute('aria-expanded'), controls: button.getAttribute('aria-controls') === panel.id, inActions: panel.closest('.orc-plan-actions') !== null }).toEqual({ expanded: 'true', controls: true, inActions: true });
-  });
-
-  it('moves the removed member\'s tasks to the builder that took its place and says so in one line', () => {
-    const { container } = mount({ history: [CODEX, SONNET, OPUS], tasks: [{ title: 'A', agent: 'builder-1' }, { title: 'B', agent: 'builder-2' }, { title: 'C', agent: 'builder-3' }] });
-    fireEvent.click(teamButton());
-    removeFromTeam('Claude · Sonnet');
-    expect({ headers: headers(container), note: screen.getByRole('status').textContent, team: teamText() }).toEqual({
-      headers: ['Codex · gpt-6-astra', 'Claude · Opus', 'Claude · Opus'], note: 'Task 2 moved to Claude · Opus: its model left the team.', team: 'Team · 2',
+    it('offers no model controls once the plan has started', () => {
+      mount({ history: [CODEX, SONNET], tasks: named.slice(0, 2), awaiting: false });
+      expect({ row: screen.queryByRole('group', { name: 'Models' }), menu: screen.queryByRole('button', { name: /^Model for task/ }), start: screen.queryByRole('button', { name: 'Start' }) }).toEqual({ row: null, menu: null, start: null });
     });
   });
+});
 
-  it('keeps a task with its model when a builder before it leaves, and starts with the new names', async () => {
-    const { onSend } = mount({ history: [CODEX, SONNET], tasks: [{ title: 'A', agent: 'builder-1' }, { title: 'B', agent: 'builder-2' }] });
-    fireEvent.click(teamButton());
-    removeFromTeam('Codex · gpt-6-astra');
-    expect(menuValue(2)).toBe('builder-1');
-    start();
-    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-    expect(sentPlan(onSend).tasks.map(task => task.agent)).toEqual(['builder-1', 'builder-1']);
-  });
-
-  it('hands the tasks to the lead when the last builder is removed from a thread that had no team before', () => {
-    const { container } = mount();
-    pickAgent(1, 'model:claude\nopus');
-    fireEvent.click(teamButton());
-    removeFromTeam('Claude · Opus');
-    expect({ headers: headers(container), team: teamText(), note: screen.getByRole('status').textContent }).toEqual({
-      headers: ['Orchestra', 'Orchestra', 'Orchestra'], team: 'Add a team', note: 'No builders are left, so the lead does these tasks itself.',
-    });
-  });
-
-  it('keeps one builder in a thread whose history already has a team', () => {
-    const { container } = mount({ history: [CODEX], tasks: [{ title: 'A', agent: 'builder-1' }] });
-    fireEvent.click(teamButton());
-    removeFromTeam('Codex · gpt-6-astra');
-    expect({ headers: headers(container), team: teamText(), note: screen.getByRole('status').textContent }).toEqual({
-      headers: ['Codex · gpt-6-astra'], team: 'Team · 1', note: 'This thread already has a team, so keep at least one builder.',
-    });
-  });
-
-  it('adds a builder and a reviewer from the team picker and lets a task go to the reviewer', async () => {
-    const { onSend } = mount({ history: [CODEX], tasks: [{ title: 'A', agent: 'builder-1' }, { title: 'B', agent: 'builder-1' }] });
-    fireEvent.click(teamButton());
-    fireEvent.click(screen.getByRole('button', { name: 'Add a builder' }));
-    fireEvent.click(screen.getByRole('menuitemradio', { name: /Claude · Opus/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Reviewer' }));
-    fireEvent.click(screen.getByRole('menuitemradio', { name: /Claude · Sonnet/ }));
-    pickAgent(2, 'reviewer');
-    start();
-    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-    expect({ team: teamText(), sent: sentPlan(onSend) }).toEqual({
-      team: 'Team · 3', sent: { text: TEAM_START_TEXT, tasks: [{ title: 'A', parallel: false, agent: 'builder-1' }, { title: 'B', parallel: false, agent: 'reviewer' }] },
-    });
-  });
-
-  it('still starts with the bare start text when neither the team nor the tasks changed', async () => {
-    const { onSend } = mount({ history: [CODEX, SONNET], tasks: named.slice(0, 2) });
-    fireEvent.click(teamButton());
-    fireEvent.click(teamButton());
-    start();
-    await waitFor(() => expect(onSend).toHaveBeenCalledWith(TEAM_START_TEXT));
-  });
-
-  it('sends the plan edits when only the team changed, so the start message names every task\'s member', async () => {
-    const { onSend } = mount({ history: [CODEX], tasks: [{ title: 'A', agent: 'builder-1' }] });
-    pickAgent(1, 'model:claude\nopus');
-    pickAgent(1, 'builder-1');
-    start();
-    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-    expect(sentPlan(onSend)).toEqual({ text: TEAM_START_TEXT, tasks: [{ title: 'A', parallel: false, agent: 'builder-1' }] });
-  });
-
-  it('keeps the team after a reload before Start, and each task goes back to the builder its plan names', () => {
-    const first = mount({ history: [CODEX], tasks: [{ title: 'A', agent: 'builder-1' }, { title: 'B', agent: 'builder-1' }] });
-    pickAgent(2, 'model:claude\nopus');
-    first.unmount();
-    const second = mount({ history: [CODEX], tasks: [{ title: 'A', agent: 'builder-1' }, { title: 'B', agent: 'builder-1' }] });
-    expect({ team: teamText(), headers: headers(second.container) }).toEqual({ team: 'Team · 2', headers: ['Codex · gpt-6-astra', 'Codex · gpt-6-astra'] });
-  });
-
-  it('offers no team or model controls once the plan has started', () => {
-    mount({ history: [CODEX, SONNET], tasks: named.slice(0, 2), awaiting: false });
-    expect({ team: screen.queryByRole('button', { name: /^Team, / }), menu: screen.queryByRole('combobox'), start: screen.queryByRole('button', { name: 'Start' }) }).toEqual({ team: null, menu: null, start: null });
-  });
-
-  it('opens and closes the model menu from the keyboard, and Escape only closes the menu', () => {
-    const onSelect = vi.fn();
+describe('OrchestraView task options menu', () => {
+  const card = value => `\`\`\`orchestra\n${JSON.stringify(value)}\n\`\`\``;
+  const team = normalizeTeam({ members: [
+    { role: 'builder', agentId: 'codex', model: 'gpt-6-astra', label: 'Codex · gpt-6-astra' },
+    { role: 'builder', agentId: 'claude', model: 'sonnet', label: 'Claude · Sonnet' },
+  ] });
+  const tasks = [{ title: 'Add filters', agent: 'builder-1', parallel: true }, { title: 'Add editing', agent: 'builder-2', parallel: true }, { title: 'Write docs', agent: 'builder-1' }];
+  function mount(list = tasks) {
     const onSend = vi.fn(async () => {});
-    const { steps, flow } = buildOrchestraGraph({ messages: [{ role: 'user', content: 'Build it', messageId: 'u0' }, { role: 'assistant', content: card({ type: 'plan', tasks: named.slice(0, 2) }), messageId: 'p1' }] });
-    const team = normalizeTeam({ members: [CODEX, SONNET] });
-    render(<OrchestraView steps={steps} flow={flow} onSend={onSend} onSelect={onSelect} selectedKey={`${steps.at(-1).key}:task:0`} team={{ members: team.members }}
-      teamEdit={{ team, members: team.members, agents: catalog, onChange: vi.fn() }} />);
-    const trigger = screen.getByRole('combobox', { name: 'Agent for task 2' });
-    trigger.focus();
-    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
-    const focused = document.activeElement;
-    fireEvent.keyDown(focused, { key: 'ArrowUp' });
-    const afterUp = document.activeElement;
-    fireEvent.keyDown(afterUp, { key: 'Escape' });
-    expect({ opened: focused.getAttribute('role'), selected: focused.dataset.value, up: afterUp.dataset.value, closed: screen.queryByRole('listbox'), back: document.activeElement === trigger, kept: onSelect.mock.calls.length })
-      .toEqual({ opened: 'option', selected: 'builder-2', up: 'builder-1', closed: null, back: true, kept: 0 });
+    const { steps, flow } = buildOrchestraGraph({ messages: [{ role: 'user', content: 'Build', messageId: 'u0' }, { role: 'assistant', content: card({ type: 'plan', tasks: list }), messageId: 'p1' }] });
+    return { onSend, ...render(<OrchestraView steps={steps} flow={flow} onSend={onSend} team={{ members: team.members }} />) };
+  }
+  const start = () => fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+
+  it('replaces the visible Parallel, Edit and × buttons with one "···" button per task', () => {
+    mount();
+    expect({
+      buttons: screen.getAllByRole('button', { name: /^Options for task/ }).map(button => [button.getAttribute('aria-label'), button.textContent]),
+      old: screen.queryAllByRole('button', { name: /^(Run task \d+ in parallel|Edit task \d+|Remove task \d+)$/ }).length,
+    }).toEqual({ buttons: [1, 2, 3].map(number => [`Options for task ${number}`, '···']), old: 0 });
+  });
+
+  it('lists Edit task, Run alongside the task before with a tick when on, a divider and a destructive Remove task', () => {
+    mount();
+    const first = openMore(1);
+    expect({
+      items: itemsOf(first).map(item => [item.querySelector('.orc-pm-label').textContent, item.getAttribute('role'), item.getAttribute('aria-checked')]),
+      divider: first.querySelectorAll('[role="separator"]').length,
+      danger: actionFor(first, 'Remove task').classList.contains('is-danger'),
+      tick: actionFor(first, 'Run alongside the task before').querySelector('.orc-pm-check') !== null,
+    }).toEqual({
+      items: [['Edit task', 'menuitem', null], ['Run alongside the task before', 'menuitemcheckbox', 'true'], ['Remove task', 'menuitem', null]], divider: 1, danger: true, tick: true,
+    });
+    closeMenu();
+    expect(actionFor(openMore(3), 'Run alongside the task before').querySelector('.orc-pm-check')).toBeNull();
+  });
+
+  it('turns "Run alongside the task before" on and off, and sends it with Start', async () => {
+    const { onSend } = mount();
+    doAction(3, 'Run alongside the task before');
+    expect(parallelFlags(3)).toEqual([true, true, true]);
+    doAction(3, 'Run alongside the task before');
+    doAction(1, 'Run alongside the task before');
+    expect(parallelFlags(3)).toEqual([false, true, false]);
+    start();
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(parsePlanEdits(onSend.mock.calls[0][0]).tasks.map(task => task.parallel)).toEqual([false, true, false]);
+  });
+
+  it('opens the title and brief fields from "Edit task" and closes them from "Done editing"', () => {
+    mount();
+    doAction(2, 'Edit task');
+    const fields = [screen.queryByRole('textbox', { name: 'Task 2 title' }) !== null, screen.queryByRole('textbox', { name: 'Task 2 brief' }) !== null];
+    const label = labelOf(itemsOf(openMore(2))[0]);
+    fireEvent.click(itemsOf(screen.getByRole('menu', { name: 'Options for task 2' }))[0]);
+    expect({ fields, label, closed: screen.queryByRole('textbox', { name: 'Task 2 title' }) }).toEqual({ fields: [true, true], label: 'Done editing', closed: null });
+  });
+
+  it('removes the task from "Remove task" and never offers it for the only task', () => {
+    mount();
+    doAction(2, 'Remove task');
+    expect(screen.getAllByRole('button', { name: /^Options for task/ }).length).toBe(2);
+    doAction(2, 'Remove task');
+    expect({ left: screen.getAllByRole('button', { name: /^Options for task/ }).length, items: itemsOf(openMore(1)).map(labelOf) }).toEqual({ left: 1, items: ['Edit task', 'Run alongside the task before'] });
+  });
+
+  it('closes on Escape and on a click outside, and keeps the focus on its button', () => {
+    mount();
+    const button = screen.getByRole('button', { name: 'Options for task 2' });
+    openMore(2);
+    closeMenu();
+    expect({ menu: screen.queryByRole('menu'), focus: document.activeElement === button }).toEqual({ menu: null, focus: true });
+    openMore(2);
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole('menu')).toBeNull();
   });
 });

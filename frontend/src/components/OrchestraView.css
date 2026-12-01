@@ -139,13 +139,14 @@
 .orc-tree-row .orc-tree-task { width: 100%; max-width: 420px; }
 .orc-tree-row.is-cols-1 .orc-tree-task { max-width: 520px; }
 .orc-tree-task { padding: 0; overflow: hidden; border-radius: 10px; }
+.orc-tree-task.is-proposed { overflow: visible; }
 .orc-tree-task > .orc-hit:focus-visible, .orc-task > .orc-hit:focus-visible { outline: none; }
 .orc-tree-task:has(> .orc-hit:focus-visible), .orc-task:has(> .orc-hit:focus-visible) { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
 .orc-tree-task.is-waiting:not(.is-proposed, .is-settled, .is-selected) { opacity: .55; }
 .orc-tree-task.is-current { border-color: color-mix(in srgb, var(--accent-primary) 60%, var(--border-default)); }
 .orc-tree-task.is-blocked { border-color: color-mix(in srgb, var(--warning) 50%, var(--border-default)); }
 .orc-tree-task.is-selected { border-color: var(--accent-primary); box-shadow: 0 0 0 1px var(--accent-primary); }
-.orc-task-head { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 7px 10px; border-bottom: 1px solid var(--border-default); background: color-mix(in srgb, var(--text-primary) 4%, var(--bg-surface)); font-size: 12px; }
+.orc-task-head { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 8px 5px 10px; border-radius: 9px 9px 0 0; border-bottom: 1px solid var(--border-default); background: color-mix(in srgb, var(--text-primary) 4%, var(--bg-surface)); font-size: 12px; }
 .orc-tree-agent { display: flex; flex: 1 1 auto; align-items: center; gap: 8px; min-width: 0; }
 .orc-sq { display: grid; flex: none; place-items: center; width: 22px; height: 22px; border-radius: 6px; background: var(--orc-model, var(--accent-primary)); color: #0a0a0a; font: 700 11px/1 var(--font-ui); }
 .orc-tree-agent .orc-agent { display: block; flex: 0 1 auto; min-width: 0; padding: 0; border-radius: 0; background: none; color: var(--text-primary); font-size: 12px; font-weight: 600; }
@@ -176,41 +177,59 @@
 .orc-results { padding: 5px 12px; border: 1px dashed var(--border-subtle); border-radius: 999px; color: var(--text-muted); font-size: 12.5px; }
 .orc-tree-task .orc-node { width: 100%; margin-top: 10px; }
 .orc-edit { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 10px 0 0; }
-.orc-edit-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .orc-edit-fields { display: grid; gap: 6px; }
-.orc-chip { min-height: 28px; padding: 3px 10px; border: 1px solid var(--border-default); border-radius: 999px; background: transparent; color: var(--text-secondary); font: 12px/1.4 var(--font-ui); cursor: pointer; transition: background-color 120ms, border-color 120ms; }
-.orc-chip:hover { background: var(--bg-hover); border-color: var(--border-hover); color: var(--text-primary); }
-.orc-chip[aria-pressed="true"] { border-color: var(--accent-primary); background: color-mix(in srgb, var(--accent-primary) 12%, transparent); color: var(--accent-primary); }
-.orc-chip.is-remove:hover { border-color: color-mix(in srgb, var(--error) 50%, var(--border-default)); color: var(--error); }
-.orc-chip:focus-visible, .orc-model-trigger:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
-.orc-model { position: relative; flex: 1 1 150px; min-width: 0; max-width: 100%; }
-.orc-model:has(.orc-model-list) { flex-basis: 100%; }
-.orc-model-trigger { display: flex; align-items: center; gap: 7px; box-sizing: border-box; width: 100%; max-width: 100%; min-height: 28px; padding: 3px 8px; border: 1px solid var(--border-default); border-radius: 8px; background: var(--bg-base); color: var(--text-primary); font: 12px/1.4 var(--font-ui); text-align: left; cursor: pointer; transition: border-color 120ms; }
-.orc-model-trigger:hover, .orc-model-trigger[aria-expanded="true"] { border-color: var(--border-hover); }
-.orc-model-trigger .orc-sq { width: 18px; height: 18px; border-radius: 5px; font-size: 10px; }
-.orc-model-name { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.orc-model-chevron { flex: none; color: var(--text-muted); }
-.orc-model-list { display: grid; grid-template-columns: minmax(0, 1fr); box-sizing: border-box; width: 100%; max-height: min(280px, 50dvh); margin-top: 6px; overflow-y: auto; overscroll-behavior: contain; padding: 4px; border: 1px solid var(--border-default); border-radius: 8px; background: var(--bg-base); }
-.orc-model-list > [role="group"] { min-width: 0; }
-.orc-model-heading { padding: 6px 8px 2px; color: var(--text-muted); font-size: 11px; }
-.orc-model-option { display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; min-height: 32px; padding: 5px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text-primary); font: 12.5px/1.4 var(--font-ui); text-align: left; cursor: pointer; }
-.orc-model-option .orc-sq { width: 18px; height: 18px; border-radius: 5px; font-size: 10px; }
-.orc-model-option:hover { background: var(--bg-hover); }
-.orc-model-option[aria-selected="true"] { background: color-mix(in srgb, var(--bg-hover) 65%, transparent); }
-.orc-model-option:focus-visible { background: var(--bg-hover); outline: 2px solid var(--accent-primary); outline-offset: -2px; }
-.orc-model-meta { flex: none; color: var(--text-muted); font-size: 11.5px; }
-.orc-model-check { flex: none; margin-left: auto; color: var(--accent-primary); }
-.orc-model-divider { height: 1px; margin: 4px 0; background: var(--border-subtle); }
-.orc-team-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 6px 12px; border: 1px solid var(--border-default); border-radius: 8px; background: transparent; color: var(--text-primary); font: 500 13px/18px var(--font-ui); cursor: pointer; transition: background-color 120ms, border-color 120ms; }
-.orc-team-btn:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--border-hover); }
-.orc-team-btn[aria-expanded="true"] { border-color: var(--accent-primary); }
-.orc-team-btn:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
-.orc-team-btn:disabled { opacity: .55; cursor: default; }
-.orc-team-squares { display: inline-flex; flex-wrap: wrap; gap: 3px; }
-.orc-team-squares .orc-sq { width: 16px; height: 16px; border-radius: 4px; font-size: 9px; }
-.orc-team-panel { position: relative; box-sizing: border-box; padding: 4px 12px 10px; border: 1px solid var(--border-default); border-radius: 10px; background: var(--bg-surface); }
-.orc-team-panel .composer-picker { position: static; }
-.orc-team-panel .composer-picker-menu { top: calc(100% + 6px); bottom: auto; width: min(300px, 100%); }
+/* Menus: opened from a button, in place. In a task's header they hang from the header, across the panel. */
+.orc-pm { position: relative; min-width: 0; }
+.orc-pm-trigger { display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; border: 1px solid transparent; background: transparent; color: var(--text-primary); font: 12px/1.4 var(--font-ui); cursor: pointer; transition: background-color 120ms, border-color 120ms; pointer-events: auto; }
+.orc-pm-trigger:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
+.orc-pm-menu { position: absolute; z-index: 20; box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 1fr); max-height: min(440px, 65dvh); overflow-y: auto; overscroll-behavior: contain; padding: 5px; border: 1px solid var(--border-default); border-radius: 10px; background: var(--bg-elevated); color: var(--text-primary); box-shadow: var(--shadow-md); pointer-events: auto; text-align: left; }
+.orc-pm-item { display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; min-height: 30px; padding: 5px 7px; border: 0; border-radius: 6px; background: transparent; color: var(--text-primary); font: 12.5px/1.4 var(--font-ui); text-align: left; cursor: pointer; }
+.orc-pm-item:hover, .orc-pm-item:focus-visible { background: var(--bg-hover); }
+.orc-pm-item:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
+.orc-pm-item .orc-sq { width: 18px; height: 18px; border-radius: 5px; font-size: 10px; }
+.orc-pm-label { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
+.orc-pm-meta { flex: none; color: var(--text-muted); font-size: 11.5px; white-space: nowrap; }
+.orc-pm-check { flex: none; color: var(--accent-primary); }
+.orc-pm-item.is-muted { color: var(--text-secondary); }
+.orc-pm-item.is-danger { color: var(--error); }
+.orc-pm-divider { height: 1px; margin: 5px 2px; background: var(--border-subtle); }
+.orc-pm-empty { padding: 6px 8px; color: var(--text-muted); font-size: 12px; }
+.orc-task-head .orc-pm { position: static; }
+.orc-task-head .orc-tree-agent .orc-pm { flex: 0 1 auto; }
+.orc-task-head > .orc-pm { flex: none; margin-left: auto; }
+.orc-task-head .orc-pm-menu { top: calc(100% + 4px); left: 6px; right: 6px; }
+.orc-task-head .orc-pm-menu.is-more { left: auto; width: min(230px, calc(100% - 12px)); }
+.orc-task-head:has([aria-expanded="true"]) { z-index: 6; background: var(--bg-hover); }
+.orc-task-head .orc-tree-agent > .orc-pm { margin: -3px 0 -3px -6px; }
+.orc-model-btn { padding: 3px 6px; border-radius: 6px; font-weight: 600; }
+.orc-model-btn:hover, .orc-model-btn[aria-expanded="true"] { background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
+.orc-model-btn .orc-sq { width: 18px; height: 18px; border-radius: 5px; font-size: 10px; }
+.orc-model-btn .orc-agent { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.orc-pm-caret { flex: none; color: var(--text-muted); }
+.orc-more-btn { justify-content: center; min-width: 28px; height: 24px; padding: 0 6px; border-radius: 6px; color: var(--text-muted); font-weight: 700; letter-spacing: 1px; }
+.orc-more-btn:hover, .orc-more-btn[aria-expanded="true"] { background: color-mix(in srgb, var(--text-primary) 8%, transparent); color: var(--text-primary); }
+
+/* The Models row between the Start row and the tasks. */
+.orc-models { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 8px 10px; border: 1px solid var(--border-default); border-radius: 10px; background: var(--bg-surface); font-size: 12px; }
+.orc-models:has([aria-expanded="true"]) { z-index: 6; }
+.orc-models .orc-pm { position: static; }
+.orc-models .orc-pm-menu { top: calc(100% + 4px); left: 0; width: min(260px, 100%); }
+.orc-models .orc-pm-menu.is-end { left: auto; right: 0; }
+.orc-models-label { color: var(--text-muted); font-size: 11.5px; white-space: nowrap; }
+.orc-models-by { display: inline-flex; align-items: center; gap: 7px; margin-left: auto; }
+.orc-mchip { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; min-height: 26px; max-width: 100%; padding: 0 9px 0 5px; border: 1px solid var(--border-default); border-radius: 7px; background: var(--bg-base); color: var(--text-primary); font: 12px/1.4 var(--font-ui); white-space: nowrap; }
+.orc-mchip .orc-sq { width: 18px; height: 18px; border-radius: 5px; font-size: 10px; }
+.orc-mchip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.orc-mchip-count { color: var(--text-muted); }
+.orc-mchip-x { display: grid; place-items: center; min-width: 20px; height: 20px; margin: 0 -4px 0 -2px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--text-muted); font: 14px/1 var(--font-ui); cursor: pointer; }
+.orc-mchip-x:hover { background: var(--bg-hover); color: var(--text-primary); }
+.orc-mchip-x:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
+button.orc-mchip { cursor: pointer; transition: background-color 120ms, border-color 120ms; }
+button.orc-mchip:hover, button.orc-mchip[aria-expanded="true"] { background: var(--bg-hover); border-color: var(--border-hover); }
+button.orc-mchip.is-add { padding: 0 10px; border-style: dashed; color: var(--text-secondary); }
+button.orc-mchip:not(.is-add) { padding-left: 9px; }
+button.orc-mchip:has(.orc-sq) { padding-left: 5px; }
+
 .orc-textarea { resize: vertical; min-height: 64px; font-family: var(--font-ui); }
 .orc-add-task { margin-top: 12px; border-style: dashed; color: var(--text-secondary); }
 .orc-helper { width: min(360px, calc(100% - 28px)); padding: 8px 11px; border-radius: 10px; background: var(--bg-base); }
@@ -299,4 +318,4 @@
 @media (max-width: 640px) { .orc-merge .orc-fork { display: none; } .orc-merge::before { content: ''; width: 1.5px; height: 20px; background: color-mix(in srgb, var(--success) 50%, var(--border-hover)); } .orc-cols, .orc-tree-row.is-cols-3 { grid-template-columns: minmax(0, 1fr) !important; } .orc-cols + .orc-fork, .orc-branch .orc-fork { display: none; } .orc-tree-row { gap: 10px; } }
 @media (max-width: 480px) { .orc-tree-row.is-cols-2 { grid-template-columns: minmax(0, 1fr); } }
 /* After the chip, select and link button rules, so the larger touch size is not overridden by them. */
-@media (max-width: 768px), (pointer: coarse) { .orc-chip, .orc-model-trigger, .orc-model-option, .orc-team-btn, .orc-link-btn, .orc-mode { min-height: 44px; } .orc-team-panel .orchestra-team-chip button { width: 44px; height: 44px; } .orc-team-panel .orchestra-team-chip { padding-left: 12px; } .orc-chip { min-width: 44px; } .orc-link-btn { padding: 2px 10px; } .orc-detail-close { width: 44px; height: 44px; } }
+@media (max-width: 768px), (pointer: coarse) { .orc-pm-trigger, .orc-pm-item, .orc-mchip-x, .orc-link-btn, .orc-mode { min-height: 44px; } .orc-mchip-x { min-width: 44px; } .orc-more-btn { min-width: 44px; } .orc-link-btn { padding: 2px 10px; } .orc-detail-close { width: 44px; height: 44px; } }
