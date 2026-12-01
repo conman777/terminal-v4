@@ -16,6 +16,8 @@ const EDITS_CLOSE: &str = "</orchestra-plan-edits>";
 const CARD_FENCE: &str = "```orchestra";
 const PLAN_MARKER: &str = "[Plan] ";
 const MAX_TASKS: usize = 12;
+/// Mirrors MAX_TEAM_BUILDERS in frontend/src/utils/orchestraTeam.js.
+const MAX_BUILDERS: usize = 8;
 const MAIN_CARDS: [&str; 3] = ["questions", "plan", "done"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,7 +92,7 @@ pub(crate) fn normalize_team(value: &Value) -> Option<Team> {
     let mut team: Vec<Member> = members
         .iter()
         .filter(|member| member.role == "builder")
-        .take(4)
+        .take(MAX_BUILDERS)
         .enumerate()
         .map(|(index, member)| Member {
             name: format!("builder-{}", index + 1),
