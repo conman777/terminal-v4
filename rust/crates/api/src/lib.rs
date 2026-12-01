@@ -909,7 +909,10 @@ fn find_frontend_dist_from_ancestors(start_dir: &FsPath) -> Option<PathBuf> {
 }
 
 async fn health() -> Json<HealthResponse> {
-    Json(HealthResponse::ok())
+    Json(HealthResponse::ok(
+        env!("TERMINAL_V4_GIT_SHA"),
+        env!("TERMINAL_V4_BUILT_AT"),
+    ))
 }
 
 async fn client_build(State(state): State<AppState>) -> axum::response::Response {
@@ -8082,7 +8085,30 @@ mod tests {
         let payload: HealthResponse =
             serde_json::from_slice(&body).expect("payload should deserialize");
 
-        assert_eq!(payload, HealthResponse::ok());
+        assert_eq!(
+            payload,
+            HealthResponse::ok(env!("TERMINAL_V4_GIT_SHA"), env!("TERMINAL_V4_BUILT_AT"))
+        );
+        assert_eq!(payload.status, "ok");
+        assert_eq!(payload.api_level, terminal_v4_core::API_LEVEL);
+        assert!(!payload.git_sha.is_empty() && !payload.built_at.is_empty());
+        let raw: Value = serde_json::from_slice(&body).expect("payload should be json");
+        assert_eq!(
+            raw.as_object()
+                .map(|object| {
+                    let mut keys: Vec<_> = object.keys().map(String::as_str).collect();
+                    keys.sort_unstable();
+                    keys
+                })
+                .unwrap_or_default(),
+            ["apiLevel", "builtAt", "gitSha", "status"]
+        );
+        assert!(
+            std::str::from_utf8(&body)
+                .unwrap()
+                .contains("\"status\":\"ok\""),
+            "the Mac app supervisor looks for the compact status field"
+        );
     }
 
     #[test]

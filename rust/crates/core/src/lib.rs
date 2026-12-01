@@ -149,15 +149,26 @@ fn platform_data_root() -> Option<PathBuf> {
     })
 }
 
+/// The capability level of this server, which the frontend compares with the level it needs.
+/// Bump it when the frontend starts depending on a new server capability.
+pub const API_LEVEL: u32 = 2;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct HealthResponse {
     pub status: String,
+    pub api_level: u32,
+    pub git_sha: String,
+    pub built_at: String,
 }
 
 impl HealthResponse {
-    pub fn ok() -> Self {
+    pub fn ok(git_sha: &str, built_at: &str) -> Self {
         Self {
             status: "ok".to_string(),
+            api_level: API_LEVEL,
+            git_sha: git_sha.to_string(),
+            built_at: built_at.to_string(),
         }
     }
 }
