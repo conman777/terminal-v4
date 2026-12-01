@@ -347,7 +347,7 @@ describe('workerSnapshot', () => {
       workerSnapshot({ messages: [prompt], isStreaming: true }).log,
       workerSnapshot({ messages: [user('Earlier turn'), ...steps, user('Next'), tool('Grep', { pattern: 'x' })], isStreaming: true }).log,
     ]).toEqual([
-      { state: 'working', activity: 'Working…', reply: '', steps: 3, log: ['Reading app.js', 'Editing app.js', 'Run the tests'] },
+      { state: 'working', activity: 'Working…', reply: '', steps: 3, log: ['Read app.js', 'Edited app.js', 'Run the tests'] },
       undefined,
       ['Searched 1 time'],
     ]);
@@ -356,7 +356,7 @@ describe('workerSnapshot', () => {
   it('keeps only the newest forty steps in the list while still counting every step', () => {
     const many = Array.from({ length: 45 }, (_, index) => ({ role: 'tool', toolName: 'Bash', toolInput: { command: `step ${index}` }, toolCallId: `t${index}` }));
     const snapshot = workerSnapshot({ messages: [prompt, ...many], isStreaming: true });
-    expect([snapshot.steps, snapshot.log.length, snapshot.log[0], snapshot.log.at(-1)]).toEqual([45, 40, 'Running step 5', 'Running step 44']);
+    expect([snapshot.steps, snapshot.log.length, snapshot.log[0], snapshot.log.at(-1)]).toEqual([45, 40, 'Ran step 5', 'Ran step 44']);
   });
 
   it('needs the user while an approval waits, with the command to approve', () => {

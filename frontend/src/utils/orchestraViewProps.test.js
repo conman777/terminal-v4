@@ -23,6 +23,10 @@ describe('buildOrchestraViewProps', () => {
     expect([buildOrchestraViewProps({ ...base(), modelLabel: 'Claude Code · Sonnet 4.6' }).modelLabel, 'modelLabel' in buildOrchestraViewProps(base())]).toEqual(['Claude Code · Sonnet 4.6', false]);
   });
 
+  it('tells the canvas when the folder is not a Git project', () => {
+    expect([buildOrchestraViewProps({ ...base(), sharedFolder: true }).sharedFolder, 'sharedFolder' in buildOrchestraViewProps(base())]).toEqual([true, false]);
+  });
+
   it('drops write actions for a read-only viewer and tolerates a missing model or selection', () => {
     const props = buildOrchestraViewProps({ ...base(), session: null, selectedStep: null, sessionInputAllowed: false, agentExecutionAllowed: false, isCodexSession: false });
     expect({ send: props.onSend, select: props.onSelect, approve: props.onApprove, review: props.onReviewApproval, model: props.model, selectedKey: props.selectedKey, session: props.allowApprovalForSession })

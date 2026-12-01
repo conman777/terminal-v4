@@ -206,7 +206,8 @@ function PlanActions({ onSend, startText = PLAN_ACCEPTED_TEXT, buildStart = () =
             {runMode && <RunModeControl {...runMode} disabled={sending} />}</>}
         {error && <span className="orc-error" role="alert">{error}</span>}
       </div>
-      {!changing && runMode?.mode === 'parallel' && <p className="orc-hint">Agents work in separate copies; edits to the same file may need your help to merge.</p>}
+      {!changing && runMode?.sharedFolder && <p className="orc-hint">This folder is not a Git project, so tasks run one at a time whichever mode you pick.</p>}
+      {!changing && !runMode?.sharedFolder && runMode?.mode === 'parallel' && <p className="orc-hint">Agents work in separate copies; edits to the same file may need your help to merge.</p>}
     </div>
   );
 }
@@ -678,7 +679,7 @@ function PlanTaskEditor({ number, item, team, open, canRemove, onChange, onToggl
   );
 }
 
-function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, workspacePath, onFileClick, team = null, model = '', modelLabel = '' }) {
+function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, workspacePath, onFileClick, team = null, model = '', modelLabel = '', sharedFolder = false }) {
   const original = useMemo(() => proposedDraft(step, team), [step, team]);
   const [draft, setDraft] = useState(original);
   const [mode, setMode] = useState('smart');
@@ -738,7 +739,7 @@ function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, wo
           ? <div className="orc-reply orc-say-text"><LightweightMarkdown content={step.text} workspacePath={workspacePath} onFileClick={onFileClick} /></div>
           : <span className="orc-say-text">{tasks.length === 1 ? 'One task' : `${tasks.length} tasks`}</span>}
       </LeadSay>
-      {active && <PlanActions onSend={onSend} startText={startText} buildStart={buildStart} runMode={team && tasks.length > 1 ? { mode, onChange: setMode } : null} />}
+      {active && <PlanActions onSend={onSend} startText={startText} buildStart={buildStart} runMode={team && tasks.length > 1 ? { mode, onChange: setMode, sharedFolder } : null} />}
       <TaskTree tasks={tasks} selectedKey={selectedKey} onSelect={onSelect} onClose={onClose} renderInline={() => null} lane={lane} leadModel={model} leadLabel={modelLabel} proposed />
       {editable && draft.length < MAX_PLAN_TASKS && <button type="button" className="orc-btn orc-add-task" onClick={addTask}>+ Add task</button>}
     </div>
@@ -765,6 +766,7 @@ export const OrchestraView = memo(function OrchestraView({
   allowApprovalForSession = false,
   team = null,
   modelLabel = '',
+  sharedFolder = false,
 }) {
   const shellRef = useRef(null);
   const shellWidth = useElementWidth(shellRef);
@@ -810,7 +812,7 @@ export const OrchestraView = memo(function OrchestraView({
       const open = latest || awaiting || expanded.has(step.key);
       if (step.card?.type === 'plan' && open) {
         return <PlanProposal step={step} active={awaiting && Boolean(onSend)} onSend={onSend} selectedKey={selectedKey} onSelect={onSelect} onClose={closeDetail}
-          workspacePath={workspacePath} onFileClick={onFileClick} team={team} model={model} modelLabel={modelLabel} />;
+          workspacePath={workspacePath} onFileClick={onFileClick} team={team} model={model} modelLabel={modelLabel} sharedFolder={sharedFolder} />;
       }
       const Card = step.card ? CARDS[step.card.type] : null;
       const needs = step.cards?.filter(card => card.type === 'needs').at(-1);

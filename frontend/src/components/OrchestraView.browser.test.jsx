@@ -375,20 +375,25 @@ describe('Orchestra task panels in a real browser', () => {
     } finally { await proposed.context.close(); await running.context.close(); }
   }, 60000);
 
+  // The canvas scrolls and follows its newest content, so each shot lets it grow to its full height and starts at the top.
+  const shoot = async (page, path) => {
+    await page.addStyleTag({ content: 'html, body, #root { height: auto !important; overflow: visible !important; } #root > div { height: auto !important; min-height: 100vh; } .orchestra-view { overflow: visible !important; } .orc-pane { overflow: visible !important; }' });
+    await page.screenshot({ path, fullPage: true });
+  };
+
   it.each([[1100, 'dark'], [390, 'dark']])('saves board screenshots at %ipx (%s)', async (width, theme) => {
     if (!shotsDir) return;
-    const phone = width < 500;
-    const options = { theme, touch: phone, height: phone ? 1700 : 1100 };
+    const options = { theme, touch: width < 500, height: 900 };
     const proposed = await open('tenProposed', width, options);
     try {
-      await proposed.page.screenshot({ path: `${shotsDir}/board-proposed-${width}-${theme}.png`, fullPage: true });
+      await shoot(proposed.page, `${shotsDir}/board-proposed-${width}-${theme}.png`);
       await proposed.page.getByRole('radio', { name: 'All at once' }).click();
-      await proposed.page.screenshot({ path: `${shotsDir}/board-proposed-all-at-once-${width}-${theme}.png`, fullPage: true });
+      await shoot(proposed.page, `${shotsDir}/board-proposed-all-at-once-${width}-${theme}.png`);
     } finally { await proposed.context.close(); }
     const running = await open('tenRunning', width, options);
-    try { await running.page.screenshot({ path: `${shotsDir}/board-running-${width}-${theme}.png`, fullPage: true }); } finally { await running.context.close(); }
+    try { await shoot(running.page, `${shotsDir}/board-running-${width}-${theme}.png`); } finally { await running.context.close(); }
     const detail = await open('tenRunning', width, { ...options, select: 2 });
-    try { await detail.page.screenshot({ path: `${shotsDir}/board-detail-${width}-${theme}.png`, fullPage: true }); } finally { await detail.context.close(); }
+    try { await shoot(detail.page, `${shotsDir}/board-detail-${width}-${theme}.png`); } finally { await detail.context.close(); }
   }, 120000);
 
   it.each([[880, 'dark'], [880, 'light'], [390, 'dark']])('screenshots at %ipx (%s)', async (width, theme) => {

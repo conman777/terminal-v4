@@ -1417,7 +1417,7 @@ const TerminalPaneContent = function TerminalPaneContent({
                     sessionInputAllowed, agentExecutionAllowed, isCodexSession, isClaudeChat,
                     onSend: sendOrchestraReply, selectedStep: orchestraStep, onSelectStep: setOrchestraStep,
                     onFileClick: isActive && onRevealProjectFile ? target => onRevealProjectFile({ ...target, paneId: pane.id, desktopId: currentDesktopId }) : undefined,
-                    team: orchestraTeamView, modelLabel: orchestraModelLabel,
+                    team: orchestraTeamView, modelLabel: orchestraModelLabel, sharedFolder: threadGit.notRepository === true,
                   })} />
                   </ErrorBoundary>
                   <LazyOrchestraIdeasPanel

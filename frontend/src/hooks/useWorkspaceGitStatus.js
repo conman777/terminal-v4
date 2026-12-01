@@ -4,6 +4,7 @@ import { isWindowActive, subscribeWindowActivity } from '../utils/windowActivity
 
 const REFRESH_MS = 15000;
 const UNAVAILABLE = { available: false };
+const NOT_REPOSITORY = { available: false, notRepository: true };
 
 export function summarizeGitStatus(status) {
   const files = Array.isArray(status?.files) ? status.files : [];
@@ -32,7 +33,7 @@ export function useWorkspaceGitStatus(cwd, { enabled = true } = {}) {
         // A folder outside Git stays that way until the thread moves, so it is not polled again.
         notRepository = response.status === 400;
         const data = response.ok ? await response.json() : null;
-        if (!cancelled) setSummary(data ? summarizeGitStatus(data) : UNAVAILABLE);
+        if (!cancelled) setSummary(data ? summarizeGitStatus(data) : notRepository ? NOT_REPOSITORY : UNAVAILABLE);
       } catch {
         if (!cancelled) setSummary(UNAVAILABLE);
       }

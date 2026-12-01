@@ -879,6 +879,20 @@ describe('OrchestraView big plans', () => {
       expect([afterReassign, afterAdd, chips()]).toEqual([[true, true, true, true], [true, true, true, true, true], [true, true, true, false]]);
     });
 
+    it('says the folder runs one task at a time when it is not a Git project, instead of promising separate copies', () => {
+      mountPlan(lead, { sharedFolder: true });
+      const note = 'This folder is not a Git project, so tasks run one at a time whichever mode you pick.';
+      const shown = [screen.queryByText(note) !== null];
+      fireEvent.click(screen.getByRole('radio', { name: 'All at once' }));
+      shown.push(screen.queryByText(note) !== null, screen.queryByText(/separate copies/) !== null);
+      expect(shown).toEqual([true, true, false]);
+    });
+
+    it('says nothing about Git when the folder is a Git project or not known', () => {
+      mountPlan();
+      expect(screen.queryByText(/not a Git project/)).toBeNull();
+    });
+
     it('offers no run mode without a team or with a single task', () => {
       const alone = mountPlan(lead, { team: null });
       expect(screen.queryByRole('radiogroup', { name: 'Run mode' })).toBeNull();
