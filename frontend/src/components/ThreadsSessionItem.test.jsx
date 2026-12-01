@@ -283,6 +283,35 @@ describe('ThreadsSessionItem keyboard navigation', () => {
     expect([writeText.mock.calls, onMarkUnread.mock.calls]).toEqual([[['/work/app'], ['main'], ['session-1']], [['session-1']]]);
   });
 
+  it('copies the thread link from the menu and says so', async () => {
+    const writeText = vi.fn().mockResolvedValue();
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    render(<ThreadsSessionItem session={buildSession({ id: 'ss-0c4e8a1b' })} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Thread actions for Old title' }));
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Copy link' })); });
+    expect([writeText.mock.calls, screen.getByRole('status').textContent]).toEqual([[[`${window.location.origin}/?thread=ss-0c4e8a1b`]], 'Link copied']);
+  });
+
+  it('shows the usual error row with Retry when the link cannot be copied', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('denied'));
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    document.execCommand = vi.fn(() => false);
+    render(<ThreadsSessionItem session={buildSession({ id: 'ss-0c4e8a1b' })} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Thread actions for Old title' }));
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Copy link' })); });
+    expect(screen.getByRole('alert').textContent).toBe('Could not copy link. Clipboard access was unavailable.');
+    writeText.mockResolvedValue();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })); });
+    expect([screen.queryByRole('alert'), screen.getByRole('status').textContent]).toEqual([null, 'Link copied']);
+    delete document.execCommand;
+  });
+
+  it('offers no link for a plain terminal session', () => {
+    render(<ThreadsSessionItem session={buildSession({ id: 'term-1' })} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Thread actions for Old title' }));
+    expect(screen.queryByRole('menuitem', { name: 'Copy link' })).toBe(null);
+  });
+
   it('supports context-menu keys and returns focus after Escape', async () => {
     const user = userEvent.setup();
     render(<ThreadsSessionItem session={buildSession()} />);

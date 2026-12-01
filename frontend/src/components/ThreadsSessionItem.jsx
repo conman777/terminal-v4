@@ -6,6 +6,8 @@ import { DiffCounts, JumpHint, PullRequestChip, ThreadProviderMark, WorkingDurat
 import { promptCustomSnoozeSeconds, settlementUnavailableReason, snoozeChoices } from '../utils/snoozeChoices';
 import { MachineTag } from './AppCards';
 import { isDefaultBranch, threadNeedsUser } from '../utils/appCards';
+import { isStructuredSessionId } from '../utils/structuredSessions';
+import { useThreadLinkCopy } from '../hooks/useThreadLinkCopy';
 
 function formatRelativeTime(isoString) {
   if (!isoString) return '';
@@ -60,6 +62,7 @@ export default function ThreadsSessionItem({
   const openerRef = useRef(null);
   const restoreTitleFocusRef = useRef(false);
   const menuId = useId();
+  const linkCopy = useThreadLinkCopy();
   const errorId = useId();
   const thread = session.thread || {};
   const topic = getPreferredSessionTopic(thread.topic, session.title || 'New session');
@@ -182,6 +185,7 @@ export default function ThreadsSessionItem({
     ...(onMarkUnread && !hasActivity ? [{ label: 'Mark as unread', action: () => onMarkUnread(session.id) }] : []),
     ...(folderPath ? [{ label: 'Copy folder path', action: () => navigator.clipboard?.writeText(folderPath) }] : []),
     ...(branch ? [{ label: 'Copy branch name', action: () => navigator.clipboard?.writeText(branch) }] : []),
+    ...(isStructuredSessionId(session.id) ? [{ label: 'Copy link', action: () => linkCopy.copy(session.id) }] : []),
     { label: 'Copy thread ID', action: () => navigator.clipboard?.writeText(session.id) },
     { label: 'Close thread', action: () => onClose?.(session.id), danger: true }
   ];
@@ -255,6 +259,7 @@ export default function ThreadsSessionItem({
               <span className="threads-session-topic">{topic}</span>
             </button>
           )}
+          {linkCopy.state === 'copied' && !actionError && <span className="threads-session-copied" role="status">Link copied</span>}
           {actionError && (
             <div className="threads-session-action-error">
               <span id={errorId} role="alert">{actionError.message}</span>

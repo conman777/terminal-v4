@@ -5,6 +5,7 @@ import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { useTheme } from '../contexts/ThemeContext';
 import { getSessionDisplayInfo } from '../utils/sessionDisplay';
 import { isStructuredSessionId } from '../utils/structuredSessions';
+import { useThreadLinkCopy } from '../hooks/useThreadLinkCopy';
 import { captureAuthScope, isAuthScopeCurrent, subscribeAuth } from '../utils/auth';
 import { getEnvironmentSignal, subscribeEnvironment } from '../utils/remoteEnvironments';
 import { promptCustomSnoozeSeconds, settlementUnavailableReason, snoozeChoices } from '../utils/snoozeChoices';
@@ -190,6 +191,9 @@ export function MobileHeader({
   const [archivePending, setArchivePending] = useState(false);
   const archiveRequestRef = useRef(null);
   const archiveScopeRef = useRef(null);
+  const linkCopy = useThreadLinkCopy();
+  const resetLinkCopy = linkCopy.reset;
+  useEffect(() => { resetLinkCopy(); }, [activeSessionId, resetLinkCopy]);
   const [snoozeFeedback, setSnoozeFeedback] = useState(null);
   const [snoozePending, setSnoozePending] = useState(false);
   const snoozeRequestRef = useRef(null);
@@ -584,6 +588,10 @@ export function MobileHeader({
       label: 'Find in thread',
       onClick: onFindInThread,
     } : null,
+    activeVisibleSession && isStructuredSessionId(activeVisibleSession.id) && !isPreviewView ? {
+      label: 'Copy link',
+      onClick: () => { void linkCopy.copy(activeVisibleSession.id); },
+    } : null,
     activeVisibleSession && !activeVisibleSession.thread?.archived && !isPreviewView ? {
       label: 'Rename thread',
       disabled: !onRenameSession,
@@ -813,6 +821,14 @@ export function MobileHeader({
               <button type="button" aria-label="Retry archive" onClick={() => { overflowTriggerRef.current?.focus(); handleArchiveFromMenu(archiveFeedback.sessionId, archiveFeedback.archived); }}>Retry</button>
               <button type="button" aria-label="Dismiss archive error" onClick={() => { setArchiveFeedback(null); overflowTriggerRef.current?.focus(); }}>Dismiss</button>
             </> : <p role="status">{archiveFeedback.archived ? 'Restoring' : 'Archiving'} thread…</p>}
+          </div>
+        )}
+        {linkCopy.state !== 'idle' && !isPreviewView && !showDrawer && (
+          <div className="mobile-header-close-feedback" role="group" aria-label="Thread link status">
+            {linkCopy.state === 'failed' ? <>
+              <p role="alert">Could not copy link. {linkCopy.error?.message || 'Try again.'}</p>
+              <button type="button" aria-label="Dismiss link error" onClick={() => { linkCopy.reset(); overflowTriggerRef.current?.focus(); }}>Dismiss</button>
+            </> : <p role="status">Link copied</p>}
           </div>
         )}
         {snoozeFeedback && snoozeFeedback.sessionId === activeVisibleSession?.id && !isPreviewView && !showDrawer && (

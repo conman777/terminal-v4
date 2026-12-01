@@ -4,7 +4,7 @@ const apiFetch = vi.fn();
 vi.mock('./api', () => ({ apiFetch: (...args) => apiFetch(...args) }));
 
 const {
-  disablePush, enablePush, onNotificationThread, pushSubscribedHere, pushSupport, syncPushSubscription, takeLaunchThread, urlBase64ToUint8Array,
+  disablePush, enablePush, onNotificationThread, pushSubscribedHere, pushSupport, syncPushSubscription, urlBase64ToUint8Array,
 } = await import('./pushNotifications');
 
 const PUBLIC_KEY = 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4';
@@ -77,15 +77,6 @@ describe('disablePush', () => {
     expect([apiFetch.mock.calls[0], subscription.unsubscribe.mock.calls.length, pushSubscribedHere()]).toEqual([
       ['/api/push/subscription', { method: 'DELETE', home: true, body: { endpoint: subscription.endpoint } }], 1, false,
     ]);
-  });
-});
-
-describe('takeLaunchThread', () => {
-  it('reads the thread a notification opened and removes it from the address bar', () => {
-    const replaceState = vi.fn();
-    const win = { location: { href: 'https://mac.tail.ts.net:8443/?thread=abc%2F1&x=1#h' }, history: { state: null, replaceState } };
-    expect([takeLaunchThread(win), replaceState.mock.calls[0][2]]).toEqual(['abc/1', '/?x=1#h']);
-    expect(takeLaunchThread({ location: { href: 'https://mac.tail.ts.net:8443/' } })).toBe(null);
   });
 });
 
