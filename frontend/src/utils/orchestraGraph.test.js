@@ -424,6 +424,22 @@ describe('plan edits', () => {
   });
 });
 
+describe('workerSnapshot steps', () => {
+  const prompt = user('You are one agent in a team. Your task: 1. Add filters');
+
+  it('counts the tool steps a worker finished this turn, and leaves the count out when there are none', () => {
+    expect([
+      workerSnapshot({ messages: [prompt], isStreaming: true }),
+      workerSnapshot({ messages: [prompt, tool('Read', { file_path: 'a.js' }, 'x'), tool('Edit', { file_path: 'a.js' }, 'ok')], isStreaming: true }).steps,
+    ]).toEqual([{ state: 'working', activity: 'Working…', reply: '' }, 2]);
+  });
+
+  it('counts only the current turn', () => {
+    const earlier = [prompt, tool('Read', { file_path: 'a.js' }, 'x'), assistant('Done earlier.')];
+    expect(workerSnapshot({ messages: [...earlier, user('Also add a count'), tool('Grep', { pattern: 'x' }, 'y')], isStreaming: true }).steps).toBe(1);
+  });
+});
+
 describe('workerSnapshot helpers', () => {
   const prompt = user('You are one agent in a team. Your task: 1. Add filters');
   const running = (toolName, toolInput, toolCallId) => ({ toolName, toolInput, toolCallId, status: 'running' });
