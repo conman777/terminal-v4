@@ -434,6 +434,11 @@ describe('workerSnapshot steps', () => {
     ]).toEqual([{ state: 'working', activity: 'Working…', reply: '' }, 2]);
   });
 
+  it('keeps counting after a background helper delivers its result', () => {
+    const delivery = user('Delegated task a1 (Scan the tests):\nFound 3.');
+    expect(workerSnapshot({ messages: [prompt, tool('Read', { file_path: 'a.js' }, 'x'), delivery, tool('Edit', { file_path: 'a.js' }, 'ok')], isStreaming: true }).steps).toBe(2);
+  });
+
   it('counts only the current turn', () => {
     const earlier = [prompt, tool('Read', { file_path: 'a.js' }, 'x'), assistant('Done earlier.')];
     expect(workerSnapshot({ messages: [...earlier, user('Also add a count'), tool('Grep', { pattern: 'x' }, 'y')], isStreaming: true }).steps).toBe(1);

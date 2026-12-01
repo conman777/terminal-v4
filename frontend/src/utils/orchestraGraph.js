@@ -419,7 +419,7 @@ export function workerSnapshot({ messages = [], toolCalls = [], pendingApproval 
   const isDelivery = message => message?.role === 'user' && typeof message.content === 'string' && DELIVERY_PATTERN.test(message.content);
   const lastPrompt = messages.map(message => message?.role === 'user' && !isDelivery(message)).lastIndexOf(true);
   const helpers = workerHelpers({ turn: messages.slice(lastPrompt + 1), toolCalls, pendingApproval });
-  const steps = turn.filter(message => message?.role === 'tool').length;
+  const steps = messages.slice(lastPrompt + 1).filter(message => message?.role === 'tool').length;
   const withHelpers = snapshot => ({ ...snapshot, ...(steps ? { steps } : {}), ...(helpers.length ? { helpers } : {}) });
   const answer = turn.filter(message => message?.role === 'assistant' && typeof message.content === 'string' && message.content.trim()).at(-1);
   const reply = answer && !answer.streaming ? answer.content : '';
