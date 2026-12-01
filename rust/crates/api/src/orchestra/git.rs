@@ -280,7 +280,11 @@ pub(crate) async fn discard_unused_worktree(
         .is_ok_and(|status| status.is_empty());
     let ahead = git_ok(
         &lead.root,
-        &["rev-list", "--count", &format!("{}..{}", lead.branch, tree.branch)],
+        &[
+            "rev-list",
+            "--count",
+            &format!("{}..{}", lead.branch, tree.branch),
+        ],
     )
     .await
     .ok()

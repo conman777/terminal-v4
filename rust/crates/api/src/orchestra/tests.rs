@@ -2,9 +2,7 @@ use super::plan::{
     member_for, normalize_team, started_plan, team_waves, PlanTask, TEAM_RESULTS_PREFIX,
     TEAM_START_TEXT,
 };
-use super::run::{
-    next_step, worker_outcome, Outcome, Run, RunStatus, SkipCause, Step, TaskState,
-};
+use super::run::{next_step, worker_outcome, Outcome, Run, RunStatus, SkipCause, Step, TaskState};
 use super::*;
 use serde_json::json;
 use std::path::Path;
@@ -1310,7 +1308,11 @@ async fn leftover_merged_worktrees_are_swept_but_unmerged_and_unsettled_ones_are
 const T0: i64 = 10_000_000_000;
 const MINUTE: i64 = 60_000;
 
-fn clocked(data: &Path, host: &Arc<FakeHost>, clock: &Arc<std::sync::atomic::AtomicI64>) -> Arc<Coordinator> {
+fn clocked(
+    data: &Path,
+    host: &Arc<FakeHost>,
+    clock: &Arc<std::sync::atomic::AtomicI64>,
+) -> Arc<Coordinator> {
     let reader = clock.clone();
     Coordinator::with_timing(
         data.into(),
@@ -1361,7 +1363,10 @@ async fn until_task(coordinator: &Arc<Coordinator>, index: usize, state: &str) -
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("task {index} never became {state}: {:#}", task_view(coordinator, index).await);
+    panic!(
+        "task {index} never became {state}: {:#}",
+        task_view(coordinator, index).await
+    );
 }
 
 fn conflict(result: Result<Value, Failure>, contains: &str) {
@@ -1385,10 +1390,17 @@ async fn stopping_a_task_interrupts_its_worker_and_the_run_goes_on_by_the_wave_r
     until_task(&coordinator, 0, "working").await;
 
     *host.refuse_interrupt.lock().unwrap() = Some("The provider is busy".into());
-    conflict(coordinator.stop_task(OWNER, &id, 0).await, "Could not stop the worker");
+    conflict(
+        coordinator.stop_task(OWNER, &id, 0).await,
+        "Could not stop the worker",
+    );
     assert_eq!(task_view(&coordinator, 0).await["state"], "working");
+    assert_eq!(task_view(&coordinator, 2).await["state"], "waiting");
     *host.refuse_interrupt.lock().unwrap() = None;
-    conflict(coordinator.stop_task(OWNER, &id, 1).await, "Only a running task");
+    conflict(
+        coordinator.stop_task(OWNER, &id, 1).await,
+        "Only a running task",
+    );
     assert!(matches!(
         coordinator.stop_task("someone-else", &id, 0).await,
         Err(Failure::NotFound(_))
@@ -1396,18 +1408,32 @@ async fn stopping_a_task_interrupts_its_worker_and_the_run_goes_on_by_the_wave_r
 
     let view = coordinator.stop_task(OWNER, &id, 0).await.ok().unwrap();
     assert_eq!(
-        (view["tasks"][0]["state"].clone(), view["tasks"][0]["error"].clone()),
+        (
+            view["tasks"][0]["state"].clone(),
+            view["tasks"][0]["error"].clone()
+        ),
         (json!("failed"), json!("Stopped by you"))
     );
-    assert_eq!(host.interrupted.lock().unwrap().clone(), vec!["ss-w1".to_owned()]);
+    assert_eq!(
+        host.interrupted.lock().unwrap().clone(),
+        vec!["ss-w1".to_owned()]
+    );
 
     // Its own wave carries on; the reviewer in the later wave is skipped.
     eventually("sibling", || host.sent_to("ss-w2").pop()).await;
     host.finish("ss-w2", "Added editing.");
     let run = until_status(&coordinator, "reported").await;
     assert_eq!(
-        (run["tasks"][2]["state"].clone(), run["tasks"][2]["error"].clone(), run["tasks"][2]["skippedBecause"].clone()),
-        (json!("skipped"), json!("Skipped because task 1 failed"), json!(0))
+        (
+            run["tasks"][2]["state"].clone(),
+            run["tasks"][2]["error"].clone(),
+            run["tasks"][2]["skippedBecause"].clone()
+        ),
+        (
+            json!("skipped"),
+            json!("Skipped because task 1 failed"),
+            json!(0)
+        )
     );
     assert_eq!(host.created().len(), 2, "the reviewer never starts");
     let report = host.sent_to(LEAD).pop().unwrap();
@@ -1427,7 +1453,11 @@ async fn stopping_a_task_interrupts_its_worker_and_the_run_goes_on_by_the_wave_r
     eventually("reviewer", || host.sent_to("ss-w4").pop()).await;
     host.finish("ss-w4", "Reviewed.");
     until_status(&coordinator, "reported").await;
-    assert_eq!(host.sent_to(LEAD).len(), 2, "the lead gets the results again");
+    assert_eq!(
+        host.sent_to(LEAD).len(),
+        2,
+        "the lead gets the results again"
+    );
     coordinator.shutdown().await;
 }
 
@@ -1454,7 +1484,11 @@ async fn stopping_the_run_stops_every_worker_skips_the_rest_and_sends_no_report(
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|task| (task["state"].clone(), task["error"].clone(), task["skippedBecause"].clone()))
+                .map(|task| (
+                    task["state"].clone(),
+                    task["error"].clone(),
+                    task["skippedBecause"].clone()
+                ))
                 .collect::<Vec<_>>(),
         ),
         (
@@ -1462,12 +1496,23 @@ async fn stopping_the_run_stops_every_worker_skips_the_rest_and_sends_no_report(
             json!("You stopped the run. Retry a task to carry on."),
             vec![
                 (json!("failed"), json!("Stopped by you"), Value::Null),
-                (json!("skipped"), json!("Not started: you stopped the run."), Value::Null),
-                (json!("skipped"), json!("Not started: you stopped the run."), json!(0)),
+                (
+                    json!("skipped"),
+                    json!("Not started: you stopped the run."),
+                    Value::Null
+                ),
+                (
+                    json!("skipped"),
+                    json!("Not started: you stopped the run."),
+                    json!(0)
+                ),
             ]
         )
     );
-    assert_eq!(host.interrupted.lock().unwrap().clone(), vec!["ss-w1".to_owned()]);
+    assert_eq!(
+        host.interrupted.lock().unwrap().clone(),
+        vec!["ss-w1".to_owned()]
+    );
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(
         (host.created().len(), host.sent_to(LEAD).len()),
@@ -1503,15 +1548,25 @@ async fn a_task_with_no_activity_for_20_minutes_or_two_hours_in_total_is_stopped
     tokio::time::sleep(Duration::from_millis(250)).await;
     let task = task_view(&coordinator, 0).await;
     assert_eq!(
-        (task["state"].clone(), task["lastActivityAt"].clone(), task["waitingForApprovalSince"].clone()),
+        (
+            task["state"].clone(),
+            task["lastActivityAt"].clone(),
+            task["waitingForApprovalSince"].clone()
+        ),
         (json!("working"), json!(T0 + 19 * MINUTE), Value::Null)
     );
     assert!(host.interrupted.lock().unwrap().is_empty());
 
     set_clock(&clock, T0 + 40 * MINUTE);
     let task = until_task(&coordinator, 0, "failed").await;
-    assert_eq!(task["error"], "No activity for 20 minutes, so V4 stopped it.");
-    assert_eq!(host.interrupted.lock().unwrap().clone(), vec!["ss-w1".to_owned()]);
+    assert_eq!(
+        task["error"],
+        "No activity for 20 minutes, so V4 stopped it."
+    );
+    assert_eq!(
+        host.interrupted.lock().unwrap().clone(),
+        vec!["ss-w1".to_owned()]
+    );
 
     // The next task has been busy all along, but two hours in total is the limit.
     let second = T0 + 40 * MINUTE;
@@ -1532,7 +1587,10 @@ async fn a_task_with_no_activity_for_20_minutes_or_two_hours_in_total_is_stopped
 async fn a_task_waiting_for_an_approval_is_shown_so_and_is_not_timed_out_for_being_idle() {
     let data = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
-    let host = FakeHost::with_lead(folder.path(), lead_events(json!([{"title":"Only","agent":"builder-1"}])));
+    let host = FakeHost::with_lead(
+        folder.path(),
+        lead_events(json!([{"title":"Only","agent":"builder-1"}])),
+    );
     let clock = Arc::new(std::sync::atomic::AtomicI64::new(T0));
     let coordinator = clocked(data.path(), &host, &clock);
     coordinator.start(OWNER, LEAD).await.ok().unwrap();
@@ -1543,7 +1601,11 @@ async fn a_task_waiting_for_an_approval_is_shown_so_and_is_not_timed_out_for_bei
     tokio::time::sleep(Duration::from_millis(250)).await;
     let task = task_view(&coordinator, 0).await;
     assert_eq!(
-        (task["state"].clone(), task["waitingForApprovalSince"].clone(), task["lastActivityAt"].clone()),
+        (
+            task["state"].clone(),
+            task["waitingForApprovalSince"].clone(),
+            task["lastActivityAt"].clone()
+        ),
         (json!("working"), json!(T0 + MINUTE), json!(T0 + MINUTE)),
         "waiting for the user is not idleness"
     );
@@ -1560,7 +1622,10 @@ async fn a_task_waiting_for_an_approval_is_shown_so_and_is_not_timed_out_for_bei
     tokio::time::sleep(Duration::from_millis(250)).await;
     let task = task_view(&coordinator, 0).await;
     assert_eq!(
-        (task["state"].clone(), task["waitingForApprovalSince"].clone()),
+        (
+            task["state"].clone(),
+            task["waitingForApprovalSince"].clone()
+        ),
         (json!("working"), Value::Null)
     );
 
@@ -1606,34 +1671,68 @@ async fn a_refused_merge_can_be_merged_again_and_the_skipped_tasks_then_run() {
     let coordinator = Coordinator::new(data.path().into(), host.clone());
     let started = coordinator.start(OWNER, LEAD).await.ok().unwrap();
     let id = started["id"].as_str().unwrap().to_owned();
-    eventually("both builders", || (host.created().len() == 2).then_some(())).await;
+    eventually("both builders", || {
+        (host.created().len() == 2).then_some(())
+    })
+    .await;
     let created = host.created();
-    std::fs::write(Path::new(&created[0].cwd).join("app.js"), "one\nFILTERS\nthree\n").unwrap();
-    std::fs::write(Path::new(&created[1].cwd).join("app.js"), "one\nEDITING\nthree\n").unwrap();
-    eventually("prompts", || (host.sent_to("ss-w2").len() == 1).then_some(())).await;
+    std::fs::write(
+        Path::new(&created[0].cwd).join("app.js"),
+        "one\nFILTERS\nthree\n",
+    )
+    .unwrap();
+    std::fs::write(
+        Path::new(&created[1].cwd).join("app.js"),
+        "one\nEDITING\nthree\n",
+    )
+    .unwrap();
+    eventually("prompts", || {
+        (host.sent_to("ss-w2").len() == 1).then_some(())
+    })
+    .await;
     host.finish("ss-w1", "Changed line two for filters.");
     host.finish("ss-w2", "Changed line two for editing.");
     let run = until_status(&coordinator, "reported").await;
 
     let task = run["tasks"][1].clone();
     assert_eq!(
-        (task["state"].clone(), task["merge"].clone(), task["skippedBecause"].clone()),
+        (
+            task["state"].clone(),
+            task["merge"].clone(),
+            task["skippedBecause"].clone()
+        ),
         (json!("done"), json!("notMerged"), Value::Null)
     );
-    assert!(task["mergeNote"].as_str().unwrap().contains("app.js"), "{task}");
+    assert!(
+        task["mergeNote"].as_str().unwrap().contains("app.js"),
+        "{task}"
+    );
     assert_eq!(
-        (run["tasks"][2]["state"].clone(), run["tasks"][2]["skippedBecause"].clone()),
+        (
+            run["tasks"][2]["state"].clone(),
+            run["tasks"][2]["skippedBecause"].clone()
+        ),
         (json!("skipped"), json!(1))
     );
-    conflict(coordinator.retry(OWNER, &id, 2).await, "Merge task 2 again first");
-    conflict(coordinator.merge_again(OWNER, &id, 0).await, "merge was refused");
+    conflict(
+        coordinator.retry(OWNER, &id, 2).await,
+        "Merge task 2 again first",
+    );
+    conflict(
+        coordinator.merge_again(OWNER, &id, 0).await,
+        "merge was refused",
+    );
 
     // The user fixes the work in its worktree, then asks for the merge again.
     let tree = Path::new(task["worktree"]["path"].as_str().unwrap()).to_path_buf();
     std::fs::write(tree.join("app.js"), "one\ntwo\nthree\nfour\n").unwrap();
     let view = coordinator.merge_again(OWNER, &id, 1).await.ok().unwrap();
     assert_eq!(
-        (view["status"].clone(), view["attention"].clone(), view["tasks"][2]["state"].clone()),
+        (
+            view["status"].clone(),
+            view["attention"].clone(),
+            view["tasks"][2]["state"].clone()
+        ),
         (json!("running"), json!([]), json!("waiting"))
     );
     eventually("reviewer", || host.sent_to("ss-w3").pop()).await;
@@ -1665,13 +1764,31 @@ async fn one_conflict_does_not_stop_the_clean_tasks_of_its_wave_from_merging() {
     );
     let coordinator = Coordinator::new(data.path().into(), host.clone());
     coordinator.start(OWNER, LEAD).await.ok().unwrap();
-    eventually("three builders", || (host.created().len() == 3).then_some(())).await;
+    eventually("three builders", || {
+        (host.created().len() == 3).then_some(())
+    })
+    .await;
     let created = host.created();
-    std::fs::write(Path::new(&created[0].cwd).join("app.js"), "one\nFIRST\nthree\n").unwrap();
-    std::fs::write(Path::new(&created[1].cwd).join("app.js"), "one\nSECOND\nthree\n").unwrap();
+    std::fs::write(
+        Path::new(&created[0].cwd).join("app.js"),
+        "one\nFIRST\nthree\n",
+    )
+    .unwrap();
+    std::fs::write(
+        Path::new(&created[1].cwd).join("app.js"),
+        "one\nSECOND\nthree\n",
+    )
+    .unwrap();
     std::fs::write(Path::new(&created[2].cwd).join("third.js"), "third\n").unwrap();
-    eventually("prompts", || (host.sent_to("ss-w3").len() == 1).then_some(())).await;
-    for (id, reply) in [("ss-w1", "First."), ("ss-w2", "Second."), ("ss-w3", "Third.")] {
+    eventually("prompts", || {
+        (host.sent_to("ss-w3").len() == 1).then_some(())
+    })
+    .await;
+    for (id, reply) in [
+        ("ss-w1", "First."),
+        ("ss-w2", "Second."),
+        ("ss-w3", "Third."),
+    ] {
         host.finish(id, reply);
     }
     let run = until_status(&coordinator, "reported").await;
@@ -1685,9 +1802,18 @@ async fn one_conflict_does_not_stop_the_clean_tasks_of_its_wave_from_merging() {
         vec![json!("merged"), json!("notMerged"), json!("merged")]
     );
     assert_eq!(run["attention"].as_array().unwrap().len(), 1);
-    assert!(run["attention"][0].as_str().unwrap().starts_with("Task 2 · Second: Branch"));
-    assert_eq!(std::fs::read_to_string(root.join("third.js")).unwrap(), "third\n");
-    assert_eq!(std::fs::read_to_string(root.join("app.js")).unwrap(), "one\nFIRST\nthree\n");
+    assert!(run["attention"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("Task 2 · Second: Branch"));
+    assert_eq!(
+        std::fs::read_to_string(root.join("third.js")).unwrap(),
+        "third\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("app.js")).unwrap(),
+        "one\nFIRST\nthree\n"
+    );
     assert_eq!(git(&root, &["status", "--porcelain"]), "");
     coordinator.shutdown().await;
 }
@@ -1701,10 +1827,16 @@ async fn retrying_removes_an_unused_worktree_and_keeps_and_lists_one_that_holds_
     let coordinator = Coordinator::new(data.path().into(), host.clone());
     let started = coordinator.start(OWNER, LEAD).await.ok().unwrap();
     let id = started["id"].as_str().unwrap().to_owned();
-    eventually("both builders", || (host.created().len() == 2).then_some(())).await;
+    eventually("both builders", || {
+        (host.created().len() == 2).then_some(())
+    })
+    .await;
     let created = host.created();
     std::fs::write(Path::new(&created[1].cwd).join("partial.js"), "half done\n").unwrap();
-    eventually("prompts", || (host.sent_to("ss-w2").len() == 1).then_some(())).await;
+    eventually("prompts", || {
+        (host.sent_to("ss-w2").len() == 1).then_some(())
+    })
+    .await;
     host.stop("ss-w1");
     host.stop("ss-w2");
     let run = until_status(&coordinator, "reported").await;
@@ -1716,8 +1848,17 @@ async fn retrying_removes_an_unused_worktree_and_keeps_and_lists_one_that_holds_
 
     let view = coordinator.retry(OWNER, &id, 0).await.ok().unwrap();
     assert_eq!(view["leftovers"], json!([]));
-    assert!(!Path::new(&unused_path).exists(), "an unused worktree is removed");
-    assert_eq!(git(&root, &["branch", "--list", unused["branch"].as_str().unwrap()]), "");
+    assert!(
+        !Path::new(&unused_path).exists(),
+        "an unused worktree is removed"
+    );
+    assert_eq!(
+        git(
+            &root,
+            &["branch", "--list", unused["branch"].as_str().unwrap()]
+        ),
+        ""
+    );
 
     let view = coordinator.retry(OWNER, &id, 1).await.ok().unwrap();
     assert_eq!(
@@ -1736,7 +1877,10 @@ async fn retrying_removes_an_unused_worktree_and_keeps_and_lists_one_that_holds_
 async fn a_step_that_keeps_failing_stops_the_run_with_its_error_and_resume_carries_on() {
     let data = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
-    let host = FakeHost::with_lead(folder.path(), lead_events(json!([{"title":"Only","agent":"builder-1"}])));
+    let host = FakeHost::with_lead(
+        folder.path(),
+        lead_events(json!([{"title":"Only","agent":"builder-1"}])),
+    );
     let clock = Arc::new(std::sync::atomic::AtomicI64::new(T0));
     let coordinator = clocked(data.path(), &host, &clock);
     let started = coordinator.start(OWNER, LEAD).await.ok().unwrap();
@@ -1755,8 +1899,14 @@ async fn a_step_that_keeps_failing_stops_the_run_with_its_error_and_resume_carri
     ));
     *host.fail_session.lock().unwrap() = None;
     let view = coordinator.restart_run(OWNER, &id).await.ok().unwrap();
-    assert_eq!((view["status"].clone(), view["error"].clone()), (json!("running"), Value::Null));
-    conflict(coordinator.restart_run(OWNER, &id).await, "Only a stopped team run");
+    assert_eq!(
+        (view["status"].clone(), view["error"].clone()),
+        (json!("running"), Value::Null)
+    );
+    conflict(
+        coordinator.restart_run(OWNER, &id).await,
+        "Only a stopped team run",
+    );
     host.finish("ss-w1", "Done.");
     until_status(&coordinator, "reported").await;
     coordinator.shutdown().await;
@@ -1767,7 +1917,14 @@ async fn a_run_saved_before_the_run_controls_still_loads_and_resumes() {
     let old: Run = serde_json::from_str(include_str!("fixtures/old_run.json")).unwrap();
     assert_eq!(
         (
-            old.tasks.iter().map(|task| (task.started_at, task.skipped_because, task.merge_note.clone())).collect::<Vec<_>>(),
+            old.tasks
+                .iter()
+                .map(|task| (
+                    task.started_at,
+                    task.skipped_because,
+                    task.merge_note.clone()
+                ))
+                .collect::<Vec<_>>(),
             old.leftovers.len(),
             old.tasks[1].state,
         ),
@@ -1792,7 +1949,12 @@ async fn a_run_saved_before_the_run_controls_still_loads_and_resumes() {
             run["tasks"][2]["state"].clone(),
             run["leftovers"].clone()
         ),
-        (json!("failed"), json!(run::RESTART_STOP), json!("waiting"), json!([]))
+        (
+            json!("failed"),
+            json!(run::RESTART_STOP),
+            json!("waiting"),
+            json!([])
+        )
     );
     coordinator.shutdown().await;
 }

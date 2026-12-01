@@ -273,9 +273,15 @@ impl Run {
         waves[..own].iter().flatten().find_map(|&earlier| {
             let task = &self.tasks[earlier];
             if task.state == TaskState::Failed {
-                Some(format!("Retry task {} first: this task was skipped because it failed.", earlier + 1))
+                Some(format!(
+                    "Retry task {} first: this task was skipped because it failed.",
+                    earlier + 1
+                ))
             } else if is_unmerged(task) {
-                Some(format!("Merge task {} again first: this task is waiting on its changes.", earlier + 1))
+                Some(format!(
+                    "Merge task {} again first: this task is waiting on its changes.",
+                    earlier + 1
+                ))
             } else {
                 None
             }
@@ -284,7 +290,7 @@ impl Run {
 
     /// Lets the tasks skipped because of `index` run again; `next_step` skips them once more if
     /// the cause is still there.
-    fn unskip_dependents(&mut self, index: usize) {
+    pub(crate) fn unskip_dependents(&mut self, index: usize) {
         for task in &mut self.tasks {
             if task.state == TaskState::Skipped && task.skipped_because == Some(index) {
                 task.state = TaskState::Waiting;
@@ -307,7 +313,10 @@ impl Run {
             }
         }
         let task = &mut self.tasks[index];
-        let abandoned = task.worktree.take().filter(|_| task.merge != MergeState::Merged);
+        let abandoned = task
+            .worktree
+            .take()
+            .filter(|_| task.merge != MergeState::Merged);
         task.replaces = task.worker_id.take().or(task.replaces.take());
         task.state = TaskState::Waiting;
         task.prompt_request = None;
@@ -351,7 +360,9 @@ impl Run {
         let task = self.tasks.get_mut(index).ok_or("Unknown task")?;
         match task.state {
             TaskState::Working => {}
-            TaskState::Starting => return Err("This task is still starting. Try again in a moment.".into()),
+            TaskState::Starting => {
+                return Err("This task is still starting. Try again in a moment.".into())
+            }
             _ => return Err("Only a running task can be stopped".into()),
         }
         task.state = TaskState::Failed;
@@ -367,9 +378,10 @@ impl Run {
         }
         let waves = self.plan_waves();
         let wave_of = |index: usize| waves.iter().position(|wave| wave.contains(&index));
-        let stopped = self.tasks.iter().position(|task| {
-            matches!(task.state, TaskState::Working | TaskState::Starting)
-        });
+        let stopped = self
+            .tasks
+            .iter()
+            .position(|task| matches!(task.state, TaskState::Working | TaskState::Starting));
         let mut workers = Vec::new();
         for (index, task) in self.tasks.iter_mut().enumerate() {
             match task.state {
@@ -613,9 +625,14 @@ fn waiting_since(events: &[StructuredSessionEvent]) -> Option<i64> {
     for event in events {
         match event {
             StructuredSessionEvent::ApprovalRequired {
-                approval_id, seq, ts, ..
+                approval_id,
+                seq,
+                ts,
+                ..
             } => {
-                let key = approval_id.clone().unwrap_or_else(|| format!("legacy-{seq}"));
+                let key = approval_id
+                    .clone()
+                    .unwrap_or_else(|| format!("legacy-{seq}"));
                 if !open.iter().any(|(known, _)| *known == key) {
                     open.push((key, *ts));
                 }
@@ -625,7 +642,8 @@ fn waiting_since(events: &[StructuredSessionEvent]) -> Option<i64> {
                 open.retain(|(known, _)| known != approval_id);
             }
             StructuredSessionEvent::InputRequired { ts, .. } => input = Some(*ts),
-            StructuredSessionEvent::TurnCompleted { .. } | StructuredSessionEvent::UserMessageAccepted { .. } => {
+            StructuredSessionEvent::TurnCompleted { .. }
+            | StructuredSessionEvent::UserMessageAccepted { .. } => {
                 open.clear();
                 input = None;
             }
@@ -639,7 +657,10 @@ fn waiting_since(events: &[StructuredSessionEvent]) -> Option<i64> {
     open.iter().map(|(_, ts)| *ts).chain(input).min()
 }
 
-pub(crate) fn worker_activity(snapshot: &StructuredSessionSnapshot, started_at: Option<i64>) -> Activity {
+pub(crate) fn worker_activity(
+    snapshot: &StructuredSessionSnapshot,
+    started_at: Option<i64>,
+) -> Activity {
     let latest = snapshot.events.last().and_then(event_time);
     let last_at = match (latest, started_at) {
         (Some(latest), Some(started)) => Some(latest.max(started)),
@@ -659,12 +680,18 @@ pub(crate) fn worker_activity(snapshot: &StructuredSessionSnapshot, started_at: 
 /// Why a working task has to be stopped now, if it does. A worker waiting for the user's approval
 /// is not idle, so only the total limit applies to it. Tasks without a start time (saved before
 /// the deadlines existed) have no deadline.
-pub(crate) fn deadline_reason(started_at: Option<i64>, activity: &Activity, now: i64) -> Option<&'static str> {
+pub(crate) fn deadline_reason(
+    started_at: Option<i64>,
+    activity: &Activity,
+    now: i64,
+) -> Option<&'static str> {
     let started = started_at?;
     if now - started >= TOTAL_LIMIT_MS {
         return Some(TOTAL_TIMEOUT);
     }
-    if activity.approval_since.is_none() && now - activity.last_at.unwrap_or(started) >= IDLE_LIMIT_MS {
+    if activity.approval_since.is_none()
+        && now - activity.last_at.unwrap_or(started) >= IDLE_LIMIT_MS
+    {
         return Some(IDLE_TIMEOUT);
     }
     None

@@ -357,16 +357,21 @@ impl Coordinator {
         let _control = handle.control.lock().await;
         let (abandoned, lead_cwd, repository) = {
             let run = handle.run.lock().await;
-            let abandoned = run
-                .clone()
-                .retry(index)
-                .map_err(Failure::Conflict)?;
+            let abandoned = run.clone().retry(index).map_err(Failure::Conflict)?;
             (abandoned, run.lead_cwd.clone(), run.repository.clone())
         };
         // The new attempt gets its own worktree. The old one goes only if nothing is in it.
         let leftover = match (abandoned, repository) {
             (Some(tree), Some(repository)) => {
-                match git::discard_unused_worktree(&self.data_dir, owner, &lead_cwd, &repository, &tree).await {
+                match git::discard_unused_worktree(
+                    &self.data_dir,
+                    owner,
+                    &lead_cwd,
+                    &repository,
+                    &tree,
+                )
+                .await
+                {
                     git::Disposition::Removed => None,
                     git::Disposition::Kept => Some(run::Leftover {
                         task: index,
@@ -410,12 +415,15 @@ impl Coordinator {
                         {
                             task.state = TaskState::Working;
                             task.error = None;
+                            run.unskip_dependents(index);
                         }
                     })
                     .await
                     .map_err(Failure::Internal)?;
                     handle.notify.notify_one();
-                    return Err(Failure::Conflict(format!("Could not stop the worker: {error}")));
+                    return Err(Failure::Conflict(format!(
+                        "Could not stop the worker: {error}"
+                    )));
                 }
             }
         }
@@ -423,7 +431,11 @@ impl Coordinator {
     }
 
     /// Stops every running worker and skips what never started. No report goes to the lead.
-    pub(crate) async fn stop_run(self: &Arc<Self>, owner: &str, id: &str) -> Result<Value, Failure> {
+    pub(crate) async fn stop_run(
+        self: &Arc<Self>,
+        owner: &str,
+        id: &str,
+    ) -> Result<Value, Failure> {
         let handle = self.handle_for(owner, id).await?;
         let _control = handle.control.lock().await;
         let (workers, run) = self.apply(&handle, Run::stop_all).await?;
@@ -449,7 +461,11 @@ impl Coordinator {
     }
 
     /// Carries on a run that stopped after its steps kept failing.
-    pub(crate) async fn restart_run(self: &Arc<Self>, owner: &str, id: &str) -> Result<Value, Failure> {
+    pub(crate) async fn restart_run(
+        self: &Arc<Self>,
+        owner: &str,
+        id: &str,
+    ) -> Result<Value, Failure> {
         let handle = self.handle_for(owner, id).await?;
         let _control = handle.control.lock().await;
         let (_, run) = self.apply(&handle, Run::resume_failed).await?;
@@ -606,7 +622,9 @@ impl Coordinator {
         cause: run::SkipCause,
     ) -> Result<(), String> {
         self.update(handle, |run| {
-            for &index in indices {
+            // The plan was made from an earlier read: a stop that was undone since must not skip.
+            let still = run.skip_plan().map(|(now, _)| now).unwrap_or_default();
+            for &index in indices.iter().filter(|index| still.contains(index)) {
                 let task = &mut run.tasks[index];
                 if task.state == TaskState::Waiting {
                     task.state = TaskState::Skipped;
@@ -816,7 +834,9 @@ impl Coordinator {
                 Some(worker) => self.host.session(&current.owner, worker).await?,
                 None => None,
             };
-            let outcome = snapshot.as_ref().map_or(Outcome::Failed, run::worker_outcome);
+            let outcome = snapshot
+                .as_ref()
+                .map_or(Outcome::Failed, run::worker_outcome);
             let restarted = interrupted.remove(&index);
             if outcome != Outcome::Working {
                 outcomes.push((index, outcome, restarted));
@@ -841,7 +861,9 @@ impl Coordinator {
             // A stop from the user may have landed since `current` was read: only working tasks change.
             for (index, outcome, restarted) in outcomes {
                 let task = &mut run.tasks[index];
-                if task.state != TaskState::Working || task.worker_id != current.tasks[index].worker_id {
+                if task.state != TaskState::Working
+                    || task.worker_id != current.tasks[index].worker_id
+                {
                     continue;
                 }
                 match outcome {
@@ -864,7 +886,9 @@ impl Coordinator {
             }
             for (index, reason) in expired {
                 let task = &mut run.tasks[index];
-                if task.state == TaskState::Working && task.worker_id == current.tasks[index].worker_id {
+                if task.state == TaskState::Working
+                    && task.worker_id == current.tasks[index].worker_id
+                {
                     task.state = TaskState::Failed;
                     task.error = Some(reason.into());
                 }
@@ -889,8 +913,14 @@ impl Coordinator {
             .unwrap_or_else(git::MergeOutcome::Refused);
         match outcome {
             git::MergeOutcome::Merged => {
-                self.update(handle, |run| run.tasks[index].merge = MergeState::Merged)
-                    .await?;
+                self.update(handle, |run| {
+                    // A stop that landed during the merge may have left a "not merged" note.
+                    run.tasks[index].merge = MergeState::Merged;
+                    run.tasks[index].merge_note = None;
+                    let prefix = format!("{label}: ");
+                    run.attention.retain(|note| !note.starts_with(&prefix));
+                })
+                .await?;
                 git::remove_worktree(&self.data_dir, &current.owner, &current.lead_cwd, tree.id)
                     .await;
                 Ok(())
