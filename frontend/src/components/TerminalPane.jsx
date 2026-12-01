@@ -50,6 +50,7 @@ import { registerIdeasPad } from '../utils/ideasPadRequests';
 import { buildOrchestraViewProps } from '../utils/orchestraViewProps';
 import { OrchestraWorkerWatch } from './OrchestraWorkerWatch';
 import { useOrchestraTeam } from '../hooks/useOrchestraTeam';
+import { useOrchestraThreadTeam } from '../hooks/useOrchestraThreadTeam';
 import { apiFetch } from '../utils/api';
 import { notifyAgent } from '../utils/agentNotifications';
 import { loadStash, stashDraft, takeStashed } from '../utils/draftStash';
@@ -353,11 +354,15 @@ const TerminalPaneContent = function TerminalPaneContent({
     failures: orchestraTeam.failures, notice: orchestraTeam.notice, onApproveWorker: orchestraTeam.approveWorker, onRetryWorker: orchestraTeam.retryWorker, onOpenWorker: selectSession,
   } : null), [orchestraTeam.team, orchestraTeam.workers, orchestraTeam.snapshots, orchestraTeam.states, orchestraTeam.failures, orchestraTeam.notice,
     orchestraTeam.approveWorker, orchestraTeam.retryWorker, selectSession]);
+  // What the thread's team will be for the next message: the one set up on the canvas before Start, else its history's.
+  const threadTeam = useOrchestraThreadTeam(pane.sessionId, orchestraTeam.team);
+  const orchestraTeamEdit = useMemo(() => ({ team: threadTeam.team, members: threadTeam.members, agents: leadCatalog, onChange: threadTeam.setMembers }),
+    [threadTeam.team, threadTeam.members, threadTeam.setMembers, leadCatalog]);
   const sendOrchestraReply = useCallback(async (text) => {
-    const result = await structuredSendMessage(withOrchestraInstructions(text, { team: orchestraTeam.team || undefined }));
+    const result = await structuredSendMessage(withOrchestraInstructions(text, { team: threadTeam.team || undefined }));
     if (result?.completion) await result.completion;
     if (result?.accepted !== true) throw new Error('Orchestra did not get that. Try again.');
-  }, [structuredSendMessage, orchestraTeam.team]);
+  }, [structuredSendMessage, threadTeam.team]);
   const orchestraWatchesTasks = orchestraActive && Boolean(sessionCwd) && orchestraGraph.steps.some(step => step.kind === 'branch' && step.source === 'background' && step.tasks.some(task => task.status === 'running'));
   useEffect(() => {
     if (!orchestraWatchesTasks) return undefined;
@@ -792,7 +797,7 @@ const TerminalPaneContent = function TerminalPaneContent({
       sendMessage: structuredSendMessage, connectionState: structuredConnectionState,
       historyOnly: structuredHistoryOnly, requiresCleanup: structuredRequiresCleanup,
     },
-    orchestra: { active: orchestraActive, step: orchestraStep, team: orchestraTeam.team },
+    orchestra: { active: orchestraActive, step: orchestraStep, team: threadTeam.team },
     clearOrchestraStep: () => setOrchestraStep(null),
     serverQueue, nativeQueue, queuedMessages, queueError,
     attachments: { items: composerAttachments, setItems: setComposerAttachments, draftError: attachmentDraftError, validate: validateAttachmentDraft, dispatch: dispatchWithAttachmentDraft },
@@ -1417,7 +1422,7 @@ const TerminalPaneContent = function TerminalPaneContent({
                     sessionInputAllowed, agentExecutionAllowed, isCodexSession, isClaudeChat,
                     onSend: sendOrchestraReply, selectedStep: orchestraStep, onSelectStep: setOrchestraStep,
                     onFileClick: isActive && onRevealProjectFile ? target => onRevealProjectFile({ ...target, paneId: pane.id, desktopId: currentDesktopId }) : undefined,
-                    team: orchestraTeamView, modelLabel: orchestraModelLabel, sharedFolder: threadGit.notRepository === true,
+                    team: orchestraTeamView, teamEdit: orchestraTeamEdit, modelLabel: orchestraModelLabel, sharedFolder: threadGit.notRepository === true,
                   })} />
                   </ErrorBoundary>
                   <LazyOrchestraIdeasPanel

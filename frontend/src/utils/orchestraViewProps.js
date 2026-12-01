@@ -1,6 +1,6 @@
 export function buildOrchestraViewProps({
   sessionId, session, graph, structured, sessionInputAllowed, agentExecutionAllowed,
-  isCodexSession, isClaudeChat, onSend, selectedStep, onSelectStep, workspacePath, onFileClick, team, modelLabel, sharedFolder,
+  isCodexSession, isClaudeChat, onSend, selectedStep, onSelectStep, workspacePath, onFileClick, team, teamEdit, modelLabel, sharedFolder,
 }) {
   return {
     sessionId,
@@ -23,5 +23,6 @@ export function buildOrchestraViewProps({
     workspacePath,
     onFileClick,
     team,
+    ...(teamEdit ? { teamEdit } : {}),
   };
 }

@@ -18,6 +18,7 @@ const FIXTURE = `
   import { OrchestraView } from './src/components/OrchestraView';
   import { buildOrchestraGraph } from './src/utils/orchestraGraph';
   import { TEAM_START_TEXT, normalizeTeam, teamResultsText } from './src/utils/orchestraTeam';
+  import { useOrchestraThreadTeam } from './src/hooks/useOrchestraThreadTeam';
   const card = value => '\`\`\`orchestra\\n' + JSON.stringify(value) + '\\n\`\`\`';
   const members = normalizeTeam({ members: [
     { role: 'builder', agentId: 'codex', model: 'gpt-6-astra', label: 'Codex · gpt-6-astra' },
@@ -79,13 +80,25 @@ const FIXTURE = `
     w3: { state: 'working', activity: 'Checking contrast…', reply: '', steps: 2, log: log('Listed the thread rows', 'Read the colour tokens') },
     w4: done10('Find bar closes on Escape.'),
     w5: { state: 'working', activity: 'Reading OrchestraView.jsx…', reply: '', steps: 1, log: log('Searched the scroll hook') } }) };
+  const catalog = [
+    { id: 'claude', label: 'Claude Code', runtime: 'claude', available: true, capabilities: { structured: true }, models: [{ id: 'sonnet', label: 'Sonnet 5.5' }, { id: 'opus', label: 'Opus 5.5' }, { id: 'haiku', label: 'Haiku 5.5' }] },
+    { id: 'codex', label: 'Codex', runtime: 'codex', available: true, capabilities: { structured: true }, models: [{ id: 'gpt-6-astra', label: 'GPT 6.2' }, { id: 'gpt-6-mini', label: 'GPT 6 Mini with a long descriptive name' }] },
+    { id: 'kimi', label: 'Kimi', runtime: 'kimi', available: true, capabilities: { structured: true }, models: [{ id: 'kimi-k3', label: 'K3' }] },
+  ];
+  const noAgent = list => list.map(({ title, brief, parallel }) => ({ title, brief, parallel }));
+  scenarios.noTeam = { messages: [request, plan(noAgent(wide))], history: null, edit: true, interactive: true };
+  scenarios.teamEdit = { messages: [request, plan(base)], history: members, edit: true, interactive: true };
+  scenarios.tenEdit = { messages: [request, plan(tenTasks(false))], history: members10, edit: true, interactive: true };
   const query = new URLSearchParams(location.search);
   const [name = 'proposed', pane] = location.hash.slice(1).split('@');
   const scenario = scenarios[name];
   const { steps, flow } = buildOrchestraGraph({ messages: scenario.messages });
   function Harness() {
+    const history = scenario.edit && scenario.history ? normalizeTeam({ members: scenario.history }) : null;
+    const thread = useOrchestraThreadTeam('ss-fixture', history);
+    const teamEdit = scenario.edit ? { team: thread.team, members: thread.members, agents: catalog, onChange: thread.setMembers } : undefined;
     const [selected, setSelected] = useState(query.has('sel') ? { key: 'p1:task:' + query.get('sel'), label: 'Task ' + (Number(query.get('sel')) + 1) } : null);
-    return <OrchestraView steps={steps} flow={flow} model="claude-sonnet-4-6" modelLabel={query.has('plainlead') ? '' : 'Claude Code · Sonnet 4.6'} isStreaming={Boolean(scenario.isStreaming)} team={scenario.team} onSend={scenario.interactive ? async () => {} : undefined}
+    return <OrchestraView steps={steps} flow={flow} model="claude-sonnet-4-6" modelLabel={query.has('plainlead') ? '' : 'Claude Code · Sonnet 4.6'} isStreaming={Boolean(scenario.isStreaming)} team={scenario.edit ? (history ? { members: history.members } : null) : scenario.team} teamEdit={teamEdit} onSend={scenario.interactive ? async () => {} : undefined}
       selectedKey={selected?.key ?? null} onSelect={value => { (window.__log ||= []).push(['select', value]); setSelected(value); }} />;
   }
   createRoot(document.getElementById('root')).render(
@@ -116,13 +129,16 @@ afterAll(async () => {
   if (server) await new Promise(resolve => server.close(resolve));
 });
 
-async function open(scenario, width, { theme = 'dark', touch = false, height = 900, pane = 0, select = null } = {}) {
+async function open(scenario, width, { theme = 'dark', touch = false, height = 900, pane = 0, select = null, act = '', task = 2 } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, ...(touch ? { hasTouch: true, isMobile: true } : {}) });
   await context.addInitScript(mode => { localStorage.setItem('theme', mode); }, theme);
   const page = await context.newPage();
   await page.goto(`${origin}/${select === null ? '' : `?sel=${select}`}#${scenario}${pane ? `@${pane}` : ''}`);
   await page.evaluate(mode => document.documentElement.setAttribute('data-theme', mode), theme);
   await page.locator('.orc-tree-task').first().waitFor();
+  if (act === 'team' || act === 'picker') await page.getByRole('button', { name: /^(Team, \d+ members?|Add a team)$/ }).click();
+  if (act === 'picker') await page.getByRole('button', { name: 'Add a builder' }).click();
+  if (act === 'menu') await page.getByRole('combobox', { name: `Agent for task ${task}` }).click();
   return { context, page };
 }
 
@@ -131,7 +147,7 @@ const fits = page => page.evaluate(() => {
   const inner = document.querySelector('.orc-inner').getBoundingClientRect();
   const view = document.querySelector('.orchestra-view');
   const docked = document.querySelector('.orc-pane');
-  const outside = [...document.querySelectorAll('.orc-tree-task, .orc-say, .orc-fork, .orc-card, .orc-node, .orc-detail, .orc-progress, .orc-modes')].filter(node => !docked?.contains(node)).flatMap(node => {
+  const outside = [...document.querySelectorAll('.orc-tree-task, .orc-say, .orc-fork, .orc-card, .orc-node, .orc-detail, .orc-progress, .orc-modes, .orc-team-panel, .orc-team-btn, .orc-model-list, .orc-model-trigger, .composer-picker-menu, .orc-hint')].filter(node => !docked?.contains(node)).flatMap(node => {
     const box = node.getBoundingClientRect();
     return box.left < inner.left - 0.5 || box.right > inner.right + 0.5 ? [`${node.className}: ${Math.round(box.left)}–${Math.round(box.right)} outside ${Math.round(inner.left)}–${Math.round(inner.right)}`] : [];
   });
@@ -174,6 +190,82 @@ describe('Orchestra task panels in a real browser', () => {
     expect(overflowing).toEqual([]);
   }, 420000);
 
+  it('never runs past the canvas with the team control or a task menu open, at any pane width', async () => {
+    const overflowing = [];
+    for (const [scenario, act, task] of [['noTeam', 'team'], ['noTeam', 'menu', 2], ['teamEdit', 'picker'], ['teamEdit', 'menu', 1], ['tenEdit', 'picker'], ['tenEdit', 'menu', 5], ['tenEdit', 'menu', 10]]) {
+      for (let width = 360; width <= 1300; width += 40) {
+        const { context, page } = await open(scenario, width, { touch: width < 500, act, task });
+        try {
+          const result = await fits(page);
+          if (result.outside.length || result.clipped.length || result.sideways) overflowing.push({ scenario, act, width, ...result });
+        } finally { await context.close(); }
+      }
+    }
+    expect(overflowing).toEqual([]);
+  }, 600000);
+
+  it('shows a task menu with the lead, a divider and every model when there is no team, and a team menu with its members first', async () => {
+    const bare = await open('noTeam', 880, { act: 'menu', task: 1 });
+    const teamed = await open('teamEdit', 880, { act: 'menu', task: 1 });
+    try {
+      const shape = page => page.locator('.orc-model-list').evaluate(list => ({
+        groups: [...list.querySelectorAll('[role="group"]')].map(group => group.getAttribute('aria-label')),
+        options: [...list.querySelectorAll('[role="option"]')].map(option => option.getAttribute('aria-label')),
+        divider: list.querySelectorAll('.orc-model-divider').length,
+      }));
+      expect([await shape(bare.page), await shape(teamed.page)]).toEqual([
+        { groups: ['Lead', 'Other models'], divider: 1, options: ['Lead does it', 'Add Claude Code · Sonnet 5.5 to the team', 'Add Claude Code · Opus 5.5 to the team', 'Add Claude Code · Haiku 5.5 to the team', 'Add Codex · GPT 6.2 to the team', 'Add Codex · GPT 6 Mini with a long descriptive name to the team', 'Add Kimi · K3 to the team'] },
+        { groups: ['Team', 'Other models'], divider: 1, options: ['builder-1 · Codex · gpt-6-astra', 'builder-2 · Claude · Sonnet 5.5', 'reviewer · Claude · Sonnet 5.5', 'Add Claude Code · Opus 5.5 to the team', 'Add Claude Code · Haiku 5.5 to the team', 'Add Codex · GPT 6 Mini with a long descriptive name to the team', 'Add Kimi · K3 to the team'] },
+      ]);
+    } finally { await bare.context.close(); await teamed.context.close(); }
+  }, 60000);
+
+  it('gives a task a model from the menu and changes its header at once, across the team control and the plan', async () => {
+    const { context, page } = await open('noTeam', 880, { act: 'menu', task: 2 });
+    try {
+      await page.locator('[role="option"]').filter({ hasText: 'Opus 5.5' }).click();
+      const state = async () => ({
+        headers: await page.locator('.orc-tree-agent .orc-agent').allTextContents(),
+        team: await page.locator('.orc-team-btn > span:last-child').textContent(),
+        squares: await page.locator('.orc-team-btn .orc-sq').count(),
+        note: await page.locator('.orc-hint[role="status"]').textContent(),
+        focus: await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+      });
+      expect(await state()).toEqual({
+        headers: ['Claude Code · Opus 5.5', 'Claude Code · Opus 5.5', 'Claude Code · Opus 5.5', 'Claude Code · Opus 5.5'], team: 'Team · 1', squares: 1,
+        note: 'A team runs the whole plan, so the other tasks go to Claude Code · Opus 5.5 too until you pick another model for them.', focus: 'Agent for task 2',
+      });
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('keeps 44px targets for the team control, the task menu and the team picker on a phone', async () => {
+    const team = await open('teamEdit', 390, { touch: true, act: 'picker' });
+    const menu = await open('teamEdit', 390, { touch: true, act: 'menu', task: 1 });
+    try {
+      const small = (page, selector) => page.locator(selector).evaluateAll(nodes => nodes
+        .map(node => ({ label: node.getAttribute('aria-label') || node.textContent, height: Math.round(node.getBoundingClientRect().height), width: Math.round(node.getBoundingClientRect().width) }))
+        .filter(box => box.height < 43.5 || box.width < 43.5));
+      expect([
+        await small(team.page, '.orc-team-btn, .orc-team-panel .orchestra-team-chip button, .orc-team-panel .composer-picker-trigger, .orc-team-panel .composer-picker-menu button'),
+        await small(menu.page, '.orc-model-trigger, .orc-model-option'),
+      ]).toEqual([[], []]);
+    } finally { await team.context.close(); await menu.context.close(); }
+  }, 60000);
+
+  it('opens the menu and picks a model from the keyboard', async () => {
+    const { context, page } = await open('teamEdit', 880);
+    try {
+      const trigger = page.getByRole('combobox', { name: 'Agent for task 1' });
+      await trigger.focus();
+      await page.keyboard.press('ArrowDown');
+      const first = await page.evaluate(() => document.activeElement?.getAttribute('data-value'));
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('Enter');
+      expect({ first, value: await trigger.getAttribute('data-value'), closed: await page.locator('.orc-model-list').count(), focus: await page.evaluate(() => document.activeElement?.getAttribute('aria-label')) })
+        .toEqual({ first: 'builder-2', value: 'reviewer', closed: 0, focus: 'Agent for task 1' });
+    } finally { await context.close(); }
+  }, 60000);
+
   it.each([880, 520, 400])('keeps every box inside a %ipx pane in a wide window', async pane => {
     for (const scenario of ['proposed', 'wideProposed', 'running', 'wide', 'tenProposed', 'tenRunning']) {
       const { context, page } = await open(scenario, 1400, { pane });
@@ -189,7 +281,8 @@ describe('Orchestra task panels in a real browser', () => {
     try {
       const { page } = proposed;
       await page.getByRole('button', { name: 'Run task 1 in parallel' }).click();
-      await page.getByRole('combobox', { name: 'Agent for task 1' }).selectOption('builder-2');
+      await page.getByRole('combobox', { name: 'Agent for task 1' }).click();
+      await page.locator('[role="option"][data-value="builder-2"]').click();
       await page.getByRole('button', { name: 'Edit task 1' }).click();
       const title = page.getByRole('textbox', { name: 'Task 1 title' });
       await title.fill('Inspect the app');
@@ -197,7 +290,7 @@ describe('Orchestra task panels in a real browser', () => {
       await page.mouse.click(box.x + 20, box.y + 6);
       expect({
         parallel: await page.getByRole('button', { name: 'Run task 1 in parallel' }).getAttribute('aria-pressed'),
-        agent: await page.getByRole('combobox', { name: 'Agent for task 1' }).inputValue(),
+        agent: await page.getByRole('combobox', { name: 'Agent for task 1' }).getAttribute('data-value'),
         title: await title.inputValue(),
         selected: (await page.evaluate(() => window.__log)).at(-1),
       }).toEqual({ parallel: 'false', agent: 'builder-2', title: 'Inspect the app', selected: ['select', { key: expect.stringMatching(/:task:1$/), label: 'Task 2 · Review relevant UI code and conventions' }] });
@@ -225,7 +318,7 @@ describe('Orchestra task panels in a real browser', () => {
   it('keeps 44px targets for the task controls on a phone', async () => {
     const { context, page } = await open('wideProposed', 390, { touch: true });
     try {
-      const small = await page.locator('.orc-tree-task .orc-chip, .orc-tree-task .orc-select, .orc-tree-task .orc-link-btn, .orc-plan-actions .orc-btn').evaluateAll(nodes => nodes
+      const small = await page.locator('.orc-tree-task .orc-chip, .orc-tree-task .orc-model-trigger, .orc-tree-task .orc-link-btn, .orc-plan-actions .orc-btn').evaluateAll(nodes => nodes
         .map(node => ({ label: node.getAttribute('aria-label') || node.textContent, height: node.getBoundingClientRect().height, width: node.getBoundingClientRect().width }))
         .filter(box => box.height < 43.5 || box.width < 43.5));
       expect(small).toEqual([]);
@@ -394,6 +487,19 @@ describe('Orchestra task panels in a real browser', () => {
     try { await shoot(running.page, `${shotsDir}/board-running-${width}-${theme}.png`); } finally { await running.context.close(); }
     const detail = await open('tenRunning', width, { ...options, select: 2 });
     try { await shoot(detail.page, `${shotsDir}/board-detail-${width}-${theme}.png`); } finally { await detail.context.close(); }
+  }, 120000);
+
+  it.each([[1100, 'dark'], [390, 'dark']])('saves team screenshots at %ipx (%s)', async (width, theme) => {
+    if (!shotsDir) return;
+    const options = { theme, touch: width < 500, height: 900 };
+    const bare = await open('noTeam', width, options);
+    try { await shoot(bare.page, `${shotsDir}/team-no-team-${width}-${theme}.png`); } finally { await bare.context.close(); }
+    const team = await open('teamEdit', width, { ...options, act: 'picker' });
+    try { await shoot(team.page, `${shotsDir}/team-control-open-${width}-${theme}.png`); } finally { await team.context.close(); }
+    const menu = await open('noTeam', width, { ...options, act: 'menu', task: 2 });
+    try { await shoot(menu.page, `${shotsDir}/team-task-menu-${width}-${theme}.png`); } finally { await menu.context.close(); }
+    const teamMenu = await open('teamEdit', width, { ...options, act: 'menu', task: 1 });
+    try { await shoot(teamMenu.page, `${shotsDir}/team-task-menu-with-team-${width}-${theme}.png`); } finally { await teamMenu.context.close(); }
   }, 120000);
 
   it.each([[880, 'dark'], [880, 'light'], [390, 'dark']])('screenshots at %ipx (%s)', async (width, theme) => {
