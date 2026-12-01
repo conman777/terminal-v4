@@ -1361,6 +1361,26 @@ it('disables agent question decisions while a browser decision is in flight', ()
   expect(onApprove).not.toHaveBeenCalled();
 });
 
+it('says how many approvals are waiting and offers to allow all edits for an edit tool', () => {
+  const pendingApproval = { approvalId: 'edit-1', toolName: 'Edit', toolInput: { file_path: '/work/a.txt' }, description: 'Edit a file?' };
+  render(<DesktopConversationView {...buildProps({ mode: 'structured', pendingApproval, pendingApprovalCount: 3, onApprove: vi.fn(), allowApprovalForSession: true, exactSessionAllow: true })} />);
+  expect([screen.getByText(/^Waiting for approval · 1 of 3$/).textContent, !!screen.queryByRole('button', { name: 'Allow all edits for this chat' })]).toEqual(['Waiting for approval · 1 of 3', true]);
+});
+
+it('does not number a single waiting approval', () => {
+  const pendingApproval = { approvalId: 'edit-2', toolName: 'Edit', toolInput: { file_path: '/work/a.txt' } };
+  render(<DesktopConversationView {...buildProps({ mode: 'structured', pendingApproval, pendingApprovalCount: 1, onApprove: vi.fn() })} />);
+  expect(screen.queryByText(/1 of /)).not.toBeInTheDocument();
+});
+
+it('says exactly which command a Claude chat remembers', () => {
+  const onApprove = vi.fn();
+  const pendingApproval = { approvalId: 'run-2', toolName: 'Bash', toolInput: { command: 'npm test' }, description: 'Run the tests?' };
+  render(<DesktopConversationView {...buildProps({ mode: 'structured', pendingApproval, onApprove, allowApprovalForSession: true, exactSessionAllow: true })} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Allow this exact command for this chat' }));
+  expect(onApprove.mock.calls).toEqual([[true, pendingApproval, undefined, { forSession: true }]]);
+});
+
 it('offers to allow an action for the rest of the session where the agent supports it', () => {
   const onApprove = vi.fn();
   const pendingApproval = { approvalId: 'run-1', toolName: 'run_command', toolInput: { command: 'npm test' }, description: 'Run the tests?' };

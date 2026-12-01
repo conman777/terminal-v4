@@ -31,7 +31,7 @@ This catalog describes the active Rust API and web workspace. Provider-backed to
 - **Model Selection**: Switch between Claude models (Sonnet, Opus, Haiku)
 - **Working Directory Control**: Set cwd for each Claude session
 - **Tool Visibility**: View tool calls and responses in structured format
-- **Access modes**: Per-thread Supervised (approve each action, with "Allow for this session"), Auto-edit (default) or Full access, for Claude Code and Codex
+- **Access modes**: Per-thread Supervised (approve each action, with an "allow for this chat" option; Claude remembers the exact command), Auto-edit (default) or Full access, for Claude Code and Codex
 - **Plan mode**: Read-only planning turns with "Implement plan" or "Implement in a new thread"
 - **Questions**: Codex questions appear as answerable cards in the conversation
 - **Per-turn changes**: Files each turn changed, with diffs (stacked or side by side) and line comments that go into your next message

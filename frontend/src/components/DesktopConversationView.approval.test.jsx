@@ -15,7 +15,7 @@ describe('DesktopConversationView browser approvals', () => {
     render(<DesktopConversationView {...props} pendingApproval={pendingApproval} onApprove={vi.fn()} allowApprovalForSession />);
     expect(screen.getByLabelText('Background action review').textContent).toBe(description);
     expect(screen.getByRole('button', { name: 'Approve', exact: true })).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Allow for this session' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /for this chat/ })).not.toBeInTheDocument();
   });
   it('uses the private output review instead of ordinary or session-wide approval', () => {
     const onApprove = vi.fn();
@@ -24,7 +24,7 @@ describe('DesktopConversationView browser approvals', () => {
     expect(screen.getByRole('group', { name: 'Private output review' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Review output' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Allow for this session' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /for this chat/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
     expect(onApprove).toHaveBeenCalledWith(false, pendingApproval);
     rerender(<DesktopConversationView {...props} sessionId="session-1" pendingApproval={pendingApproval} onApprove={onApprove} privateReviewVisible={false} />);

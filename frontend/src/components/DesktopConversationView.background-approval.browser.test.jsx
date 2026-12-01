@@ -60,7 +60,7 @@ describe('background input approval in a browser', () => {
       expect(text).toContain('Command (escaped):\n"read input; printf synthetic"');
       expect(text).toContain('hello\\n');
       expect(await review.evaluate(element => getComputedStyle(element).whiteSpace)).toBe('pre-wrap');
-      expect(await page.getByRole('button', { name: 'Allow for this session' }).count()).toBe(0);
+      expect(await page.getByRole('button', { name: /for this chat/ }).count()).toBe(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
       const approve = page.getByRole('button', { name: 'Approve', exact: true });
       await approve.scrollIntoViewIfNeeded();
@@ -80,7 +80,7 @@ describe('background input approval in a browser', () => {
       await review.waitFor();
       expect(await review.textContent()).toContain('send end-of-file');
       expect(await review.textContent()).toContain('read input; printf synthetic');
-      expect(await page.getByRole('button', { name: 'Allow for this session' }).count()).toBe(0);
+      expect(await page.getByRole('button', { name: /for this chat/ }).count()).toBe(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
       await page.getByRole('button', { name: 'Approve', exact: true }).click();
       expect(await page.locator('output').textContent()).toBe('approved');
@@ -95,7 +95,7 @@ describe('background input approval in a browser', () => {
       const review = page.getByLabel('Background action review');
       await review.waitFor();
       expect(await review.textContent()).toContain('00 ff 80 41');
-      expect(await page.getByRole('button', { name: 'Allow for this session' }).count()).toBe(0);
+      expect(await page.getByRole('button', { name: /for this chat/ }).count()).toBe(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
       await page.getByRole('button', { name: 'Approve', exact: true }).click();
       expect(await page.locator('output').textContent()).toBe('approved');

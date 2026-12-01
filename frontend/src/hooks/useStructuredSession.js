@@ -144,6 +144,18 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   const pendingApprovalRef = useRef(null);
+  const approvalQueueRef = useRef([]);
+  const [approvalQueue, setApprovalQueueState] = useState([]);
+  const setApprovalQueue = useCallback(queue => { approvalQueueRef.current = queue; setApprovalQueueState(queue); }, []);
+  // The oldest unanswered approval stays the one on screen; later ones wait behind it, keyed by approvalId.
+  const promoteNextApproval = useCallback(() => {
+    const [next = null, ...rest] = approvalQueueRef.current;
+    setApprovalQueue(rest);
+    pendingApprovalRef.current = next; setPendingApproval(next);
+  }, [setApprovalQueue]);
+  const dropQueuedApprovals = useCallback(turnId => {
+    setApprovalQueue(turnId === undefined ? [] : approvalQueueRef.current.filter(entry => entry.turnId !== turnId));
+  }, [setApprovalQueue]);
   const approvalStore = useCallback(() => {
     const auth = captureAuthScope(), cache = getEnvironmentCacheScope();
     const expected = auth.userId ? `identity:${encodeURIComponent(new URL(auth.home).origin)}:${encodeURIComponent(auth.userId)}:` : '';
@@ -261,7 +273,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
       case 'session_ended':
         legacySessionRunningRef.current = false;
         setIsStreaming(false); activeTurnRef.current = null;
-        if (!pendingApprovalRef.current?.decisionUncertain && !pendingApprovalRef.current?.decisionUnconfirmed) { pendingApprovalRef.current = null; setPendingApproval(null); }
+        if (!pendingApprovalRef.current?.decisionUncertain && !pendingApprovalRef.current?.decisionUnconfirmed) { pendingApprovalRef.current = null; setPendingApproval(null); dropQueuedApprovals(); }
         updateTools([]);
         break;
       case 'user_message_accepted': {
@@ -307,7 +319,8 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
             updateTools([]);
             if (pendingApprovalRef.current?.turnId === event.turnId && !pendingApprovalRef.current?.decisionUncertain && !pendingApprovalRef.current?.decisionUnconfirmed) {
               pendingApprovalRef.current = null; setPendingApproval(null);
-            }
+              dropQueuedApprovals(event.turnId); promoteNextApproval();
+            } else dropQueuedApprovals(event.turnId);
           }
           if (!isV4) setMessages(previous => previous.map(message => message.turnId === event.turnId ? { ...message, streaming: false } : message));
         }
@@ -404,6 +417,13 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
           pendingApprovalRef.current = enriched; setPendingApproval(enriched);
           break;
         }
+        if (runtime !== 'codex' && approval.approvalId && prior && prior.approvalId && prior.approvalId !== approval.approvalId) {
+          const queue = approvalQueueRef.current;
+          setApprovalQueue(queue.some(entry => entry.approvalId === approval.approvalId)
+            ? queue.map(entry => entry.approvalId === approval.approvalId ? approval : entry)
+            : [...queue, approval]);
+          break;
+        }
         pendingApprovalRef.current = approval;
         setPendingApproval(approval); setApprovalError('');
         break;
@@ -442,6 +462,9 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
         }
         if (event.approvalId && pendingApprovalRef.current?.approvalId === event.approvalId) {
           pendingApprovalRef.current = null; setPendingApproval(null); setApprovalError('');
+          promoteNextApproval();
+        } else if (event.approvalId && approvalQueueRef.current.some(entry => entry.approvalId === event.approvalId)) {
+          setApprovalQueue(approvalQueueRef.current.filter(entry => entry.approvalId !== event.approvalId));
         }
         break;
       case 'status':
@@ -455,7 +478,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
       default:
         break;
     }
-  }, [isV4, hasReceipts, runtime, controlScope, sessionId, approvalStore]);
+  }, [isV4, hasReceipts, runtime, controlScope, sessionId, approvalStore, setApprovalQueue, promoteNextApproval, dropQueuedApprovals]);
 
   useEffect(() => {
     if (!sessionId || !active) return;
@@ -474,7 +497,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
       legacySessionRunningRef.current = false;
       completedTurnsRef.current.clear();
       pendingApprovalRef.current = null;
-      setPendingApproval(null);
+      setPendingApproval(null); setApprovalQueue([]);
       setIsStreaming(false);
     };
     if (socketScopeRef.current !== controlScope) {
@@ -704,7 +727,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
       wsRef.current = null;
       socket?.close();
     };
-  }, [sessionId, active, processEvent, resetControls, controlScope, environmentSignal, reconnectRevision]);
+  }, [sessionId, active, processEvent, resetControls, controlScope, environmentSignal, reconnectRevision, setApprovalQueue]);
 
   useEffect(() => {
     if (windowActive && active && sessionId) void connectRef.current?.();
@@ -969,7 +992,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
           if (!current()) return { accepted: false, stale: true };
           if (!['accepted', 'already_decided'].includes(receipt?.status) || receipt.approvalId !== approval.approvalId || receipt.approved !== approved) throw new Error('Approval decision could not be confirmed for this action. Review the current action before retrying.');
         }
-        if (runtime !== 'codex' && pendingApprovalRef.current === approval) { pendingApprovalRef.current = null; setPendingApproval(null); }
+        if (runtime !== 'codex' && pendingApprovalRef.current === approval) { pendingApprovalRef.current = null; setPendingApproval(null); promoteNextApproval(); }
         return { accepted: true };
       } catch (error) {
         if (!current()) return { accepted: false, stale: true };
@@ -986,7 +1009,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
         }
       }
     },
-    [sessionId, hasReceipts, runtime, controlScope, approvalStore]
+    [sessionId, hasReceipts, runtime, controlScope, approvalStore, promoteNextApproval]
   );
 
   const reviewApproval = useCallback(async expectedApproval => {
@@ -1033,6 +1056,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
     controlState, controlError,
     currentToolCalls,
     pendingApproval,
+    pendingApprovals: useMemo(() => (pendingApproval ? [pendingApproval, ...approvalQueue] : []), [pendingApproval, approvalQueue]),
     isStreaming, requiresCleanup,
     connectionState,
     turnStatus: turnState?.scope === controlScope ? turnState.status : status,

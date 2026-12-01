@@ -322,6 +322,7 @@ function MobileShellContent({
     messages: structuredMessages,
     currentToolCalls: structuredToolCalls,
     pendingApproval,
+    pendingApprovals = [],
     isStreaming: structuredIsStreaming,
     connectionState: structuredConnectionState,
     isHistoryOnly: structuredHistoryOnly,
@@ -800,6 +801,7 @@ function MobileShellContent({
                     structuredMessages={structuredMessages}
                     structuredToolCalls={structuredToolCalls}
                     pendingApproval={pendingApproval}
+                    pendingApprovalCount={pendingApprovals.length}
                     privateReviewVisible={visible}
                     browserApprovals={browserReview.requests}
                     onBrowserApprove={canReviewBrowser ? browserReview.decide : undefined}
@@ -812,6 +814,7 @@ function MobileShellContent({
                     onApprove={agentExecutionAllowed ? structuredApprove : undefined}
                     onReviewApproval={agentExecutionAllowed ? structuredReviewApproval : undefined}
                     allowApprovalForSession={isCodexSession || (isStructuredSession && !isManagedConversation)}
+                    exactSessionAllow={isClaudeChat}
                     onEditMessage={sessionInputAllowed ? handleEditMessage : undefined}
                     onImplementPlan={(isCodexSession || isClaudeChat) && conversationActionsAllowed ? handleImplementPlan : undefined}
                     onImplementPlanInNewThread={(isCodexSession || isClaudeChat) && conversationActionsAllowed && onSubmitPrompt && sessionCwd ? plan => handleStartThread(`Implement this plan:\n\n${plan}`) : undefined}

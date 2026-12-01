@@ -23,6 +23,7 @@ import { parseInteractivePromptSnapshot, parseInteractivePromptEvent } from '../
 import { workspaceKeyboardBlocked } from '../utils/workspaceKeyboardScope';
 import { foldedMessageKey, registerFoldedSearchGroup } from '../utils/foldedConversationSearch';
 import { ProjectFilePreview } from './ProjectFilePreview';
+import { approvalAllowLabel } from '../utils/approvalAllowLabel';
 import { captureAuthScope, isAuthScopeCurrent, subscribeAuth } from '../utils/auth';
 import { getActiveEnvironment, subscribeEnvironment } from '../utils/remoteEnvironments';
 import { environmentAllows } from '../utils/runtimePermissions';
@@ -920,6 +921,7 @@ export function DesktopConversationView({
   structuredMessages = [],
   structuredToolCalls = [],
   pendingApproval = null,
+  pendingApprovalCount = 0,
   browserApprovals = [],
   onBrowserApprove,
   isBrowserApproving = false,
@@ -933,6 +935,7 @@ export function DesktopConversationView({
   allowPromptKeyboardCapture = false,
   workspacePath = '',
   allowApprovalForSession = false,
+  exactSessionAllow = false,
   privateReviewVisible = true,
   filePreviewVisible = true,
   onRevealProjectFile,
@@ -963,6 +966,7 @@ export function DesktopConversationView({
   const openProjectFile = canPreviewFiles ? file => setFilePreview({ sessionId, root: workspacePath, file }) : undefined;
   const turnChanges = useTurnChanges(isStructured ? sessionId : null, isStreaming);
   const approvalInfo = pendingApproval ? getToolDisplayInfo({ tool: pendingApproval.toolName, toolInput: pendingApproval.toolInput }) : null;
+  const allowLabel = pendingApproval ? approvalAllowLabel(pendingApproval, exactSessionAllow) : null;
   const scheduleReview = ['create_schedule', 'manage_schedule'].includes(pendingApproval?.toolName)
     && pendingApproval?.toolInput?.schedule && typeof pendingApproval.toolInput.schedule === 'object';
   const delegationReview = pendingApproval?.toolName === 'delegate_task_background'
@@ -1522,7 +1526,7 @@ export function DesktopConversationView({
             <div className="cc-message cc-assistant">
               <div className="cc-assistant-bubble">
                 <div className={`structured-approval-prompt${approvalInfo.browserTool ? ' structured-browser-approval' : ''}`} role="group" aria-label="Approval required">
-                  <div className="structured-approval-title" role="status">Waiting for approval</div>
+                  <div className="structured-approval-title" role="status">Waiting for approval{pendingApprovalCount > 1 ? ` · 1 of ${pendingApprovalCount}` : ''}</div>
                   {delegationReview ? <>
                     <p className="structured-approval-question">Run a read-only background investigation?</p>
                     <dl className="structured-delegation-fields">
@@ -1571,13 +1575,13 @@ export function DesktopConversationView({
                     >
                       Approve
                     </button>
-                    {allowApprovalForSession && !approvalInfo.browserTool && !pendingApproval.toolName?.startsWith('background_') && <button
+                    {allowApprovalForSession && allowLabel && !approvalInfo.browserTool && !pendingApproval.toolName?.startsWith('background_') && <button
                       type="button"
                       className="desktop-interactive-action secondary"
                       onClick={() => onApprove?.(true, pendingApproval, undefined, { forSession: true })}
                       disabled={!onApprove || isApproving || isBrowserApproving || isInterrupting || requiresCleanup}
                     >
-                      Allow for this session
+                      {allowLabel}
                     </button>}
                     <button
                       type="button"
