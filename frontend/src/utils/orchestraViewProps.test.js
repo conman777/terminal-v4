@@ -19,6 +19,10 @@ describe('buildOrchestraViewProps', () => {
     });
   });
 
+  it('passes the lead\'s friendly model label along only when there is one', () => {
+    expect([buildOrchestraViewProps({ ...base(), modelLabel: 'Claude Code · Sonnet 4.6' }).modelLabel, 'modelLabel' in buildOrchestraViewProps(base())]).toEqual(['Claude Code · Sonnet 4.6', false]);
+  });
+
   it('drops write actions for a read-only viewer and tolerates a missing model or selection', () => {
     const props = buildOrchestraViewProps({ ...base(), session: null, selectedStep: null, sessionInputAllowed: false, agentExecutionAllowed: false, isCodexSession: false });
     expect({ send: props.onSend, select: props.onSelect, approve: props.onApprove, review: props.onReviewApproval, model: props.model, selectedKey: props.selectedKey, session: props.allowApprovalForSession })

@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react';
 import { apiFetch } from '../utils/api';
 import { subscribeCatalogUpdated } from '../utils/catalogEvents';
 
-export function useCatalogAgents() {
+// `enabled` lets a caller that only sometimes needs the catalog skip the request.
+export function useCatalogAgents(enabled = true) {
   const [catalogAgents, setCatalogAgents] = useState(null);
 
   useEffect(() => {
+    if (!enabled) return undefined;
     let controller = null;
     const load = () => {
       controller?.abort();
@@ -19,7 +21,7 @@ export function useCatalogAgents() {
     load();
     const unsubscribe = subscribeCatalogUpdated(load);
     return () => { unsubscribe(); controller?.abort(); };
-  }, []);
+  }, [enabled]);
 
   return catalogAgents;
 }
