@@ -16,6 +16,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let agent = arguments
         .first()
         .is_some_and(|argument| argument == "agent");
+    #[cfg(unix)]
+    if arguments
+        .first()
+        .is_some_and(|argument| argument == "rebind-identity")
+    {
+        std::process::exit(terminal_v4_api::rebind::run(
+            &arguments[1..],
+            &AppConfig::from_env().data_dir,
+        ));
+    }
     let mut config = AppConfig::from_env();
     if !agent {
         config.jwt_secret = terminal_v4_api::server_secrets::resolve_jwt_secret(&config.data_dir)?;
@@ -54,6 +64,9 @@ async fn serve(config: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     config.validate_runtime()?;
+    // Held until this process exits: it is what lets `rebind-identity` and a second server see this one.
+    #[cfg(unix)]
+    let _instance_lock = terminal_v4_api::rebind::hold_instance_lock(&config.data_dir)?;
     let state = ApiState::new_runtime(config.clone())?;
     #[cfg(all(unix, feature = "supervised-input-preview"))]
     if std::env::var("TERMINAL_V4_SUPERVISED_INPUT_FIXTURE").as_deref() == Ok("1") {

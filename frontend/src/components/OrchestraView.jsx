@@ -4,11 +4,12 @@ import { LightweightMarkdown } from './LightweightMarkdown';
 import { OrchestraMark } from './OrchestraMark';
 import { orchestraAnswerText } from '../utils/orchestraCards';
 import { PLAN_ACCEPTED_TEXT, PLAN_CHANGE_PREFIX, RESULT_REVISE_PREFIX, planTasks, withPlanEdits } from '../utils/orchestraGraph';
-import { IN_THREAD_BUILDER_LIMIT, TEAM_START_TEXT, addBuilderFor, memberFor, normalizeTeam, pinAgents, reassignAgents, sameTeam } from '../utils/orchestraTeam';
+import { TEAM_START_TEXT, addBuilderFor, inThreadBuilderLimit, memberFor, normalizeTeam, pinAgents, reassignAgents, sameTeam } from '../utils/orchestraTeam';
 import { RUN_MODES, canvasDocks, progressSummary, runModeFlags, taskCounts, waveLayout } from '../utils/orchestraBoard';
 import { modelAppearance, taskSegments } from '../utils/orchestraAppearance';
 import { useConversationScroll } from '../hooks/useConversationScroll';
 import { useThreadLinkCopy } from '../hooks/useThreadLinkCopy';
+import { EIGHT_BUILDERS_API_LEVEL, useServerSupports } from '../utils/serverCapabilities';
 import { AgentQuestionCard } from './AgentQuestionCard';
 import { teamModelOptions } from './OrchestraTeamPicker';
 import { PrivateOutputReview } from './PrivateOutputReview';
@@ -813,6 +814,7 @@ const reassignDraft = (draft, from, to) => {
 // the team the user can change right here before Start (see useOrchestraThreadTeam); the start message
 // carries it, and the server reads it from there.
 function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, workspacePath, onFileClick, team = null, teamEdit = null, model = '', modelLabel = '', sharedFolder = false }) {
+  const builderLimit = inThreadBuilderLimit(useServerSupports(EIGHT_BUILDERS_API_LEVEL));
   const editable = active && Boolean(onSend);
   const editTeam = teamEdit ? teamEdit.team : team;
   const planTeam = editable ? editTeam : team;
@@ -887,8 +889,8 @@ function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, wo
   // Adds a model to the team as a builder (or finds it there) and gives back its member name, or null
   // when the team is full.
   const addBuilder = option => {
-    const added = addBuilderFor(teamEdit.members, option, IN_THREAD_BUILDER_LIMIT);
-    if (added.limit) { setNotice(`A team can have up to ${IN_THREAD_BUILDER_LIMIT} builders here. Remove one to add another.`); return null; }
+    const added = addBuilderFor(teamEdit.members, option, builderLimit);
+    if (added.limit) { setNotice(`A team can have up to ${builderLimit} builders here. Remove one to add another.`); return null; }
     if (added.members !== teamEdit.members) teamEdit.onChange(added.members);
     return added.name;
   };
@@ -949,7 +951,7 @@ function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, wo
     : planTeam ? task => { const member = memberFor(planTeam, task, task.index); return { agent: member.label, member }; } : null;
   const modelsRow = editable && teamEdit
     ? <ModelsRow builders={builders} reviewer={planTeam?.members.find(member => member.role === 'reviewer') || null} counts={counts} addOptions={others} reviewerOptions={allOptions}
-      canAdd={builders.length < IN_THREAD_BUILDER_LIMIT} onAdd={addModel}
+      canAdd={builders.length < builderLimit} onAdd={addModel}
       onRemove={removeModel}
       onReviewer={option => applyTeamMembers([...builders, ...(option ? [{ role: 'reviewer', agentId: option.agentId, model: option.model, label: option.label }] : [])])} />
     : null;

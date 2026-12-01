@@ -1,8 +1,10 @@
+import { checkServerInfo, resetServerCapabilitiesForTests } from './serverCapabilities';
 import { describe, expect, it } from 'vitest';
 import {
   MAX_TEAM_BUILDERS,
   TEAM_RESULTS_PREFIX,
   IN_THREAD_BUILDER_LIMIT,
+  inThreadBuilderLimit,
   addBuilderFor,
   pinAgents,
   reassignAgents,
@@ -254,5 +256,24 @@ describe('IN_THREAD_BUILDER_LIMIT', () => {
   it('is what addBuilderFor stops at when given as the limit', () => {
     const full = Array.from({ length: IN_THREAD_BUILDER_LIMIT }, (_, index) => ({ role: 'builder', agentId: 'codex', model: `m${index}`, label: `M${index}` }));
     expect([addBuilderFor(full, { agentId: 'claude', model: 'opus', label: 'Opus' }, IN_THREAD_BUILDER_LIMIT).limit, addBuilderFor(full, { agentId: 'claude', model: 'opus', label: 'Opus' }).limit]).toEqual([true, false]);
+  });
+});
+
+describe('inThreadBuilderLimit', () => {
+  it('is 4 for a server that does not report the 8-builder API level, 8 for one that does', () => {
+    expect([inThreadBuilderLimit(false), inThreadBuilderLimit(true)]).toEqual([4, 8]);
+  });
+
+  it('follows what the server reports when asked without a flag', async () => {
+    resetServerCapabilitiesForTests();
+    const unknown = inThreadBuilderLimit();
+    await checkServerInfo({ fetcher: async () => ({ ok: true, json: async () => ({ status: 'ok' }) }), force: true });
+    const missingLevel = inThreadBuilderLimit();
+    await checkServerInfo({ fetcher: async () => ({ ok: true, json: async () => ({ status: 'ok', apiLevel: 1 }) }), force: true });
+    const levelOne = inThreadBuilderLimit();
+    await checkServerInfo({ fetcher: async () => ({ ok: true, json: async () => ({ status: 'ok', apiLevel: 2 }) }), force: true });
+    const levelTwo = inThreadBuilderLimit();
+    resetServerCapabilitiesForTests();
+    expect([unknown, missingLevel, levelOne, levelTwo]).toEqual([4, 4, 4, 8]);
   });
 });

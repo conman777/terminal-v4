@@ -1,5 +1,6 @@
 import { GuestInvitationGate } from './components/GuestInvitationGate';
 import { EnvironmentIdentityGate } from './components/EnvironmentIdentityGate';
+import ServerVersionBanner from './components/ServerVersionBanner';
 import { RemoteEnvironmentSwitcher } from './components/RemoteEnvironmentsPanel';
 import { getEnvironmentStorage, getActiveEnvironment, getEnvironmentSignal, subscribeEnvironment, setActiveEnvironment, setEnvironmentIdentity } from './utils/remoteEnvironments';
 import { captureAuthScope, isAuthScopeCurrent } from './utils/auth';
@@ -2301,6 +2302,7 @@ function AuthenticatedApp() {
   return (
     <EnvironmentIdentityGate userId={user.id}>
     <div className={`environment-shell${isMobile ? ' mobile-chrome' : ''}`}>
+    <ServerVersionBanner />
     <div className="environment-workspace" key={environment?.id || "home"}>
     <ThemeProvider>
       <AutocorrectProvider>

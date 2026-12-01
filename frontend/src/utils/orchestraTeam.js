@@ -1,6 +1,8 @@
 // Orchestra teams: the lead thread plans, and the server hands each task to its own worker thread on
 // the model the user picked (rust/crates/api/src/orchestra.rs mirrors this protocol). The team rides in the lead's hidden instructions (a `Team:` line),
 // so every device reads the same team from the conversation.
+import { EIGHT_BUILDERS_API_LEVEL, serverSupports } from './serverCapabilities';
+
 const TEAM_LINE = /\nTeam: (\{.*\})\n<\/orchestra-mode>$/;
 const WORKER_TITLE = /^Task (\d{1,2}) · /;
 const REPLY_LIMIT = 1200;
@@ -10,10 +12,13 @@ const TITLE_BYTES = 80;
 // Mirrors MAX_BUILDERS in rust/crates/api/src/orchestra/plan.rs: the server reads the same team.
 export const MAX_TEAM_BUILDERS = 8;
 
-// The most builders the canvas adds to a thread's team. A server built before MAX_TEAM_BUILDERS went
-// to 8 reads only 4 and would hand the tasks of builders 5 to 8 to the first four, which is not the model
-// the canvas shows, so raise this to MAX_TEAM_BUILDERS once every server is rebuilt.
+// The most builders the canvas adds to a thread's team on a server that reads only 4 (older than
+// EIGHT_BUILDERS_API_LEVEL): it would hand the tasks of builders 5 to 8 to the first four, which is
+// not the model the canvas shows. A server that reports the newer API level reads all
+// MAX_TEAM_BUILDERS, which inThreadBuilderLimit gives back.
 export const IN_THREAD_BUILDER_LIMIT = 4;
+
+export const inThreadBuilderLimit = (supportsEight = serverSupports(EIGHT_BUILDERS_API_LEVEL)) => (supportsEight ? MAX_TEAM_BUILDERS : IN_THREAD_BUILDER_LIMIT);
 
 export const TEAM_START_TEXT = 'Start the plan. V4 is giving each task to its agent.';
 export const TEAM_RESULTS_PREFIX = 'The team has finished the plan. Here is what each agent reported:';

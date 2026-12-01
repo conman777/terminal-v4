@@ -217,6 +217,11 @@ struct OutboxIdentity {
 }
 
 #[cfg(unix)]
+pub(crate) fn restamp_outbox_guard(data: &Path) -> Result<String> {
+    Outbox::restamp_guard(data)
+}
+
+#[cfg(unix)]
 pub(crate) fn provision_supervisor(data: &Path) -> Result<Arc<DelegationSupervisor>> {
     let data = data
         .canonicalize()
@@ -1487,6 +1492,71 @@ impl Outbox {
     #[cfg(unix)]
     fn open_existing(data: &Path) -> Result<Self> {
         Self::open_provisioned(data, false)
+    }
+
+    /// Offline recovery for `rebind-identity`, after the data folder was copied or restored: records
+    /// the outbox files' current locations in the guard. The v1 guard format is unchanged, so an
+    /// earlier build still reads it. The outbox must be intact and its guard complete; the guard's
+    /// lock must be free; and the result is checked by reopening the outbox as the server does.
+    #[cfg(unix)]
+    pub(crate) fn restamp_guard(data: &Path) -> Result<String> {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+        let data = data
+            .canonicalize()
+            .map_err(|_| "Outbox data directory is unavailable")?;
+        let path = data.join("delegation-outbox");
+        let guard_path = data.join("delegation-outbox.guard");
+        let missing = |path: &Path| matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+        match (missing(&guard_path), missing(&path)) {
+            (true, true) => return Ok("not installed, nothing to do".into()),
+            (false, false) => {}
+            _ => return Err(
+                "The outbox and its guard are not both present; this needs recovery, not a rebind"
+                    .into(),
+            ),
+        }
+        check_parent(&path)?;
+        let mut guard = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&guard_path)
+            .map_err(|_| "Outbox guard is unavailable")?;
+        lock_file(&guard)?;
+        check_file(&guard_path)?;
+        let opened = guard
+            .metadata()
+            .map_err(|_| "Outbox guard is unavailable")?;
+        let current =
+            std::fs::symlink_metadata(&guard_path).map_err(|_| "Outbox guard is unavailable")?;
+        if (opened.dev(), opened.ino()) != (current.dev(), current.ino()) || opened.len() > 4096 {
+            return Err("Outbox guard changed or is invalid".into());
+        }
+        let mut bytes = Vec::new();
+        guard
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Cannot read outbox guard")?;
+        let expected: OutboxIdentity = serde_json::from_slice(&bytes)
+            .map_err(|_| "Outbox initialization is incomplete; recovery is required")?;
+        if expected.version != 1 {
+            return Err("Unsupported outbox identity".into());
+        }
+        let now = outbox_identity(&path)?;
+        if now == expected {
+            return Ok("already current".into());
+        }
+        let bytes = serde_json::to_vec(&now).map_err(|_| "Cannot encode outbox identity")?;
+        guard
+            .set_len(0)
+            .and_then(|_| guard.seek(SeekFrom::Start(0)).map(|_| ()))
+            .and_then(|_| guard.write_all(&bytes))
+            .and_then(|_| guard.sync_all())
+            .map_err(|_| "Cannot persist outbox identity")?;
+        drop(guard);
+        drop(Self::open_existing(&data)?);
+        Ok("re-stamped".into())
     }
 
     #[cfg(unix)]

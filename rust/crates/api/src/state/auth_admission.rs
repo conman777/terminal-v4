@@ -420,6 +420,103 @@ impl AuthAdmission {
     }
 }
 
+/// Offline recovery for `rebind-identity`, after the data folder was copied or restored: records the
+/// current device and inode of the directory and lock file in the marker and in the SQLite record,
+/// keeping the same installation id. The marker keeps its format, so an earlier build still accepts it.
+/// The caller has stopped every server; the lock file's lock is taken here as well.
+pub(crate) fn restamp(path: &Path, db: &mut Connection) -> Result<String, String> {
+    let root = path
+        .canonicalize()
+        .map_err(|_| "Authentication root unavailable")?;
+    let root_file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&root)
+        .map_err(|_| "Authentication root unavailable")?;
+    same(&root, &root_file, true, false)?;
+    let (lock_path, marker_path) = (root.join(LOCK), root.join(MARKER));
+    let (pending_path, temp_path) = (root.join(PENDING), root.join(TEMP));
+    if !exists(&marker_path)? && !exists(&pending_path)? && !exists(&temp_path)? {
+        return Ok("not installed, nothing to do".into());
+    }
+    if exists(&pending_path)? || exists(&temp_path)? || !exists(&marker_path)? {
+        return Err("Authentication admission installation is incomplete; start the server once (it finishes the installation) or restore a complete copy".into());
+    }
+    let lock_file = open_file(&lock_path, true)?;
+    same(&lock_path, &lock_file, false, true)?;
+    lock(&lock_file)?;
+    same(&lock_path, &lock_file, false, true)?;
+    let mut file = open_file(&marker_path, false)?;
+    same(&marker_path, &file, false, true)?;
+    let mut stored = [0; LEN];
+    file.read_exact(&mut stored)
+        .map_err(|_| "Authentication admission marker is invalid")?;
+    let mut extra = [0; 1];
+    if file
+        .read(&mut extra)
+        .map_err(|_| "Authentication admission marker is invalid")?
+        != 0
+        || &stored[..8] != MAGIC
+        || stored[56..] != Sha256::digest(&stored[..56])[..]
+    {
+        return Err("Authentication admission marker is invalid".into());
+    }
+    let id = Uuid::from_slice(&stored[8..24])
+        .map_err(|_| "Authentication admission marker is invalid")?;
+    let record: Option<Vec<u8>> = db
+        .query_row(
+            "SELECT identity FROM auth_admission_identity WHERE id=1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| "Authentication admission record unavailable")?;
+    let record = record.ok_or("Authentication admission record is missing")?;
+    if record.len() != LEN || record[8..24] != stored[8..24] {
+        return Err("Authentication admission record belongs to a different installation".into());
+    }
+    let current = marker(&root_file, &lock_file, id)?;
+    if stored == current && record == current {
+        return Ok("already current".into());
+    }
+    let temporary = root.join("auth-admission.rebind.tmp");
+    match std::fs::remove_file(&temporary) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err("Cannot clear an earlier interrupted rebind".into()),
+    }
+    let mut replacement = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&temporary)
+        .map_err(|_| "Cannot write the new authentication marker")?;
+    replacement
+        .write_all(&current)
+        .and_then(|_| replacement.sync_all())
+        .map_err(|_| "Cannot persist the new authentication marker")?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| "Cannot update the authentication admission record")?;
+    tx.execute(
+        "UPDATE auth_admission_identity SET identity=?1 WHERE id=1",
+        params![&current[..]],
+    )
+    .map_err(|_| "Cannot update the authentication admission record")?;
+    tx.commit()
+        .map_err(|_| "Cannot commit the authentication admission record")?;
+    std::fs::rename(&temporary, &marker_path)
+        .map_err(|_| "Cannot install the new authentication marker")?;
+    root_file
+        .sync_all()
+        .map_err(|_| "Cannot persist authentication directory")?;
+    lock_file
+        .unlock()
+        .map_err(|_| "Cannot release authentication admission")?;
+    Ok("re-stamped with the current folder and lock file".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

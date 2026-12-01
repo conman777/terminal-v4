@@ -91,6 +91,7 @@ export function installSelectionPaneR1Fixture() {
     if (method === 'POST' && route === '/api/preview/session') return json({});
     if (method === 'GET' && route === '/api/auth/me') return json(user);
     if (method === 'GET' && route === '/api/auth/mode') return json({mode:'password'});
+    if (method === 'GET' && route === '/api/health') return json({ status: 'ok', apiLevel: 2, gitSha: 'fixture', builtAt: '2026-12-01T00:00:00Z' });
     if (method === 'GET' && route === '/api/environments') return json({ environments: [] });
     if (method === 'GET' && route === '/api/terminal') return json({ sessions: [] });
     if (method === 'GET' && route === '/api/structured/input-capabilities' && !url.search) return json({ error: 'Not found' }, 404);
