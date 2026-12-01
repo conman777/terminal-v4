@@ -36,7 +36,7 @@
 
 .orc-node { position: relative; box-sizing: border-box; width: min(520px, 100%); padding: 12px 14px; border: 1px solid var(--border-default); border-radius: 12px; background: var(--bg-surface); text-align: left; transition: border-color 120ms, box-shadow 120ms; }
 .orc-node > :not(.orc-hit) { position: relative; z-index: 1; pointer-events: none; }
-.orc-node :is(.orc-details, .orc-edit, .orc-approval-actions, .orc-reply a, .orc-result, .orc-card, .orc-needs .orc-card-actions, .orc-lane-actions, .orc-lane-ask) { pointer-events: auto; }
+.orc-node :is(.orc-details, .orc-edit, .orc-approval-actions, .orc-reply a, .orc-result, .orc-card, .orc-needs .orc-card-actions, .orc-lane-actions, .orc-lane-ask, .orc-lane-wait, .orc-lane-merge) { pointer-events: auto; }
 .orc-node .orc-reply { pointer-events: auto; }
 .orc-hit { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; padding: 0; border: 0; border-radius: inherit; background: transparent; cursor: pointer; }
 .orc-hit:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
@@ -92,6 +92,8 @@
 .orc-btn.is-primary { border-color: var(--accent-fill); background: var(--accent-fill); color: var(--accent-fill-foreground); }
 .orc-btn.is-primary:hover:not(:disabled) { background: var(--accent-fill-hover); border-color: transparent; }
 .orc-btn:disabled { opacity: .55; cursor: default; }
+.orc-btn.is-danger { border-color: color-mix(in srgb, var(--error) 55%, transparent); color: var(--error); }
+.orc-btn.is-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--error) 10%, transparent); border-color: var(--error); }
 .orc-btn:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
 
 .orc-node.is-awaiting { border-color: color-mix(in srgb, var(--warning) 45%, var(--border-default)); }
@@ -181,6 +183,22 @@
 .orc-lane-ask .orc-code { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .orc-lane-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
 .orc-lane-actions:empty { display: none; }
+.orc-lane-wait, .orc-lane-merge { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 6px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent); border-radius: 8px; }
+.orc-lane-wait-text { min-width: 0; flex: 1 1 160px; color: var(--text-primary); font-size: 12.5px; overflow-wrap: anywhere; }
+.orc-head-end { display: flex; flex: none; align-items: center; gap: 4px; margin-left: auto; }
+.orc-head-end .orc-task-state { margin-left: 0; }
+.orc-head-end .orc-pm { flex: none; }
+.orc-leftovers { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 12px; }
+.orc-leftovers li { display: grid; gap: 2px; min-width: 0; }
+.orc-leftovers .orc-code { overflow-wrap: anywhere; white-space: pre-wrap; }
+.orc-leftover-branch { color: var(--text-muted); }
+.orc-run-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; box-sizing: border-box; width: 100%; margin-top: 14px; }
+.orc-run-head .orc-progress { flex: 1 1 180px; width: auto; min-width: 0; margin-top: 0; }
+.orc-run-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; }
+.orc-stop-all { flex: none; }
+.orc-start-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; box-sizing: border-box; width: 100%; margin-top: 10px; padding: 9px 11px; border: 1px solid color-mix(in srgb, var(--error) 45%, transparent); border-radius: 8px; font-size: 13px; }
+.orc-start-error-text { min-width: 0; flex: 1 1 180px; color: var(--error); overflow-wrap: anywhere; }
+.orc-action-error { margin: 8px 0 0; }
 .orc-results { padding: 5px 12px; border: 1px dashed var(--border-subtle); border-radius: 999px; color: var(--text-muted); font-size: 12.5px; }
 .orc-tree-task .orc-node { width: 100%; margin-top: 10px; }
 .orc-edit { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 10px 0 0; }

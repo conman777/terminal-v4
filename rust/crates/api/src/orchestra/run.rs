@@ -14,6 +14,18 @@ const VERSION: u8 = 1;
 pub(crate) const RESTART_STOP: &str = "Stopped when the server restarted.";
 pub(crate) const WORKER_FAILED: &str = "Worker failed or stopped without a complete reply.";
 pub(crate) const MAX_REPORT_ATTEMPTS: u32 = 5;
+/// The same step failing this many times in a row stops the run (the user can resume it).
+pub(crate) const MAX_STEP_FAILURES: u32 = 5;
+/// A task whose worker shows no activity for this long is stopped.
+pub(crate) const IDLE_LIMIT_MS: i64 = 20 * 60 * 1000;
+/// A task that has been running for this long in total is stopped.
+pub(crate) const TOTAL_LIMIT_MS: i64 = 2 * 60 * 60 * 1000;
+pub(crate) const STOPPED_BY_USER: &str = "Stopped by you";
+pub(crate) const IDLE_TIMEOUT: &str = "No activity for 20 minutes, so V4 stopped it.";
+pub(crate) const TOTAL_TIMEOUT: &str = "Ran for 2 hours, so V4 stopped it.";
+pub(crate) const RUN_STOPPED: &str = "You stopped the run. Retry a task to carry on.";
+const SKIPPED_BY_STOP: &str = "Not started: you stopped the run.";
+const SKIPPED_BY_MERGE: &str = "Not started: an earlier task's changes need attention first.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,6 +86,25 @@ pub(crate) struct RunTask {
     /// What the lead is told instead of a reply when the task did not finish.
     #[serde(default)]
     pub error: Option<String>,
+    /// When the current worker started its turn; the two deadlines count from here.
+    #[serde(default)]
+    pub started_at: Option<i64>,
+    /// The earlier task whose failure or unmerged changes made the run skip this one.
+    #[serde(default)]
+    pub skipped_because: Option<usize>,
+    /// Why Git refused to merge this finished task.
+    #[serde(default)]
+    pub merge_note: Option<String>,
+}
+
+/// A worktree an earlier attempt left behind because it still holds work.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Leftover {
+    pub task: usize,
+    pub id: Uuid,
+    pub path: String,
+    pub branch: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -117,6 +148,8 @@ pub(crate) struct Run {
     pub reports_sent: u32,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default)]
+    pub leftovers: Vec<Leftover>,
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -149,6 +182,9 @@ impl Run {
                 merge: MergeState::Pending,
                 reply: String::new(),
                 error: None,
+                started_at: None,
+                skipped_because: None,
+                merge_note: None,
             })
             .collect();
         let now = now_ms();
@@ -177,17 +213,23 @@ impl Run {
             report: None,
             reports_sent: 0,
             error: None,
+            leftovers: Vec::new(),
         }
     }
 
     /// Parallel tasks run together only when each has its own worktree.
     pub(crate) fn waves(&self) -> Vec<Vec<usize>> {
         if self.repository.is_some() {
-            let parallel: Vec<_> = self.tasks.iter().map(|task| task.task.parallel).collect();
-            plan::team_waves(&parallel)
-        } else {
-            (0..self.tasks.len()).map(|index| vec![index]).collect()
+            return self.plan_waves();
         }
+        (0..self.tasks.len()).map(|index| vec![index]).collect()
+    }
+
+    /// The plan's waves (neighbouring parallel tasks), whatever the folder: a failure only holds
+    /// back later waves, never the tasks of its own wave.
+    pub(crate) fn plan_waves(&self) -> Vec<Vec<usize>> {
+        let parallel: Vec<_> = self.tasks.iter().map(|task| task.task.parallel).collect();
+        plan::team_waves(&parallel)
     }
 
     pub(crate) fn plan_tasks(&self) -> Vec<PlanTask> {
@@ -224,29 +266,241 @@ impl Run {
         value
     }
 
-    /// Makes a failed task start again with a new worker; later results are reported again.
-    pub(crate) fn retry(&mut self, index: usize) -> Result<(), &'static str> {
-        let task = self.tasks.get_mut(index).ok_or("Unknown task")?;
-        if !matches!(task.state, TaskState::Failed | TaskState::Skipped) {
-            return Err("Only a stopped, failed or skipped task can be retried");
+    /// The earlier-wave task that has to be sorted out before this one can run again.
+    fn blocker_before(&self, index: usize) -> Option<String> {
+        let waves = self.plan_waves();
+        let own = waves.iter().position(|wave| wave.contains(&index))?;
+        waves[..own].iter().flatten().find_map(|&earlier| {
+            let task = &self.tasks[earlier];
+            if task.state == TaskState::Failed {
+                Some(format!(
+                    "Retry task {} first: this task was skipped because it failed.",
+                    earlier + 1
+                ))
+            } else if is_unmerged(task) {
+                Some(format!(
+                    "Merge task {} again first: this task is waiting on its changes.",
+                    earlier + 1
+                ))
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Lets the tasks skipped because of `index` run again; `next_step` skips them once more if
+    /// the cause is still there.
+    pub(crate) fn unskip_dependents(&mut self, index: usize) {
+        for task in &mut self.tasks {
+            if task.state == TaskState::Skipped && task.skipped_because == Some(index) {
+                task.state = TaskState::Waiting;
+                task.skipped_because = None;
+                task.error = None;
+            }
         }
+    }
+
+    /// Makes a failed task start again with a new worker; later results are reported again.
+    /// Returns the worktree the earlier attempt leaves behind, for the caller to clear or keep.
+    pub(crate) fn retry(&mut self, index: usize) -> Result<Option<TaskWorktree>, String> {
+        let state = self.tasks.get(index).ok_or("Unknown task")?.state;
+        if !matches!(state, TaskState::Failed | TaskState::Skipped) {
+            return Err("Only a stopped, failed or skipped task can be retried".into());
+        }
+        if state == TaskState::Skipped {
+            if let Some(blocker) = self.blocker_before(index) {
+                return Err(blocker);
+            }
+        }
+        let task = &mut self.tasks[index];
+        let abandoned = task
+            .worktree
+            .take()
+            .filter(|_| task.merge != MergeState::Merged);
         task.replaces = task.worker_id.take().or(task.replaces.take());
         task.state = TaskState::Waiting;
         task.prompt_request = None;
         task.worktree_id = None;
         task.worktree = None;
         task.merge = MergeState::Pending;
+        task.merge_note = None;
         task.reply.clear();
         task.error = None;
+        task.started_at = None;
+        task.skipped_because = None;
+        self.unskip_dependents(index);
+        self.status = RunStatus::Running;
+        self.report = None;
+        self.error = None;
+        Ok(abandoned)
+    }
+
+    /// Tries a refused merge again: the task's worktree is still there with its work in it.
+    pub(crate) fn remerge(&mut self, index: usize) -> Result<(), String> {
+        let task = self.tasks.get_mut(index).ok_or("Unknown task")?;
+        if self.repository.is_none() || !is_unmerged(task) {
+            return Err("Only a finished task whose merge was refused can be merged again".into());
+        }
+        task.merge = MergeState::Pending;
+        task.merge_note = None;
+        let label = format!("Task {} · {}: ", index + 1, task.task.title);
+        self.attention.retain(|note| !note.starts_with(&label));
+        self.unskip_dependents(index);
         self.status = RunStatus::Running;
         self.report = None;
         self.error = None;
         Ok(())
     }
+
+    /// Stops one working task. Returns its worker, to be interrupted once the stop is saved.
+    pub(crate) fn stop_task(&mut self, index: usize) -> Result<Option<String>, String> {
+        if self.status != RunStatus::Running {
+            return Err("This team run is not running".into());
+        }
+        let task = self.tasks.get_mut(index).ok_or("Unknown task")?;
+        match task.state {
+            TaskState::Working => {}
+            TaskState::Starting => {
+                return Err("This task is still starting. Try again in a moment.".into())
+            }
+            _ => return Err("Only a running task can be stopped".into()),
+        }
+        task.state = TaskState::Failed;
+        task.error = Some(STOPPED_BY_USER.into());
+        Ok(task.worker_id.clone())
+    }
+
+    /// Stops the whole run: running tasks fail, tasks that never started are skipped, finished
+    /// work that was not merged yet is kept for "Merge again". Returns the workers to interrupt.
+    pub(crate) fn stop_all(&mut self) -> Result<Vec<String>, String> {
+        if self.status != RunStatus::Running {
+            return Err("This team run is not running".into());
+        }
+        if !self.tasks.iter().any(|task| {
+            matches!(
+                task.state,
+                TaskState::Working | TaskState::Starting | TaskState::Waiting
+            )
+        }) {
+            return Err("Nothing is left to stop: every task has finished".into());
+        }
+        let waves = self.plan_waves();
+        let wave_of = |index: usize| waves.iter().position(|wave| wave.contains(&index));
+        let stopped = self
+            .tasks
+            .iter()
+            .position(|task| matches!(task.state, TaskState::Working | TaskState::Starting));
+        let mut workers = Vec::new();
+        for (index, task) in self.tasks.iter_mut().enumerate() {
+            match task.state {
+                TaskState::Working | TaskState::Starting => {
+                    task.state = TaskState::Failed;
+                    task.error = Some(STOPPED_BY_USER.into());
+                    workers.extend(task.worker_id.clone());
+                }
+                TaskState::Waiting => {
+                    task.state = TaskState::Skipped;
+                    task.error = Some(SKIPPED_BY_STOP.into());
+                    // Tasks of later waves come back when the stopped task is retried.
+                    task.skipped_because = stopped.filter(|first| wave_of(index) > wave_of(*first));
+                }
+                _ => {}
+            }
+        }
+        for index in 0..self.tasks.len() {
+            let task = &mut self.tasks[index];
+            if task.state == TaskState::Done && task.merge == MergeState::Pending {
+                if let Some(tree) = task.worktree.clone() {
+                    task.merge = MergeState::NotMerged;
+                    task.merge_note = Some(format!(
+                        "Not merged because you stopped the run. Its work is on branch {} in {}.",
+                        tree.branch, tree.path
+                    ));
+                    self.attention.push(format!(
+                        "Task {} · {}: {}",
+                        index + 1,
+                        task.task.title,
+                        task.merge_note.clone().unwrap_or_default()
+                    ));
+                }
+            }
+        }
+        self.status = RunStatus::Interrupted;
+        self.error = Some(RUN_STOPPED.into());
+        self.report = None;
+        Ok(workers)
+    }
+
+    /// Lets a run that stopped on repeated step errors carry on.
+    pub(crate) fn resume_failed(&mut self) -> Result<(), String> {
+        if self.status != RunStatus::Failed {
+            return Err("Only a stopped team run can be resumed".into());
+        }
+        self.status = RunStatus::Running;
+        self.error = None;
+        if let Some(report) = self.report.as_mut() {
+            report.attempts = 0;
+        }
+        Ok(())
+    }
+
+    /// The tasks to skip now, and why: a failed task or an unmerged one holds back every later wave.
+    pub(crate) fn skip_plan(&self) -> Option<(Vec<usize>, SkipCause)> {
+        let waves = self.plan_waves();
+        for (position, wave) in waves.iter().enumerate() {
+            let cause = wave
+                .iter()
+                .find(|index| self.tasks[**index].state == TaskState::Failed)
+                .map(|index| SkipCause::Failed(*index))
+                .or_else(|| {
+                    wave.iter()
+                        .find(|index| is_unmerged(&self.tasks[**index]))
+                        .map(|index| SkipCause::Unmerged(*index))
+                });
+            let Some(cause) = cause else { continue };
+            let later: Vec<usize> = waves[position + 1..]
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|index| self.tasks[*index].state == TaskState::Waiting)
+                .collect();
+            if !later.is_empty() {
+                return Some((later, cause));
+            }
+        }
+        None
+    }
+}
+
+/// A finished task whose work sits in a worktree because Git refused to merge it.
+fn is_unmerged(task: &RunTask) -> bool {
+    task.state == TaskState::Done && task.merge == MergeState::NotMerged && task.worktree.is_some()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SkipCause {
+    Failed(usize),
+    Unmerged(usize),
+}
+
+impl SkipCause {
+    pub(crate) fn task(self) -> usize {
+        match self {
+            Self::Failed(index) | Self::Unmerged(index) => index,
+        }
+    }
+    pub(crate) fn reason(self) -> String {
+        match self {
+            Self::Failed(index) => format!("Skipped because task {} failed", index + 1),
+            Self::Unmerged(_) => SKIPPED_BY_MERGE.into(),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Step {
+    /// Later tasks that cannot run because of an earlier one.
+    Skip(Vec<usize>, SkipCause),
     Start(usize),
     Watch(Vec<usize>),
     Merge(usize),
@@ -259,6 +513,9 @@ pub(crate) enum Step {
 pub(crate) fn next_step(run: &Run) -> Step {
     if run.status != RunStatus::Running {
         return Step::Finished;
+    }
+    if let Some((indices, cause)) = run.skip_plan() {
+        return Step::Skip(indices, cause);
     }
     for wave in run.waves() {
         let state = |index: &&usize| run.tasks[**index].state;
@@ -353,6 +610,99 @@ pub(crate) fn worker_outcome(snapshot: &StructuredSessionSnapshot) -> Outcome {
         (Some(true), Some(reply)) if !errored => Outcome::Done(reply),
         _ => Outcome::Failed,
     }
+}
+
+/// What a working task's worker has been doing, read from its session events.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Activity {
+    /// The time of the worker's latest event, never earlier than when the task started.
+    pub last_at: Option<i64>,
+    /// Since when the worker has been waiting for the user's approval or answer.
+    pub approval_since: Option<i64>,
+}
+
+fn event_time(event: &StructuredSessionEvent) -> Option<i64> {
+    serde_json::to_value(event).ok()?["ts"].as_i64()
+}
+
+/// An approval or question the worker raised that nobody has answered yet: the same idea as the
+/// session manager's pending-request check, with the time it was raised.
+fn waiting_since(events: &[StructuredSessionEvent]) -> Option<i64> {
+    let mut open: Vec<(String, i64)> = Vec::new();
+    let mut input: Option<i64> = None;
+    for event in events {
+        match event {
+            StructuredSessionEvent::ApprovalRequired {
+                approval_id,
+                seq,
+                ts,
+                ..
+            } => {
+                let key = approval_id
+                    .clone()
+                    .unwrap_or_else(|| format!("legacy-{seq}"));
+                if !open.iter().any(|(known, _)| *known == key) {
+                    open.push((key, *ts));
+                }
+            }
+            StructuredSessionEvent::ApprovalResolved { approval_id, .. }
+            | StructuredSessionEvent::ApprovalDecisionReviewed { approval_id, .. } => {
+                open.retain(|(known, _)| known != approval_id);
+            }
+            StructuredSessionEvent::InputRequired { ts, .. } => input = Some(*ts),
+            StructuredSessionEvent::TurnCompleted { .. }
+            | StructuredSessionEvent::UserMessageAccepted { .. } => {
+                open.clear();
+                input = None;
+            }
+            StructuredSessionEvent::Status { status, .. } if status == "idle" => {
+                open.clear();
+                input = None;
+            }
+            _ => {}
+        }
+    }
+    open.iter().map(|(_, ts)| *ts).chain(input).min()
+}
+
+pub(crate) fn worker_activity(
+    snapshot: &StructuredSessionSnapshot,
+    started_at: Option<i64>,
+) -> Activity {
+    let latest = snapshot.events.last().and_then(event_time);
+    let last_at = match (latest, started_at) {
+        (Some(latest), Some(started)) => Some(latest.max(started)),
+        (latest, started) => latest.or(started),
+    };
+    let last_user = snapshot
+        .events
+        .iter()
+        .rposition(|event| user_text(event).is_some())
+        .map_or(0, |position| position + 1);
+    Activity {
+        last_at,
+        approval_since: waiting_since(&snapshot.events[last_user..]),
+    }
+}
+
+/// Why a working task has to be stopped now, if it does. A worker waiting for the user's approval
+/// is not idle, so only the total limit applies to it. Tasks without a start time (saved before
+/// the deadlines existed) have no deadline.
+pub(crate) fn deadline_reason(
+    started_at: Option<i64>,
+    activity: &Activity,
+    now: i64,
+) -> Option<&'static str> {
+    let started = started_at?;
+    if now - started >= TOTAL_LIMIT_MS {
+        return Some(TOTAL_TIMEOUT);
+    }
+    if activity.approval_since.is_none()
+        && now - activity.last_at.unwrap_or(started) >= IDLE_LIMIT_MS
+    {
+        return Some(IDLE_TIMEOUT);
+    }
+    None
 }
 
 /// Claude turns record no turn events, so a live provider process is what shows a busy lead.

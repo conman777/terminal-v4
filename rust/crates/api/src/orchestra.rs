@@ -35,9 +35,28 @@ use terminal_v4_core::{StructuredSessionEvent, StructuredSessionSnapshot};
 use tokio::sync::{broadcast, Mutex, Notify};
 use uuid::Uuid;
 
-/// A safety net only: workers and the lead wake the run through their session events.
+/// A safety net only: workers and the lead wake the run through their session events. It is also
+/// how often the idle and total deadlines are checked.
 const RECHECK: Duration = Duration::from_secs(60);
 const RETRY_DELAY: Duration = Duration::from_secs(15);
+
+/// The pacing and the clock of a coordinator. Tests shorten the waits and move the clock.
+#[derive(Clone)]
+pub(crate) struct Timing {
+    pub recheck: Duration,
+    pub retry_delay: Duration,
+    pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            recheck: RECHECK,
+            retry_delay: RETRY_DELAY,
+            clock: Arc::new(run::now_ms),
+        }
+    }
+}
 
 /// What the coordinator needs from the session manager. Tests use a fake.
 #[async_trait]
@@ -66,6 +85,8 @@ pub(crate) trait Host: Send + Sync {
     async fn set_access(&self, owner: &str, id: &str, mode: &str) -> Result<(), String>;
     async fn send(&self, owner: &str, id: &str, text: &str, request_id: &str)
         -> Result<(), String>;
+    /// Stops the worker's current turn, the same way the Stop button does.
+    async fn interrupt(&self, owner: &str, id: &str) -> Result<(), String>;
 }
 
 struct ManagerHost(crate::structured::StructuredSessionManager);
@@ -137,6 +158,9 @@ impl Host for ManagerHost {
             .map(|_| ())
             .map_err(|error| error.message)
     }
+    async fn interrupt(&self, owner: &str, id: &str) -> Result<(), String> {
+        self.0.interrupt(owner, id).await
+    }
 }
 
 pub(crate) enum Failure {
@@ -147,6 +171,8 @@ pub(crate) enum Failure {
 
 struct Handle {
     run: Mutex<Run>,
+    /// Held by the user's actions (retry, stop, merge again, resume) so two of them never overlap.
+    control: Mutex<()>,
     notify: Notify,
     driver: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -155,6 +181,7 @@ impl Handle {
     fn new(run: Run) -> Arc<Self> {
         Arc::new(Self {
             run: Mutex::new(run),
+            control: Mutex::new(()),
             notify: Notify::new(),
             driver: std::sync::Mutex::new(None),
         })
@@ -166,16 +193,79 @@ pub(crate) struct Coordinator {
     host: Arc<dyn Host>,
     runs: Mutex<HashMap<String, Arc<Handle>>>,
     stopping: AtomicBool,
+    timing: Timing,
 }
 
 impl Coordinator {
     pub(crate) fn new(data_dir: PathBuf, host: Arc<dyn Host>) -> Arc<Self> {
+        Self::with_timing(data_dir, host, Timing::default())
+    }
+
+    pub(crate) fn with_timing(data_dir: PathBuf, host: Arc<dyn Host>, timing: Timing) -> Arc<Self> {
         Arc::new(Self {
             data_dir,
             host,
             runs: Mutex::new(HashMap::new()),
             stopping: AtomicBool::new(false),
+            timing,
         })
+    }
+
+    fn now(&self) -> i64 {
+        (self.timing.clock)()
+    }
+
+    /// What the canvas shows: the saved run plus what each working task's worker is doing now,
+    /// which is read from its session rather than saved on every event.
+    async fn present(&self, run: &Run) -> Value {
+        let mut value = run.view();
+        for (index, task) in run.tasks.iter().enumerate() {
+            let (TaskState::Working | TaskState::Starting, Some(worker)) =
+                (task.state, task.worker_id.as_deref())
+            else {
+                continue;
+            };
+            let Ok(Some(snapshot)) = self.host.session(&run.owner, worker).await else {
+                continue;
+            };
+            let activity = run::worker_activity(&snapshot, task.started_at);
+            if let Some(entry) = value["tasks"].get_mut(index) {
+                entry["lastActivityAt"] = json!(activity.last_at);
+                entry["waitingForApprovalSince"] = json!(activity.approval_since);
+            }
+        }
+        value
+    }
+
+    async fn handle_for(&self, owner: &str, id: &str) -> Result<Arc<Handle>, Failure> {
+        self.handles_for(owner).await;
+        let handle = self.runs.lock().await.get(id).cloned();
+        let Some(handle) = handle else {
+            return Err(Failure::NotFound("Team run not found"));
+        };
+        if handle.run.lock().await.owner != owner {
+            return Err(Failure::NotFound("Team run not found"));
+        }
+        Ok(handle)
+    }
+
+    /// Saves a change to the run if `change` accepts it, then wakes the driver.
+    async fn apply<T>(
+        self: &Arc<Self>,
+        handle: &Arc<Handle>,
+        change: impl FnOnce(&mut Run) -> Result<T, String>,
+    ) -> Result<(T, Run), Failure> {
+        let mut run = handle.run.lock().await;
+        let mut next = run.clone();
+        let output = change(&mut next).map_err(Failure::Conflict)?;
+        next.updated_at = run::now_ms();
+        run::save(&self.data_dir, &next).map_err(Failure::Internal)?;
+        *run = next;
+        let saved = run.clone();
+        drop(run);
+        handle.notify.notify_one();
+        self.ensure_driver(handle, false);
+        Ok((output, saved))
     }
 
     fn stopping(&self) -> bool {
@@ -213,12 +303,11 @@ impl Coordinator {
 
     /// The runs of a lead thread, newest first.
     pub(crate) async fn list(&self, owner: &str, lead: &str) -> Vec<Value> {
-        self.lead_runs(owner, lead)
-            .await
-            .into_iter()
-            .take(20)
-            .map(|(_, run)| run.view())
-            .collect()
+        let mut views = Vec::new();
+        for (_, run) in self.lead_runs(owner, lead).await.into_iter().take(20) {
+            views.push(self.present(&run).await);
+        }
+        views
     }
 
     /// Starts the team plan the lead thread last started, once; later calls return the same run.
@@ -241,7 +330,7 @@ impl Coordinator {
             .into_iter()
             .find(|(_, run)| run.start_seq == plan.start_seq)
         {
-            return Ok(run.view());
+            return Ok(self.present(&run).await);
         }
         if plan.reported {
             return Err(Failure::Conflict(
@@ -251,7 +340,7 @@ impl Coordinator {
         let repository = git::lead_repository(&snapshot.cwd).await;
         let run = Run::new(owner, &snapshot, plan, repository);
         run::save(&self.data_dir, &run).map_err(Failure::Internal)?;
-        let view = run.view();
+        let view = self.present(&run).await;
         let handle = Handle::new(run.clone());
         self.runs.lock().await.insert(run.id, handle.clone());
         self.ensure_driver(&handle, false);
@@ -264,27 +353,124 @@ impl Coordinator {
         id: &str,
         index: usize,
     ) -> Result<Value, Failure> {
-        self.handles_for(owner).await;
-        let handle = self.runs.lock().await.get(id).cloned();
-        let Some(handle) = handle else {
-            return Err(Failure::NotFound("Team run not found"));
+        let handle = self.handle_for(owner, id).await?;
+        let _control = handle.control.lock().await;
+        let (abandoned, lead_cwd, repository) = {
+            let run = handle.run.lock().await;
+            let abandoned = run.clone().retry(index).map_err(Failure::Conflict)?;
+            (abandoned, run.lead_cwd.clone(), run.repository.clone())
         };
-        let view = {
-            let mut run = handle.run.lock().await;
-            if run.owner != owner {
-                return Err(Failure::NotFound("Team run not found"));
+        // The new attempt gets its own worktree. The old one goes only if nothing is in it.
+        let leftover = match (abandoned, repository) {
+            (Some(tree), Some(repository)) => {
+                match git::discard_unused_worktree(
+                    &self.data_dir,
+                    owner,
+                    &lead_cwd,
+                    &repository,
+                    &tree,
+                )
+                .await
+                {
+                    git::Disposition::Removed => None,
+                    git::Disposition::Kept => Some(run::Leftover {
+                        task: index,
+                        id: tree.id,
+                        path: tree.path,
+                        branch: tree.branch,
+                    }),
+                }
             }
-            let mut next = run.clone();
-            next.retry(index)
-                .map_err(|reason| Failure::Conflict(reason.into()))?;
-            next.updated_at = run::now_ms();
-            run::save(&self.data_dir, &next).map_err(Failure::Internal)?;
-            *run = next;
-            run.view()
+            _ => None,
         };
-        handle.notify.notify_one();
-        self.ensure_driver(&handle, false);
-        Ok(view)
+        let (_, run) = self
+            .apply(&handle, |run| {
+                run.retry(index)?;
+                run.leftovers.extend(leftover);
+                Ok(())
+            })
+            .await?;
+        Ok(self.present(&run).await)
+    }
+
+    /// Stops one running task: its worker's turn is interrupted and the task fails with
+    /// "Stopped by you"; the run goes on by the usual rules.
+    pub(crate) async fn stop_task(
+        self: &Arc<Self>,
+        owner: &str,
+        id: &str,
+        index: usize,
+    ) -> Result<Value, Failure> {
+        let handle = self.handle_for(owner, id).await?;
+        let _control = handle.control.lock().await;
+        // Saved first, so the driver reading the interrupted worker cannot record another reason.
+        let (worker, run) = self.apply(&handle, |run| run.stop_task(index)).await?;
+        if let Some(worker) = worker {
+            if let Err(error) = self.host.interrupt(owner, &worker).await {
+                if !error.contains("not found") {
+                    self.update(&handle, |run| {
+                        let task = &mut run.tasks[index];
+                        if run.status == RunStatus::Running
+                            && task.state == TaskState::Failed
+                            && task.error.as_deref() == Some(run::STOPPED_BY_USER)
+                        {
+                            task.state = TaskState::Working;
+                            task.error = None;
+                            run.unskip_dependents(index);
+                        }
+                    })
+                    .await
+                    .map_err(Failure::Internal)?;
+                    handle.notify.notify_one();
+                    return Err(Failure::Conflict(format!(
+                        "Could not stop the worker: {error}"
+                    )));
+                }
+            }
+        }
+        Ok(self.present(&run).await)
+    }
+
+    /// Stops every running worker and skips what never started. No report goes to the lead.
+    pub(crate) async fn stop_run(
+        self: &Arc<Self>,
+        owner: &str,
+        id: &str,
+    ) -> Result<Value, Failure> {
+        let handle = self.handle_for(owner, id).await?;
+        let _control = handle.control.lock().await;
+        let (workers, run) = self.apply(&handle, Run::stop_all).await?;
+        for worker in workers {
+            if let Err(error) = self.host.interrupt(owner, &worker).await {
+                tracing::warn!(%error, "A team worker could not be interrupted when the run was stopped");
+            }
+        }
+        Ok(self.present(&run).await)
+    }
+
+    /// Merges a finished task's branch again after Git refused it.
+    pub(crate) async fn merge_again(
+        self: &Arc<Self>,
+        owner: &str,
+        id: &str,
+        index: usize,
+    ) -> Result<Value, Failure> {
+        let handle = self.handle_for(owner, id).await?;
+        let _control = handle.control.lock().await;
+        let (_, run) = self.apply(&handle, |run| run.remerge(index)).await?;
+        Ok(self.present(&run).await)
+    }
+
+    /// Carries on a run that stopped after its steps kept failing.
+    pub(crate) async fn restart_run(
+        self: &Arc<Self>,
+        owner: &str,
+        id: &str,
+    ) -> Result<Value, Failure> {
+        let handle = self.handle_for(owner, id).await?;
+        let _control = handle.control.lock().await;
+        let (_, run) = self.apply(&handle, Run::resume_failed).await?;
+        Ok(self.present(&run).await)
     }
 
     /// Picks up every unfinished run after a restart.
@@ -356,13 +542,18 @@ impl Coordinator {
         } else {
             HashSet::new()
         };
+        // The step that keeps failing and how many times in a row.
+        let mut failing: Option<(String, u32)> = None;
         loop {
             if self.stopping() {
                 break;
             }
             let current = handle.run.lock().await.clone();
-            let result = match run::next_step(&current) {
+            let step = run::next_step(&current);
+            let label = format!("{step:?}");
+            let result = match step {
                 Step::Finished => break,
+                Step::Skip(indices, cause) => self.skip_tasks(handle, &indices, cause).await,
                 Step::Start(index) => self.start_task(handle, &current, index).await,
                 Step::Watch(indices) => {
                     // Subscribe before reading, so a turn that ends in between still wakes the run.
@@ -377,7 +568,7 @@ impl Coordinator {
                     {
                         Ok(true) => Ok(()),
                         Ok(false) => {
-                            wait(handle, RECHECK).await;
+                            wait(handle, self.timing.recheck).await;
                             Ok(())
                         }
                         Err(error) => Err(error),
@@ -391,19 +582,60 @@ impl Coordinator {
                     match self.report(handle, &current).await {
                         Ok(true) => Ok(()),
                         Ok(false) => {
-                            wait(handle, RECHECK).await;
+                            wait(handle, self.timing.recheck).await;
                             Ok(())
                         }
                         Err(error) => Err(error),
                     }
                 }
             };
-            if let Err(error) = result {
-                tracing::warn!(%error, run = %current.id, "Team run step will be retried");
-                wait(handle, RETRY_DELAY).await;
+            match result {
+                Ok(()) => failing = None,
+                Err(error) => {
+                    let count = match failing.take() {
+                        Some((previous, count)) if previous == label => count + 1,
+                        _ => 1,
+                    };
+                    tracing::warn!(%error, run = %current.id, attempt = count, "Team run step will be retried");
+                    if count >= run::MAX_STEP_FAILURES {
+                        let _ = self
+                            .update(handle, |run| {
+                                run.status = RunStatus::Failed;
+                                run.error = Some(format!(
+                                    "The team stopped after {count} failed attempts at the same step: {error}"
+                                ));
+                            })
+                            .await;
+                        break;
+                    }
+                    failing = Some((label, count));
+                    wait(handle, self.timing.retry_delay).await;
+                }
             }
         }
         watchers.stop();
+    }
+
+    async fn skip_tasks(
+        &self,
+        handle: &Handle,
+        indices: &[usize],
+        cause: run::SkipCause,
+    ) -> Result<(), String> {
+        self.update(handle, |run| {
+            // The plan was made from an earlier read: a stop that was undone since must not skip.
+            let still = run.skip_plan().map(|(now, _)| now).unwrap_or_default();
+            for &index in indices.iter().filter(|index| still.contains(index)) {
+                let task = &mut run.tasks[index];
+                if task.state == TaskState::Waiting {
+                    task.state = TaskState::Skipped;
+                    task.error = Some(cause.reason());
+                    task.skipped_because = Some(cause.task());
+                }
+            }
+        })
+        .await
+        .map(|_| ())
     }
 
     async fn fail_task(&self, handle: &Handle, index: usize, error: String) -> Result<(), String> {
@@ -540,6 +772,13 @@ impl Coordinator {
             index,
             run.repository.is_some(),
         );
+        if handle.run.lock().await.tasks[index].state != TaskState::Starting {
+            // Stopped while it was starting: the worker must not get its prompt.
+            if let Err(error) = self.host.interrupt(&run.owner, &worker).await {
+                tracing::warn!(%error, "A stopped team worker could not be interrupted");
+            }
+            return Ok(());
+        }
         let delivered = match self.host.session(&run.owner, &worker).await {
             Ok(Some(snapshot)) => run::has_user_message(&snapshot, &prompt),
             Ok(None) => {
@@ -567,12 +806,19 @@ impl Coordinator {
                     .await;
             }
         }
-        self.update(handle, |run| run.tasks[index].state = TaskState::Working)
-            .await
-            .map(|_| ())
+        let started = self.now();
+        self.update(handle, |run| {
+            let task = &mut run.tasks[index];
+            if task.state == TaskState::Starting {
+                task.state = TaskState::Working;
+                task.started_at = Some(started);
+            }
+        })
+        .await
+        .map(|_| ())
     }
 
-    /// Records the workers that finished. Returns whether anything changed.
+    /// Records the workers that finished or ran out of time. Returns whether anything changed.
     async fn refresh(
         &self,
         handle: &Handle,
@@ -580,26 +826,47 @@ impl Coordinator {
         indices: &[usize],
         interrupted: &mut HashSet<usize>,
     ) -> Result<bool, String> {
+        let now = self.now();
         let mut outcomes = Vec::new();
+        let mut expired = Vec::new();
         for &index in indices {
-            let outcome = match &current.tasks[index].worker_id {
-                Some(worker) => match self.host.session(&current.owner, worker).await? {
-                    Some(snapshot) => run::worker_outcome(&snapshot),
-                    None => Outcome::Failed,
-                },
-                None => Outcome::Failed,
+            let task = &current.tasks[index];
+            let snapshot = match &task.worker_id {
+                Some(worker) => self.host.session(&current.owner, worker).await?,
+                None => None,
             };
+            let outcome = snapshot
+                .as_ref()
+                .map_or(Outcome::Failed, run::worker_outcome);
             let restarted = interrupted.remove(&index);
             if outcome != Outcome::Working {
                 outcomes.push((index, outcome, restarted));
+            } else if let Some(snapshot) = &snapshot {
+                let activity = run::worker_activity(snapshot, task.started_at);
+                if let Some(reason) = run::deadline_reason(task.started_at, &activity, now) {
+                    expired.push((index, reason));
+                }
             }
         }
-        if outcomes.is_empty() || self.stopping() {
+        if (outcomes.is_empty() && expired.is_empty()) || self.stopping() {
             return Ok(false);
         }
+        for (index, reason) in &expired {
+            if let Some(worker) = &current.tasks[*index].worker_id {
+                if let Err(error) = self.host.interrupt(&current.owner, worker).await {
+                    tracing::warn!(%error, reason, "A team worker that ran out of time could not be interrupted");
+                }
+            }
+        }
         self.update(handle, |run| {
+            // A stop from the user may have landed since `current` was read: only working tasks change.
             for (index, outcome, restarted) in outcomes {
                 let task = &mut run.tasks[index];
+                if task.state != TaskState::Working
+                    || task.worker_id != current.tasks[index].worker_id
+                {
+                    continue;
+                }
                 match outcome {
                     Outcome::Done(reply) => {
                         task.state = TaskState::Done;
@@ -616,6 +883,15 @@ impl Coordinator {
                             run.status = RunStatus::Interrupted;
                         }
                     }
+                }
+            }
+            for (index, reason) in expired {
+                let task = &mut run.tasks[index];
+                if task.state == TaskState::Working
+                    && task.worker_id == current.tasks[index].worker_id
+                {
+                    task.state = TaskState::Failed;
+                    task.error = Some(reason.into());
                 }
             }
         })
@@ -638,40 +914,25 @@ impl Coordinator {
             .unwrap_or_else(git::MergeOutcome::Refused);
         match outcome {
             git::MergeOutcome::Merged => {
-                self.update(handle, |run| run.tasks[index].merge = MergeState::Merged)
-                    .await?;
+                self.update(handle, |run| {
+                    // A stop that landed during the merge may have left a "not merged" note.
+                    run.tasks[index].merge = MergeState::Merged;
+                    run.tasks[index].merge_note = None;
+                    let prefix = format!("{label}: ");
+                    run.attention.retain(|note| !note.starts_with(&prefix));
+                })
+                .await?;
                 git::remove_worktree(&self.data_dir, &current.owner, &current.lead_cwd, tree.id)
                     .await;
                 Ok(())
             }
             git::MergeOutcome::Refused(detail) => self
                 .update(handle, |run| {
+                    // Only this task: the others still merge if they can, and the tasks of later
+                    // waves are skipped by the next step because this one is unmerged.
                     run.tasks[index].merge = MergeState::NotMerged;
+                    run.tasks[index].merge_note = Some(detail.clone());
                     run.attention.push(format!("{label}: {detail}"));
-                    for (other, task) in run.tasks.iter_mut().enumerate() {
-                        match task.state {
-                            TaskState::Waiting => {
-                                task.state = TaskState::Skipped;
-                                task.error = Some(
-                                    "Not started: an earlier task's changes need attention first."
-                                        .into(),
-                                );
-                            }
-                            TaskState::Done if task.merge == MergeState::Pending => {
-                                task.merge = MergeState::NotMerged;
-                                if let Some(tree) = &task.worktree {
-                                    run.attention.push(format!(
-                                        "Task {} · {}: not merged because an earlier merge needs attention. Its work is on branch {} in {}.",
-                                        other + 1,
-                                        task.task.title,
-                                        tree.branch,
-                                        tree.path
-                                    ));
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
                 })
                 .await
                 .map(|_| ()),
@@ -742,7 +1003,7 @@ impl Coordinator {
                     }
                 })
                 .await?;
-                wait(handle, RETRY_DELAY).await;
+                wait(handle, self.timing.retry_delay).await;
                 Ok(true)
             }
         }
@@ -855,6 +1116,16 @@ pub(crate) fn routes() -> Router<AppState> {
             "/api/orchestra/runs/{id}/tasks/{index}/retry",
             post(retry_task),
         )
+        .route(
+            "/api/orchestra/runs/{id}/tasks/{index}/cancel",
+            post(cancel_task),
+        )
+        .route(
+            "/api/orchestra/runs/{id}/tasks/{index}/merge",
+            post(merge_task),
+        )
+        .route("/api/orchestra/runs/{id}/cancel", post(cancel_run))
+        .route("/api/orchestra/runs/{id}/resume", post(resume_run))
 }
 
 fn fail(failure: Failure) -> ApiError {
@@ -932,6 +1203,66 @@ async fn retry_task(
     }
     let run = coordinator(&state)
         .retry(&user.user_id, &id, index)
+        .await
+        .map_err(fail)?;
+    Ok(reply(json!({ "run": run })))
+}
+
+async fn cancel_task(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    UrlPath((id, index)): UrlPath<(String, usize)>,
+) -> Result<Reply, ApiError> {
+    if !valid_id(&id) {
+        return Err(ApiError::bad_request("Invalid team run"));
+    }
+    let run = coordinator(&state)
+        .stop_task(&user.user_id, &id, index)
+        .await
+        .map_err(fail)?;
+    Ok(reply(json!({ "run": run })))
+}
+
+async fn merge_task(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    UrlPath((id, index)): UrlPath<(String, usize)>,
+) -> Result<Reply, ApiError> {
+    if !valid_id(&id) {
+        return Err(ApiError::bad_request("Invalid team run"));
+    }
+    let run = coordinator(&state)
+        .merge_again(&user.user_id, &id, index)
+        .await
+        .map_err(fail)?;
+    Ok(reply(json!({ "run": run })))
+}
+
+async fn cancel_run(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Reply, ApiError> {
+    if !valid_id(&id) {
+        return Err(ApiError::bad_request("Invalid team run"));
+    }
+    let run = coordinator(&state)
+        .stop_run(&user.user_id, &id)
+        .await
+        .map_err(fail)?;
+    Ok(reply(json!({ "run": run })))
+}
+
+async fn resume_run(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Reply, ApiError> {
+    if !valid_id(&id) {
+        return Err(ApiError::bad_request("Invalid team run"));
+    }
+    let run = coordinator(&state)
+        .restart_run(&user.user_id, &id)
         .await
         .map_err(fail)?;
     Ok(reply(json!({ "run": run })))

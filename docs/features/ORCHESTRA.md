@@ -169,9 +169,66 @@ isolation); the canvas does not know that before the run starts, so it says noth
    in Auto-edit to Supervised, and sends the results message once.
 
 Approvals still happen in the browser: the canvas follows each worker's own thread and
-shows its approval cards. Retrying a failed or skipped task
+shows its approval cards. Retrying a failed, stopped, timed-out or skipped task
 (`POST /api/orchestra/runs/{id}/tasks/{index}/retry`) starts a new worker for it, which
 replaces the old one in thread lineage, and the lead gets the results again afterwards.
+
+## When a task fails
+
+Waves are the adjacent `parallel: true` tasks of the plan (a shared folder still runs them one at a time,
+but this rule uses the plan's waves, so a failed task's plan-wave siblings still run). If any task of a
+wave ends **Failed** (could not start, the worker gave up, the user stopped it, or it timed out),
+every task in a **later** wave that has not started is marked **Skipped** with the reason
+"Skipped because task N failed", a final reviewer task included. A task that is unmerged
+(see Worker isolation) holds back later waves the same way. The tasks of the failed task's own wave are
+unaffected, so with "All at once" (one wave) siblings finish and merge. When nothing is left to
+run the run finishes and reports to the lead what succeeded, failed and was skipped.
+**Retry** on the failed task re-queues the tasks skipped because of it (`skippedBecause`); retrying
+a skipped task whose cause is still open is refused with "Retry task N first". Tasks skipped
+before this rule existed have no `skippedBecause` and are retried by hand.
+
+## Run controls
+
+Routes (all owner-scoped; a refusal is a 409 whose `error` the canvas shows):
+
+- `POST /api/orchestra/runs/{id}/tasks/{index}/cancel`: interrupts the worker's turn through the
+  session manager's normal stop and marks the task Failed with "Stopped by you". It is saved first, so
+  the driver never records a different reason; if the interrupt fails the task goes back to working
+  and its skipped dependents are un-skipped. The run goes on by the wave rule above.
+- `POST /api/orchestra/runs/{id}/cancel`: (refused when every task already finished) stops every running worker, marks tasks that never started
+  Skipped, keeps finished but unmerged work as "not merged" and ends the run as **interrupted** (the
+  existing status) with "You stopped the run. Retry a task to carry on." No report goes to the lead.
+- `POST /api/orchestra/runs/{id}/tasks/{index}/merge` and `/runs/{id}/resume`: see below.
+
+**Deadlines** are checked by the driver's existing 60 second recheck, no new timer: a working task is
+interrupted and marked Failed after `IDLE_LIMIT_MS` (20 minutes with no worker event) or
+`TOTAL_LIMIT_MS` (2 hours since its turn started), in `orchestra/run.rs`. A worker that is waiting for
+the user's approval or answer is not idle, so only the total limit applies to it. Tasks saved before the
+deadlines existed have no `startedAt` and are never timed out. Tests inject the clock and the waits
+(`Timing`).
+
+Each task in the run response carries `error` (the failure or skip reason), `skippedBecause`, `merge`
+and `mergeNote`; a working task also carries `lastActivityAt` and `waitingForApprovalSince` (when its
+worker raised an approval or question nobody answered), read from the worker's session when the run is
+listed rather than saved on every event.
+
+The canvas: a running task has a "···" menu next to its state with **Stop**, and a Stop button in its
+detail; the line above the tasks has **Stop all** while the run is running (it asks "Stop every task?"
+first); a task waiting for approval shows "Waiting for your approval" with **Open thread to approve**
+(from the server's `waitingForApprovalSince`, so it shows on devices that are not following the worker);
+a failed or stopped task shows its reason and **Retry**; a skipped task shows why and, when its cause is
+gone or unrelated, Retry. A refused control (for example "Retry task 1 first") appears in red under the
+progress line. The tasks' model labels come from the server run once it exists (`run.tasks[i].member`);
+before Start they come from the chat history's team.
+
+**Start refused.** If `POST /api/orchestra/runs` is refused or the server cannot be reached, the canvas
+shows "Couldn't start: <the server's reason>" above the progress line with **Try again**. It no longer
+posts again by itself until Try again is pressed.
+
+**Stopped on errors.** A step (starting a task, merging, reporting, waiting) that fails 5 times in a row
+(`MAX_STEP_FAILURES`, 15 seconds apart) ends the run as **failed** with the error text, which the canvas
+shows in the Team notice with **Resume** (`POST /api/orchestra/runs/{id}/resume`). Resume sets the run
+running again and the driver re-enters at the same step.
 
 The canvas reads runs from `GET /api/orchestra/runs?leadId=…`. It refreshes every 10
 seconds while the page is visible and the run is still going, never while the page is
@@ -195,10 +252,25 @@ If Git refuses a merge (a conflict, local changes in the way, or the lead's fold
 moved to another branch), the coordinator never forces it:
 
 - it aborts the merge, so the lead's branch is unchanged;
-- it records a **needs-attention** item naming the files and where the work is kept;
-- it marks the remaining tasks skipped and leaves other unmerged worktrees in place;
-- it reports to the lead straight away, listing the needs-attention items after the task
-  results.
+- it records a **needs-attention** item naming the files and where the work is kept, and the
+  refusal as the task's `mergeNote`;
+- it still merges every other task of the wave that merges cleanly: only the conflicting ones are
+  reported, so one conflict no longer leaves clean work stranded;
+- the tasks of later waves are skipped ("Not started: an earlier task's changes need attention
+  first.") because the next wave would start without that work;
+- the lead gets the report with the needs-attention items after the task results.
+
+**Merge again** (`POST /api/orchestra/runs/{id}/tasks/{index}/merge`): a Done task whose merge was
+refused keeps its worktree. After the user fixed the cause (committed or stashed the lead's changes,
+checked out the branch again) the button puts the task back to merge-pending, clears its attention note,
+re-queues the later tasks skipped because of it and runs the driver again. It is refused for tasks
+that are not in that state.
+
+**Retry and worktrees.** Retrying a task starts a new attempt in a new worktree. The previous attempt's
+worktree and branch are removed when they hold nothing: no uncommitted files and no commits beyond the
+lead's branch. Workers are told not to commit, so a worktree that was used usually has uncommitted
+files and is kept; kept ones are recorded in the run's `leftovers` (task, path, branch) and listed in
+the task's detail. `orchestra/cleanup.rs` still removes only merged worktrees.
 
 Folders that are not Git projects, are on a detached HEAD or have no commits fall back to
 the shared folder. There, tasks run one at a time, and the worker prompt says the folder is
@@ -220,6 +292,12 @@ On startup (`start_services`) unfinished runs resume:
 - Workers that were still busy did not survive the restart, because agent processes are
   stopped. Their tasks become failed ("Stopped when the server restarted.") and the run
   becomes **interrupted**. Nothing more starts until the user retries those tasks.
+
+Runs saved before the run controls load as they were: every new field (`startedAt`,
+`skippedBecause`, `mergeNote`, `leftovers`) is optional with a default
+(`orchestra/fixtures/old_run.json` is a saved run in the old format that a test loads). Such a run has no
+deadline for the task that was already working, and its already-skipped tasks are not re-queued
+automatically.
 - A run that was between steps (starting a task, merging, or waiting to report) carries on.
 
 `shutdown_services` stops the coordinator first, so it never reads the sessions shutting
@@ -229,9 +307,15 @@ down as failed work.
 
 - `rust/crates/api/src/orchestra/tests.rs` covers the plan protocol, wave ordering, worker
   outcomes, the results format, shared-folder runs, worktree merges, merge conflicts,
-  restart recovery, start failures, a busy lead, owner scoping and the routes.
-- `frontend/src/hooks/useOrchestraTeam.test.jsx` covers the viewer: starting a run once,
-  mapping states, retries and visibility-aware refreshes.
+  restart recovery, start failures, a busy lead, owner scoping and the routes, and the run controls:
+  stopping a task and a run, both deadlines with an injected clock, the approval wait, skipping later
+  waves and re-queueing them on retry, merge again, a partial-wave merge, worktree clean-up on retry,
+  the step-failure limit with resume and loading a run saved in the old format.
+- `frontend/src/hooks/useOrchestraTeam.test.jsx` covers the viewer: starting a run once, a refused or
+  unreachable start with Try again, mapping states, retries, stop, merge again and resume, refusals
+  shown to the user, and visibility-aware refreshes. `OrchestraView.test.jsx` ("run controls") covers
+  Stop, Stop all, Retry, Merge again, Resume, the Start error, the approval notice and the server-sourced
+  model labels; `OrchestraView.browser.test.jsx` checks their layout at 360 to 1300px and 44px targets.
 - `frontend/src/utils/orchestraTeam.test.js` covers moving tasks when the team changes
   (`reassignAgents`) and adding a model (`addBuilderFor`); `orchestraThreadTeam.test.js` and
   `useOrchestraThreadTeam.test.jsx` cover the per-thread edit; `OrchestraView.test.jsx` covers the Models

@@ -351,8 +351,8 @@ const TerminalPaneContent = function TerminalPaneContent({
   });
   const orchestraTeamView = useMemo(() => (orchestraTeam.team ? {
     members: orchestraTeam.team.members, workers: orchestraTeam.workers, snapshots: orchestraTeam.snapshots, states: orchestraTeam.states,
-    failures: orchestraTeam.failures, notice: orchestraTeam.notice, onApproveWorker: orchestraTeam.approveWorker, onRetryWorker: orchestraTeam.retryWorker, onOpenWorker: selectSession,
-  } : null), [orchestraTeam.team, orchestraTeam.workers, orchestraTeam.snapshots, orchestraTeam.states, orchestraTeam.failures, orchestraTeam.notice,
+    failures: orchestraTeam.failures, notice: orchestraTeam.notice, control: orchestraTeam.control, onApproveWorker: orchestraTeam.approveWorker, onRetryWorker: orchestraTeam.retryWorker, onOpenWorker: selectSession,
+  } : null), [orchestraTeam.team, orchestraTeam.workers, orchestraTeam.snapshots, orchestraTeam.states, orchestraTeam.failures, orchestraTeam.notice, orchestraTeam.control,
     orchestraTeam.approveWorker, orchestraTeam.retryWorker, selectSession]);
   // What the thread's team will be for the next message: the one set up on the canvas before Start, else its history's.
   const threadTeam = useOrchestraThreadTeam(pane.sessionId, orchestraTeam.team);

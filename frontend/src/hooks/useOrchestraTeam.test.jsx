@@ -6,7 +6,7 @@ import { withOrchestraInstructions } from '../utils/orchestraMode';
 import { apiFetch } from '../utils/api';
 import { TEAM_START_TEXT, normalizeTeam } from '../utils/orchestraTeam';
 
-const server = vi.hoisted(() => ({ runs: [], started: null, startStatus: 200, retried: [] }));
+const server = vi.hoisted(() => ({ runs: [], started: null, startStatus: 200, retried: [], refuse: '', startError: 'No' }));
 vi.mock('../utils/api', () => ({ apiFetch: vi.fn() }));
 
 const team = normalizeTeam({ members: [
@@ -46,16 +46,18 @@ function setup({ messageList = messages, sessions = [] } = {}) {
 const calls = (method, path) => apiFetch.mock.calls.filter(([url, options]) => (options?.method || 'GET') === method && url.startsWith(path));
 
 beforeEach(() => {
-  Object.assign(server, { runs: [], started: serverRun({}), startStatus: 200, retried: [] });
+  Object.assign(server, { runs: [], started: serverRun({}), startStatus: 200, retried: [], refuse: '', startError: 'No', unreachable: false });
   apiFetch.mockReset();
   apiFetch.mockImplementation(async (url, options = {}) => {
     if (options.method === 'POST' && url === '/api/orchestra/runs') {
-      if (server.startStatus !== 200) return reply(server.startStatus, { error: 'No' });
+      if (server.unreachable) throw new TypeError('Failed to fetch');
+      if (server.startStatus !== 200) return reply(server.startStatus, { error: server.startError });
       server.runs = [server.started];
       return reply(200, { run: server.started });
     }
-    if (options.method === 'POST' && url.includes('/retry')) {
+    if (options.method === 'POST' && /\/(retry|cancel|merge|resume)$/.test(url)) {
       server.retried.push(url);
+      if (server.refuse) return reply(409, { error: server.refuse });
       return reply(200, { run: server.started });
     }
     return reply(200, { runs: server.runs });
@@ -178,5 +180,72 @@ describe('useOrchestraTeam', () => {
     expect(hook.result.current.snapshots).toBe(first);
     act(() => hook.result.current.reportWorker('ss-z', { ...base, log: ['Read app.js', 'Edited app.js'] }));
     expect(hook.result.current.snapshots['ss-z'].log).toEqual(['Read app.js', 'Edited app.js']);
+  });
+  it('keeps the server\'s refusal to start, stops posting, and posts again on Try again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    server.startStatus = 409;
+    server.startError = 'The lead is still working.';
+    const { hook } = setup();
+    await waitFor(() => expect(hook.result.current.control.startError).toBe('The lead is still working.'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(TEAM_REFRESH_MS * 2); });
+    expect(calls('POST', '/api/orchestra/runs')).toHaveLength(1);
+    server.startStatus = 200;
+    await act(async () => { await hook.result.current.control.retryStart(); });
+    expect(calls('POST', '/api/orchestra/runs')).toHaveLength(2);
+    expect([hook.result.current.run?.id, hook.result.current.control.startError]).toEqual(['run-1', '']);
+  });
+
+  it('shows a start that could not reach the server the same way', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    server.unreachable = true;
+    const { hook } = setup();
+    await waitFor(() => expect(hook.result.current.control.startError).toBe('The server could not be reached.'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(TEAM_REFRESH_MS * 2); });
+    expect(calls('POST', '/api/orchestra/runs')).toHaveLength(1);
+    server.unreachable = false;
+    await act(async () => { await hook.result.current.control.retryStart(); });
+    expect(hook.result.current.run?.id).toBe('run-1');
+  });
+
+  it('posts stop, stop all, merge again and resume to their routes', async () => {
+    server.started = serverRun({ 0: 'working' });
+    const { hook } = setup();
+    await waitFor(() => expect(hook.result.current.run).not.toBeNull());
+    await act(async () => { await hook.result.current.control.stopTask(0); });
+    await act(async () => { await hook.result.current.control.stopRun(); });
+    await act(async () => { await hook.result.current.control.mergeAgain(1); });
+    await act(async () => { await hook.result.current.control.resumeRun(); });
+    expect(server.retried).toEqual([
+      '/api/orchestra/runs/run-1/tasks/0/cancel', '/api/orchestra/runs/run-1/cancel', '/api/orchestra/runs/run-1/tasks/1/merge', '/api/orchestra/runs/run-1/resume',
+    ]);
+  });
+
+  it('shows why the server refused a control, and clears it on the next one', async () => {
+    server.started = serverRun({ 0: 'failed' });
+    const { hook } = setup();
+    await waitFor(() => expect(hook.result.current.run).not.toBeNull());
+    server.refuse = 'Retry task 1 first: this task was skipped because it failed.';
+    await act(async () => { await hook.result.current.retryWorker(1); });
+    expect(hook.result.current.control.actionError).toBe("Couldn't retry the task: Retry task 1 first: this task was skipped because it failed.");
+    server.refuse = '';
+    await act(async () => { await hook.result.current.retryWorker(0); });
+    expect(hook.result.current.control.actionError).toBe('');
+  });
+
+  it('reads each task\'s member, reason, merge and approval wait from the server run', async () => {
+    server.started = serverRun({ 0: 'working', 1: 'failed', 2: 'skipped' }, { status: 'interrupted', error: 'You stopped the run. Retry a task to carry on.', leftovers: [{ task: 1, id: 'w', path: '/tmp/w', branch: 'b' }] });
+    server.started.tasks[0].waitingForApprovalSince = 1700;
+    server.started.tasks[1].error = 'Stopped by you';
+    server.started.tasks[2].error = 'Skipped because task 2 failed';
+    server.started.tasks[2].skippedBecause = 1;
+    const { hook } = setup();
+    await waitFor(() => expect(hook.result.current.run).not.toBeNull());
+    const { control, states, notice } = hook.result.current;
+    expect([control.members, control.status, control.leftovers, control.tasks.map(task => [task.state, task.error, task.skippedBecause, task.waitingForApprovalSince]), states, notice]).toEqual([
+      team.members, 'interrupted', [{ task: 1, id: 'w', path: '/tmp/w', branch: 'b' }],
+      [['working', '', null, 1700], ['failed', 'Stopped by you', null, null], ['skipped', 'Skipped because task 2 failed', 1, null]],
+      { 0: 'needs', 1: 'failed', 2: 'failed' },
+      'You stopped the run. Retry a task to carry on.',
+    ]);
   });
 });

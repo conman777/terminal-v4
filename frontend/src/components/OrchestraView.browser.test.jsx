@@ -58,6 +58,23 @@ const FIXTURE = `
       { 2: 'Could not start the worker because the model rejected the request' }) },
     wideProposed: { messages: [request, plan(wide)], team: view({}, {}), interactive: true },
   };
+  const note = (name) => (...args) => { (window.__log ||= []).push([name, ...args]); };
+  const idle = { error: '', merge: 'pending', mergeNote: '', skippedBecause: null, waitingForApprovalSince: null, lastActivityAt: null };
+  const control = (tasks, extra = {}) => ({ members: null, tasks: tasks.map(task => ({ ...idle, ...task })), status: 'running', leftovers: [], startError: '', actionError: '', busy: false,
+    stopTask: note('stop'), stopRun: note('stopAll'), mergeAgain: note('merge'), resumeRun: note('resume'), retryStart: note('retryStart'), ...extra });
+  const controlled = (states, snapshots, failures, tasks, extra, notice) => ({ ...view(states, snapshots, failures), notice: notice || '', control: control(tasks, extra) });
+  scenarios.controlRunning = { messages: [request, plan(base), start], isStreaming: true, team: controlled({ 0: 'working', 1: 'working' }, {
+    a: { state: 'working', activity: 'Reading OrchestraView.css…', reply: '', steps: 3 }, b: { state: 'working', activity: 'Editing the menu', reply: '', steps: 2 } }, {},
+    [{ state: 'working' }, { state: 'working' }, { state: 'waiting' }]) };
+  scenarios.controlStartError = { messages: [request, plan(base), start], team: controlled({}, {}, {}, [], { status: '', startError: 'The lead is still answering. Wait for it to finish, then try again.' }) };
+  scenarios.controlFailed = { messages: [request, plan(base), start], team: controlled({ 0: 'failed', 1: 'done', 2: 'failed' }, { a: { state: 'failed', activity: '', reply: '', steps: 4 }, b: { state: 'done', activity: 'Reviewed the code', reply: 'Reviewed the code', steps: 5 } },
+    { 2: 'Skipped because task 1 failed' }, [{ state: 'failed', error: 'No activity for 20 minutes, so V4 stopped it.' }, { state: 'done', merge: 'notMerged', mergeNote: 'src/components/OrchestraView.css conflicts with main; the work is on branch codex/task-2-review-0123abcd.' },
+      { state: 'skipped', error: 'Skipped because task 1 failed', skippedBecause: 0 }], { status: 'reported', leftovers: [{ task: 0, id: 'w0', path: '/Users/me/.t3/worktrees/app/codex-task-1-inspect-0123abcd', branch: 'codex/task-1-inspect-0123abcd' }] },
+    'Needs attention: Task 2 · Review relevant UI code and conventions: src/components/OrchestraView.css conflicts with main.') };
+  scenarios.controlApproval = { messages: [request, plan(base), start], isStreaming: true, team: controlled({ 0: 'needs', 1: 'working' }, { a: { state: 'working', activity: 'Wants to run npm test', reply: '', steps: 1 }, b: { state: 'working', activity: 'Editing the menu', reply: '', steps: 2 } }, {},
+    [{ state: 'working', waitingForApprovalSince: 1700000000000 }, { state: 'working' }, { state: 'waiting' }]) };
+  scenarios.controlResume = { messages: [request, plan(base), start], team: controlled({}, {}, {}, [{ state: 'done', merge: 'merged' }, { state: 'waiting' }, { state: 'waiting' }], { status: 'failed', actionError: 'Couldn\u2019t resume the run: The server is busy.' },
+    'The team stopped after 5 failed attempts at the same step: the lead could not be reached.') };
   const members10 = normalizeTeam({ members: [
     { role: 'builder', agentId: 'codex', model: 'gpt-6-astra', label: 'Codex · GPT 6.2' },
     { role: 'builder', agentId: 'claude', model: 'sonnet', label: 'Claude · Sonnet 5.5' },
@@ -161,7 +178,7 @@ const fits = page => page.evaluate(() => {
   const inner = document.querySelector('.orc-inner').getBoundingClientRect();
   const view = document.querySelector('.orchestra-view');
   const docked = document.querySelector('.orc-pane');
-  const outside = [...document.querySelectorAll('.orc-tree-task, .orc-say, .orc-fork, .orc-card, .orc-node, .orc-detail, .orc-progress, .orc-modes, .orc-models, .orc-mchip, .orc-pm-trigger, .orc-pm-menu, .orc-hint')].filter(node => !docked?.contains(node)).flatMap(node => {
+  const outside = [...document.querySelectorAll('.orc-tree-task, .orc-say, .orc-fork, .orc-card, .orc-node, .orc-detail, .orc-progress, .orc-modes, .orc-models, .orc-mchip, .orc-run-head, .orc-start-error, .orc-lane-wait, .orc-lane-merge, .orc-needs, .orc-action-error, .orc-pm-trigger, .orc-pm-menu, .orc-hint')].filter(node => !docked?.contains(node)).flatMap(node => {
     const box = node.getBoundingClientRect();
     return box.left < inner.left - 0.5 || box.right > inner.right + 0.5 ? [`${node.className}: ${Math.round(box.left)}–${Math.round(box.right)} outside ${Math.round(inner.left)}–${Math.round(inner.right)}`] : [];
   });
@@ -529,6 +546,62 @@ describe('Orchestra task panels in a real browser', () => {
       expect([await small(proposed.page, '.orc-mode'), await small(running.page, '.orc-detail-close, .orc-detail .orc-link-btn')]).toEqual([[], []]);
     } finally { await proposed.context.close(); await running.context.close(); }
   }, 60000);
+
+  const CONTROL = ['controlRunning', 'controlStartError', 'controlFailed', 'controlApproval', 'controlResume'];
+
+  it.each(CONTROL.flatMap(scenario => [[scenario, 390], [scenario, 640], [scenario, 1100]]))('%s at %ipx keeps every box inside the canvas', async (scenario, width) => {
+    const { context, page } = await open(scenario, width, { touch: width < 500 });
+    try {
+      expect(await fits(page)).toEqual({ outside: [], clipped: [], sideways: false });
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('keeps the Stop menu and an open detail inside the canvas at any pane width', async () => {
+    const overflowing = [];
+    for (const [scenario, act, select] of [['controlRunning', 'more', null], ['controlFailed', '', 0], ['controlFailed', '', 1], ['controlApproval', '', 0]]) {
+      for (let width = 360; width <= 1300; width += 80) {
+        const { context, page } = await open(scenario, width, { touch: width < 500, act, task: 1, select });
+        try {
+          const result = await fits(page);
+          if (result.outside.length || result.clipped.length || result.sideways) overflowing.push({ scenario, act, select, width, ...result });
+        } finally { await context.close(); }
+      }
+    }
+    expect(overflowing).toEqual([]);
+  }, 300000);
+
+  it('stops a task from its menu, stops everything after a confirm, and tells the app what was pressed', async () => {
+    const { context, page } = await open('controlRunning', 1100, { act: 'more', task: 1 });
+    try {
+      await page.getByRole('menuitem', { name: 'Stop' }).click();
+      await page.getByRole('button', { name: 'Stop all' }).click();
+      expect(await page.evaluate(() => window.__log.filter(item => item[0] !== 'select'))).toEqual([['stop', 0]]);
+      await page.getByRole('button', { name: 'Yes, stop all' }).click();
+      expect(await page.evaluate(() => window.__log.filter(item => item[0] !== 'select'))).toEqual([['stop', 0], ['stopAll']]);
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('keeps 44px targets for every run control on a phone', async () => {
+    const pages = [await open('controlRunning', 390, { touch: true, act: 'more', task: 1 }), await open('controlStartError', 390, { touch: true }), await open('controlFailed', 390, { touch: true, select: 1 }),
+      await open('controlApproval', 390, { touch: true }), await open('controlResume', 390, { touch: true })];
+    try {
+      const small = page => page.locator('.orc-run-head .orc-btn, .orc-start-error .orc-btn, .orc-lane .orc-btn, .orc-needs .orc-btn, .orc-more-btn, .orc-pm-item').evaluateAll(nodes => nodes
+        .map(node => ({ label: node.getAttribute('aria-label') || node.textContent, height: node.getBoundingClientRect().height, width: node.getBoundingClientRect().width }))
+        .filter(box => box.height < 43.5 || box.width < 43.5));
+      expect(await Promise.all(pages.map(({ page }) => small(page)))).toEqual([[], [], [], [], []]);
+    } finally { await Promise.all(pages.map(({ context }) => context.close())); }
+  }, 90000);
+
+  it.each([[1100, 'dark'], [390, 'dark'], [1100, 'light']])('saves run-control screenshots at %ipx (%s)', async (width, theme) => {
+    if (!shotsDir) return;
+    const options = { theme, touch: width < 500, height: 900 };
+    const shots = [['control-running-stop', 'controlRunning', { act: 'more', task: 1 }], ['control-start-error', 'controlStartError', {}], ['control-failed-skipped', 'controlFailed', { select: 0 }],
+      ['control-approval-wait', 'controlApproval', {}], ['control-resume', 'controlResume', {}]];
+    for (const [name, scenario, extra] of shots) {
+      const { context, page } = await open(scenario, width, { ...options, ...extra });
+      try { await shoot(page, `${shotsDir}/${name}-${width}-${theme}.png`); } finally { await context.close(); }
+    }
+  }, 120000);
 
   // The canvas scrolls and follows its newest content, so each shot lets it grow to its full height and starts at the top.
   const shoot = async (page, path) => {

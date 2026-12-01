@@ -251,3 +251,51 @@ pub(crate) async fn remove_worktree(data_dir: &Path, owner: &str, lead_cwd: &str
         tracing::warn!(error = %error.message, "A merged team worktree was left in place");
     }
 }
+
+/// What happened to a worktree an earlier attempt left behind.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Disposition {
+    Removed,
+    /// It still holds work (commits or uncommitted files) that exists nowhere else.
+    Kept,
+}
+
+/// Removes an abandoned attempt's worktree and branch when they hold nothing: no files changed
+/// and no commits beyond the lead's branch. Workers are told not to commit, so a worktree that
+/// was used usually has uncommitted files, and those count as work too.
+pub(crate) async fn discard_unused_worktree(
+    data_dir: &Path,
+    owner: &str,
+    lead_cwd: &str,
+    lead: &LeadRepository,
+    tree: &TaskWorktree,
+) -> Disposition {
+    let checkout = Path::new(&tree.path);
+    if !checkout.exists() {
+        remove_worktree(data_dir, owner, lead_cwd, tree.id).await;
+        return Disposition::Removed;
+    }
+    let clean = git_ok(checkout, &["status", "--porcelain"])
+        .await
+        .is_ok_and(|status| status.is_empty());
+    let ahead = git_ok(
+        &lead.root,
+        &[
+            "rev-list",
+            "--count",
+            &format!("{}..{}", lead.branch, tree.branch),
+        ],
+    )
+    .await
+    .ok()
+    .and_then(|count| count.parse::<u64>().ok());
+    if !clean || ahead != Some(0) {
+        return Disposition::Kept;
+    }
+    remove_worktree(data_dir, owner, lead_cwd, tree.id).await;
+    if checkout.exists() {
+        Disposition::Kept
+    } else {
+        Disposition::Removed
+    }
+}
