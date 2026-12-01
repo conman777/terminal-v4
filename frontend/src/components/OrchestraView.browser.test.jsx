@@ -13,6 +13,8 @@ const FIXTURE = `
   import React from 'react';
   import { createRoot } from 'react-dom/client';
   import './src/styles.css';
+  import './src/WorkspaceUI.css';
+  import './src/ProUI.css';
   import { OrchestraView } from './src/components/OrchestraView';
   import { buildOrchestraGraph } from './src/utils/orchestraGraph';
   import { TEAM_START_TEXT, normalizeTeam, teamResultsText } from './src/utils/orchestraTeam';
@@ -38,7 +40,7 @@ const FIXTURE = `
   ];
   const start = { role: 'user', content: TEAM_START_TEXT, messageId: 'u1' };
   const view = (states, snapshots, failures = {}) => ({ members, workers: Object.fromEntries(Object.keys(snapshots).map((id, index) => [index, { sessionId: id }])), snapshots, states, failures,
-    onApproveWorker() {}, onOpenWorker() {}, onRetryWorker() {} });
+    onApproveWorker: (...args) => { (window.__log ||= []).push(['approve', ...args.slice(0, 3)]); }, onOpenWorker: id => { (window.__log ||= []).push(['open', id]); }, onRetryWorker: index => { (window.__log ||= []).push(['retry', index]); } });
   const longCommand = 'npm --prefix frontend run test -- --reporter=verbose --run src/components/OrchestraView.test.jsx src/utils/orchestraGraph.test.js';
   const scenarios = {
     proposed: { messages: [request, plan(base)], team: view({}, {}), interactive: true },
@@ -55,12 +57,13 @@ const FIXTURE = `
       { 2: 'Could not start the worker because the model rejected the request' }) },
     wideProposed: { messages: [request, plan(wide)], team: view({}, {}), interactive: true },
   };
-  const name = location.hash.slice(1) || 'proposed';
+  const [name = 'proposed', pane] = location.hash.slice(1).split('@');
   const scenario = scenarios[name];
   const { steps, flow } = buildOrchestraGraph({ messages: scenario.messages });
   createRoot(document.getElementById('root')).render(
-    <div style={{ height: '100vh', display: 'flex' }}>
-      <OrchestraView steps={steps} flow={flow} model="Fable 5.2" isStreaming={Boolean(scenario.isStreaming)} team={scenario.team} onSend={scenario.interactive ? async () => {} : undefined} onSelect={() => {}} />
+    <div style={{ height: '100vh', width: pane ? pane + 'px' : '100%', display: 'flex' }}>
+      <OrchestraView steps={steps} flow={flow} model="claude-sonnet-4-6" isStreaming={Boolean(scenario.isStreaming)} team={scenario.team} onSend={scenario.interactive ? async () => {} : undefined}
+        onSelect={value => { (window.__log ||= []).push(['select', value]); }} />
     </div>);
 `;
 
@@ -86,11 +89,11 @@ afterAll(async () => {
   if (server) await new Promise(resolve => server.close(resolve));
 });
 
-async function open(scenario, width, { theme = 'dark', touch = false, height = 900 } = {}) {
+async function open(scenario, width, { theme = 'dark', touch = false, height = 900, pane = 0 } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, ...(touch ? { hasTouch: true, isMobile: true } : {}) });
   await context.addInitScript(mode => { localStorage.setItem('theme', mode); }, theme);
   const page = await context.newPage();
-  await page.goto(`${origin}/#${scenario}`);
+  await page.goto(`${origin}/#${scenario}${pane ? `@${pane}` : ''}`);
   await page.evaluate(mode => document.documentElement.setAttribute('data-theme', mode), theme);
   await page.locator('.orc-tree-task').first().waitFor();
   return { context, page };
@@ -137,6 +140,54 @@ describe('Orchestra task panels in a real browser', () => {
     }
     expect(overflowing).toEqual([]);
   }, 180000);
+
+  it.each([880, 520, 400])('keeps every box inside a %ipx pane in a wide window', async pane => {
+    for (const scenario of ['proposed', 'wideProposed', 'running', 'wide']) {
+      const { context, page } = await open(scenario, 1400, { pane });
+      try {
+        expect({ scenario, ...(await fits(page)) }).toEqual({ scenario, outside: [], clipped: [], sideways: false });
+      } finally { await context.close(); }
+    }
+  }, 60000);
+
+  it('lets the controls inside a panel be clicked, and the rest of the panel select the task', async () => {
+    const proposed = await open('proposed', 880);
+    const wide = await open('wide', 880);
+    try {
+      const { page } = proposed;
+      await page.getByRole('button', { name: 'Run task 1 in parallel' }).click();
+      await page.getByRole('combobox', { name: 'Agent for task 1' }).selectOption('builder-2');
+      await page.getByRole('button', { name: 'Edit task 1' }).click();
+      const title = page.getByRole('textbox', { name: 'Task 1 title' });
+      await title.fill('Inspect the app');
+      const box = await page.locator('.orc-tree-title').nth(1).boundingBox();
+      await page.mouse.click(box.x + 20, box.y + 6);
+      expect({
+        parallel: await page.getByRole('button', { name: 'Run task 1 in parallel' }).getAttribute('aria-pressed'),
+        agent: await page.getByRole('combobox', { name: 'Agent for task 1' }).inputValue(),
+        title: await title.inputValue(),
+        selected: (await page.evaluate(() => window.__log)).at(-1),
+      }).toEqual({ parallel: 'false', agent: 'builder-2', title: 'Inspect the app', selected: ['select', { key: expect.stringMatching(/:task:1$/), label: 'Task 2 · Review relevant UI code and conventions' }] });
+      const lane = wide.page;
+      await lane.getByRole('button', { name: 'Approve' }).click();
+      await lane.getByRole('button', { name: 'Retry' }).click();
+      await lane.getByRole('button', { name: 'Open thread' }).first().click();
+      expect(await lane.evaluate(() => window.__log)).toEqual([['approve', 'b', true], ['retry', 2], ['open', 'a']]);
+    } finally { await proposed.context.close(); await wide.context.close(); }
+  }, 60000);
+
+  it('draws a keyboard focus ring around the whole panel', async () => {
+    const { context, page } = await open('running', 880);
+    try {
+      for (let step = 0; step < 12 && !(await page.locator('.orc-tree-task > .orc-hit:focus-visible').count()); step += 1) await page.keyboard.press('Tab');
+      const ring = await page.locator('.orc-tree-task:has(> .orc-hit:focus-visible)').evaluate(node => {
+        const style = getComputedStyle(node);
+        return { width: style.outlineWidth, style: style.outlineStyle, hit: getComputedStyle(node.querySelector(':scope > .orc-hit')).outlineStyle };
+      });
+      expect(ring).toEqual({ width: '2px', style: 'solid', hit: 'none' });
+      if (shotsDir) await page.locator('.orc-tree-row').first().screenshot({ path: `${shotsDir}/focus-ring-880-dark.png`, style: 'padding:6px' });
+    } finally { await context.close(); }
+  }, 60000);
 
   it('keeps 44px targets for the task controls on a phone', async () => {
     const { context, page } = await open('wideProposed', 390, { touch: true });
