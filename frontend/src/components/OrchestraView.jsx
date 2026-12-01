@@ -1,4 +1,4 @@
-import { Fragment, createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { LightweightMarkdown } from './LightweightMarkdown';
 import { OrchestraMark } from './OrchestraMark';
@@ -9,7 +9,7 @@ import { RUN_MODES, canvasDocks, progressSummary, runModeFlags, taskCounts, wave
 import { modelAppearance, taskSegments } from '../utils/orchestraAppearance';
 import { useConversationScroll } from '../hooks/useConversationScroll';
 import { AgentQuestionCard } from './AgentQuestionCard';
-import { OrchestraTeamPicker, teamModelOptions } from './OrchestraTeamPicker';
+import { teamModelOptions } from './OrchestraTeamPicker';
 import { PrivateOutputReview } from './PrivateOutputReview';
 import { UncertainApprovalReview } from './UncertainApprovalReview';
 import './OrchestraView.css';
@@ -181,28 +181,7 @@ function RunModeControl({ mode, onChange, disabled }) {
   );
 }
 
-// The members as small model squares with a count; opening it shows the team picker below the actions.
-function TeamControl({ team, open, onToggle, panelId, disabled }) {
-  const members = team?.members || [];
-  const count = `${members.length} ${members.length === 1 ? 'member' : 'members'}`;
-  return (
-    <button type="button" className="orc-team-btn" aria-expanded={open} aria-controls={open ? panelId : undefined} disabled={disabled}
-      aria-label={members.length ? `Team, ${count}` : 'Add a team'} onClick={onToggle}>
-      {members.length > 0 && <span className="orc-team-squares" aria-hidden="true">{members.map(member => <ModelSquare key={member.name} look={modelAppearance(member)} />)}</span>}
-      <span>{members.length ? `Team · ${members.length}` : 'Add a team'}</span>
-    </button>
-  );
-}
-
-function TeamPanel({ panelId, agents, members, onChange, disabled }) {
-  return (
-    <div id={panelId} className="orc-team-panel">
-      <OrchestraTeamPicker agents={agents} members={members} onChange={onChange} disabled={disabled} maxBuilders={IN_THREAD_BUILDER_LIMIT} />
-    </div>
-  );
-}
-
-function PlanActions({ onSend, startText = PLAN_ACCEPTED_TEXT, buildStart = () => ({ text: startText }), runMode = null, teamControl = null, notice = '' }) {
+function PlanActions({ onSend, startText = PLAN_ACCEPTED_TEXT, buildStart = () => ({ text: startText }), runMode = null, modelsRow = null, notice = '' }) {
   const [changing, setChanging] = useState(false);
   const [change, setChange] = useState('');
   const { send, sending, error, setError } = useCardSend(onSend);
@@ -225,11 +204,10 @@ function PlanActions({ onSend, startText = PLAN_ACCEPTED_TEXT, buildStart = () =
             <button type="button" className="orc-btn" disabled={sending} onClick={() => { setChanging(false); setError(''); }}>Cancel</button></>
           : <><button type="button" className="orc-btn is-primary" disabled={sending} onClick={start}>Start</button>
             <button type="button" className="orc-btn" disabled={sending} onClick={() => setChanging(true)}>Change plan</button>
-            {teamControl && <TeamControl {...teamControl} disabled={sending} />}
             {runMode && <RunModeControl {...runMode} disabled={sending} />}</>}
         {error && <span className="orc-error" role="alert">{error}</span>}
       </div>
-      {!changing && teamControl?.open && <TeamPanel {...teamControl} disabled={sending} />}
+      {!changing && modelsRow}
       {!changing && notice && <p className="orc-hint" role="status">{notice}</p>}
       {!changing && runMode?.sharedFolder && <p className="orc-hint">This folder is not a Git project, so tasks run one at a time whichever mode you pick.</p>}
       {!changing && !runMode?.sharedFolder && runMode?.mode === 'parallel' && <p className="orc-hint">Agents work in separate copies; edits to the same file may need your help to merge.</p>}
@@ -423,11 +401,12 @@ function TaskDetail({ task, look, agent, role, extra, onClose }) {
   return node ? createPortal(body, node) : null;
 }
 
-function TreeTask({ task, current, live, finished, selected, onSelect, renderInline, agent = '', member = null, leadModel = '', proposed = false, controls = null, children }) {
+function TreeTask({ task, current, live, finished, selected, onSelect, renderInline, agent = '', member = null, leadModel = '', proposed = false, controls = null, modelMenu = null, moreMenu = null, children }) {
   const blinking = task.status === 'working' && current && live;
   const note = !finished && task.note;
   const look = modelAppearance(member || { model: leadModel });
   const state = taskState(task);
+  const name = agent || leadModel || 'Orchestra';
   const segments = taskSegments({ status: task.status, completed: Math.max(task.activity?.length || 0, task.steps || 0), live: blinking });
   return (
     <div className="orc-tree-cell">
@@ -437,11 +416,10 @@ function TreeTask({ task, current, live, finished, selected, onSelect, renderInl
           onClick={() => onSelect(selected ? null : { key: task.key, label: `Task ${task.index + 1} · ${task.title}` })} />}
         <div className="orc-task-head">
           <div className="orc-tree-agent">
-            <ModelSquare look={look} />
-            <span className="orc-agent">{agent || leadModel || 'Orchestra'}</span>
-            <span className="orc-task-role">{member ? ROLE_LABEL[member.role] || 'Builder' : 'Lead'}</span>
+            {modelMenu ? modelMenu({ look, name }) : <><ModelSquare look={look} /><span className="orc-agent">{name}</span></>}
+            {(!modelMenu || member?.role === 'reviewer') && <span className="orc-task-role">{member ? ROLE_LABEL[member.role] || 'Builder' : 'Lead'}</span>}
           </div>
-          <span className={`orc-task-state is-${state.tone}`} aria-label={TASK_STATE_LABELS[task.status]}>{state.text}</span>
+          {moreMenu || <span className={`orc-task-state is-${state.tone}`} aria-label={TASK_STATE_LABELS[task.status]}>{state.text}</span>}
         </div>
         <div className="orc-task-body">
           <div className="orc-tree-heading"><span className="orc-tree-n" aria-hidden="true">{task.index + 1}.</span><div className="orc-tree-title">{task.title}</div></div>
@@ -482,7 +460,7 @@ function TaskTree({ tasks, current = -1, live = false, finished = false, selecte
                   <Fragment key={task.key}>
                     <TreeTask task={task} current={lane ? task.status === 'working' : task.index === current} live={lane ? true : live} finished={finished}
                       selected={selectedKey === task.key} onSelect={onSelect} renderInline={renderInline} agent={taskExtra.agent || leadLabel} member={taskExtra.member}
-                      leadModel={leadModel} proposed={proposed} controls={taskExtra.controls}>
+                      leadModel={leadModel} proposed={proposed} controls={taskExtra.controls} modelMenu={taskExtra.modelMenu} moreMenu={taskExtra.moreMenu}>
                       {task.index === current && attach}
                       {taskExtra.children}
                     </TreeTask>
@@ -665,11 +643,6 @@ function BuildCanvas({ step, isStreaming, selectedKey, onSelect, onClose, onSend
 
 const MAX_PLAN_TASKS = 12;
 
-function memberOption(member) {
-  const model = member.model && !String(member.label).toLowerCase().includes(member.model.toLowerCase()) ? ` (${member.model})` : '';
-  return `${member.name} · ${member.label}${model}`;
-}
-
 // The tasks as the user can edit them. With a team, each task carries the member that will run it, so
 // changing the plan can never silently reassign the others.
 function proposedDraft(step, team) {
@@ -697,93 +670,133 @@ function moveNotice({ moved, toLead }, team) {
 
 function pickerKey(option) { return `model:${option.agentId}\n${option.model}`; }
 
-// One task's model: a menu of the team first, then a divider and every other model on the machine.
-// Without a team, the lead is the first choice. It opens inline so it can never be clipped by the task panel.
-function ModelMenu({ number, value, groups, onPick }) {
+const sameModel = (a, b) => a.agentId === b.agentId && a.model === b.model;
+const taskCount = count => `${count} ${count === 1 ? 'task' : 'tasks'}`;
+
+const MenuClose = createContext(() => {});
+
+function Caret() {
+  return <svg className="orc-pm-caret" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m3.5 6 4.5 4.5L12.5 6" /></svg>;
+}
+
+// A button that opens a small menu in place (never in a portal, so it always sits by its button). Arrow
+// keys move between items, Escape or a click outside closes it, and picking an item closes it too.
+function PopMenu({ label, menuLabel, className = '', menuClassName = '', title, value, trigger, children }) {
   const [open, setOpen] = useState(false);
   const root = useRef(null);
-  const trigger = useRef(null);
-  const listId = useId();
-  const items = groups.flatMap(group => group.items);
-  const current = items.find(item => item.value === value) || items[0];
+  const button = useRef(null);
+  const menuId = useId();
   useEffect(() => {
     if (!open) return undefined;
-    const selected = root.current?.querySelector('[role="option"][aria-selected="true"]') || root.current?.querySelector('[role="option"]');
-    selected?.focus();
+    (root.current?.querySelector('[role^="menuitem"][aria-checked="true"]') || root.current?.querySelector('[role^="menuitem"]'))?.focus();
     const dismiss = event => { if (!root.current?.contains(event.target)) setOpen(false); };
     document.addEventListener('pointerdown', dismiss);
     return () => document.removeEventListener('pointerdown', dismiss);
   }, [open]);
-  const close = () => { setOpen(false); trigger.current?.focus(); };
+  const close = useCallback(() => { setOpen(false); button.current?.focus(); }, []);
   const handleKeyDown = event => {
     if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); close(); return; }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
     if (!open) { setOpen(true); return; }
-    const nodes = [...root.current.querySelectorAll('[role="option"]')];
+    const nodes = [...root.current.querySelectorAll('[role^="menuitem"]')];
     const index = nodes.indexOf(document.activeElement);
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? nodes.length - 1 : Math.min(Math.max(index + (event.key === 'ArrowDown' ? 1 : -1), 0), nodes.length - 1);
     nodes[next]?.focus();
   };
-  if (!current) return null;
   return (
-    <div className="orc-model" ref={root} onKeyDown={handleKeyDown} onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
-      <button type="button" ref={trigger} role="combobox" className="orc-model-trigger" aria-label={`Agent for task ${number}`} aria-haspopup="listbox"
-        aria-expanded={open} aria-controls={open ? listId : undefined} title={current.aria} data-value={current.value} onClick={() => setOpen(value => !value)}>
-        {current.look && <ModelSquare look={current.look} />}
-        <span className="orc-model-name">{current.label}</span>
-        <svg className="orc-model-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
-      </button>
-      {open && <div id={listId} className="orc-model-list" role="listbox" aria-label={`Models for task ${number}`}>
-        {groups.map((group, index) => (
-          <Fragment key={group.key}>
-            {index > 0 && <div className="orc-model-divider" aria-hidden="true" />}
-            <div role="group" aria-label={group.label}>
-              <div className="orc-model-heading" aria-hidden="true">{group.label}</div>
-              {group.items.map(item => (
-                <button key={item.value} type="button" role="option" className="orc-model-option" aria-selected={item.value === value} aria-label={item.aria} data-value={item.value}
-                  onClick={() => { onPick(item.choice); close(); }}>
-                  {item.look && <ModelSquare look={item.look} />}
-                  <span className="orc-model-name">{item.label}</span>
-                  {item.meta && <span className="orc-model-meta">{item.meta}</span>}
-                  {item.value === value && <span className="orc-model-check" aria-hidden="true">✓</span>}
-                </button>
-              ))}
-            </div>
-          </Fragment>
-        ))}
+    <div className="orc-pm" ref={root} onKeyDown={handleKeyDown} onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
+      <button type="button" ref={button} className={`orc-pm-trigger ${className}`} aria-label={label} title={title} data-value={value} aria-haspopup="menu" aria-expanded={open}
+        aria-controls={open ? menuId : undefined} onClick={() => setOpen(value => !value)}>{trigger}</button>
+      {open && <div id={menuId} role="menu" aria-label={menuLabel || label} className={`orc-pm-menu ${menuClassName}`}>
+        <MenuClose.Provider value={close}>{children}</MenuClose.Provider>
       </div>}
     </div>
   );
 }
 
-function modelGroups(members, others, lead, leadModel) {
-  const groups = [];
-  if (lead) groups.push({ key: 'lead', label: 'Lead', items: [{ value: '', label: 'Lead does it', aria: 'Lead does it', look: modelAppearance({ model: leadModel }), choice: { kind: 'lead' } }] });
-  if (members.length) groups.push({ key: 'team', label: 'Team', items: members.map(member => ({
-    value: member.name, label: member.label, meta: member.name, aria: memberOption(member), look: modelAppearance(member), choice: { kind: 'member', name: member.name },
-  })) });
-  if (others?.length) groups.push({ key: 'other', label: 'Other models', items: others.map(option => ({
-    value: pickerKey(option), label: option.label, aria: `Add ${option.label} to the team`, look: modelAppearance(option), choice: { kind: 'model', option },
-  })) });
-  return groups;
+function MenuItem({ role = 'menuitem', checked, look, meta, tone = '', value, onSelect, children }) {
+  const close = useContext(MenuClose);
+  return (
+    <button type="button" role={role} aria-checked={role === 'menuitem' ? undefined : Boolean(checked)} className={`orc-pm-item${tone ? ` is-${tone}` : ''}`} data-value={value}
+      onClick={() => { onSelect(); close(); }}>
+      {look && <ModelSquare look={look} />}
+      <span className="orc-pm-label">{children}</span>
+      {meta && <span className="orc-pm-meta">{meta}</span>}
+      {checked && <span className="orc-pm-check" aria-hidden="true">✓</span>}
+    </button>
+  );
 }
 
-function PlanTaskEditor({ number, item, team, others, leadModel, open, canRemove, onChange, onPick, onToggle, onRemove }) {
-  const members = team?.members?.length ? team.members : [];
-  const groups = modelGroups(members, others, members.length === 0, leadModel);
+const MenuDivider = () => <div className="orc-pm-divider" role="separator" />;
+
+// The model in a task's header is the button: the models already in use first (with how many tasks
+// each has), then the rest on this computer, then a shortcut that gives every builder task this model.
+function TaskModelMenu({ number, look, name, entries, others, current, onPick, onUseForAll }) {
+  return (
+    <PopMenu className="orc-model-btn" label={`Model for task ${number}: ${name}`} menuLabel={`Models for task ${number}`} title={name} value={current}
+      trigger={<><ModelSquare look={look} /><span className="orc-agent">{name}</span><Caret /></>}>
+      {entries.map(entry => (
+        <MenuItem key={entry.value} role="menuitemradio" value={entry.value} checked={entry.value === current} look={entry.look} meta={`${taskCount(entry.count)}${entry.checker ? ' · checks' : ''}`} onSelect={() => onPick(entry.choice)}>{entry.label}</MenuItem>
+      ))}
+      {others.length > 0 && <>
+        <MenuDivider />
+        {others.map(option => <MenuItem key={option.value} role="menuitemradio" value={option.value} look={option.look} onSelect={() => onPick(option.choice)}>{option.label}</MenuItem>)}
+      </>}
+      {onUseForAll && <><MenuDivider /><MenuItem tone="muted" onSelect={onUseForAll}>Use {name} for every task</MenuItem></>}
+    </PopMenu>
+  );
+}
+
+function TaskMoreMenu({ number, parallel, editing, canRemove, onToggleParallel, onToggleEdit, onRemove }) {
+  return (
+    <PopMenu className="orc-more-btn" label={`Options for task ${number}`} menuLabel={`Options for task ${number}`} menuClassName="is-more" trigger={<span aria-hidden="true">···</span>}>
+      <MenuItem onSelect={onToggleEdit}>{editing ? 'Done editing' : 'Edit task'}</MenuItem>
+      <MenuItem role="menuitemcheckbox" checked={parallel} onSelect={onToggleParallel}>Run alongside the task before</MenuItem>
+      {canRemove && <><MenuDivider /><MenuItem tone="danger" onSelect={onRemove}>Remove task</MenuItem></>}
+    </PopMenu>
+  );
+}
+
+function TaskEditFields({ number, item, onChange }) {
   return (
     <div className="orc-edit">
-      <div className="orc-edit-bar">
-        {groups.length > 0 && <ModelMenu number={number} value={members.length ? item.agent : ''} groups={groups} onPick={onPick} />}
-        <button type="button" className="orc-chip" aria-pressed={item.parallel} aria-label={`Run task ${number} in parallel`} onClick={() => onChange({ parallel: !item.parallel })}>Parallel</button>
-        <button type="button" className="orc-chip" aria-expanded={open} aria-label={`Edit task ${number}`} onClick={onToggle}>{open ? 'Done' : 'Edit'}</button>
-        {canRemove && <button type="button" className="orc-chip is-remove" aria-label={`Remove task ${number}`} onClick={onRemove}>×</button>}
-      </div>
-      {open && <div className="orc-edit-fields">
+      <div className="orc-edit-fields">
         <input className="orc-input" aria-label={`Task ${number} title`} placeholder="Task title" value={item.title} autoFocus onChange={event => onChange({ title: event.target.value })} />
         <textarea className="orc-input orc-textarea" aria-label={`Task ${number} brief`} placeholder="What the agent needs to know" rows={3} value={item.brief} onChange={event => onChange({ brief: event.target.value })} />
-      </div>}
+      </div>
+    </div>
+  );
+}
+
+// One line above the tasks: every builder model in play with its task count, a way to add another,
+// and the model that checks the work. Without a team it is just the label and the add button.
+function ModelsRow({ builders, reviewer, counts, addOptions, reviewerOptions, canAdd, onAdd, onRemove, onReviewer }) {
+  return (
+    <div className="orc-models" role="group" aria-label="Models">
+      <span className="orc-models-label">Models</span>
+      {builders.map(member => (
+        <span key={member.name} className="orc-mchip">
+          <ModelSquare look={modelAppearance(member)} />
+          <span className="orc-mchip-name">{member.label}</span>
+          <span className="orc-mchip-count">· {taskCount(counts[member.name] || 0)}</span>
+          {builders.length > 1 && <button type="button" className="orc-mchip-x" aria-label={`Remove ${member.label}`} onClick={() => onRemove(member)}>×</button>}
+        </span>
+      ))}
+      {canAdd && <PopMenu className="orc-mchip is-add" menuLabel="Models to add" trigger="+ Add model">
+        {addOptions.length ? addOptions.map(option => <MenuItem key={option.value} role="menuitemradio" look={modelAppearance(option)} onSelect={() => onAdd(option)}>{option.label}</MenuItem>)
+          : <div className="orc-pm-empty">Every model is already in use</div>}
+      </PopMenu>}
+      {builders.length > 0 && <span className="orc-models-by">
+        <span className="orc-models-label">Checked by</span>
+        <PopMenu className="orc-mchip" label={`Checked by: ${reviewer?.label || 'No check'}`} menuLabel="Who checks the work" menuClassName="is-end"
+          trigger={<>{reviewer && <ModelSquare look={modelAppearance(reviewer)} />}<span className="orc-mchip-name">{reviewer?.label || 'No check'}</span><Caret /></>}>
+          <MenuItem role="menuitemradio" checked={!reviewer} onSelect={() => onReviewer(null)}>No check</MenuItem>
+          {reviewerOptions.map(option => (
+            <MenuItem key={option.value} role="menuitemradio" checked={Boolean(reviewer) && sameModel(reviewer, option)} look={modelAppearance(option)} onSelect={() => onReviewer(option)}>{option.label}</MenuItem>
+          ))}
+        </PopMenu>
+      </span>}
     </div>
   );
 }
@@ -807,8 +820,6 @@ function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, wo
   const [mode, setMode] = useState('smart');
   const [open, setOpen] = useState(() => new Set());
   const [notice, setNotice] = useState('');
-  const [teamOpen, setTeamOpen] = useState(false);
-  const panelId = useId();
   const nextId = useRef(original.length);
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -825,8 +836,8 @@ function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, wo
     const text = moveNotice(result, editTeam);
     if (text) setNotice(text);
   }, [editTeam]);
-  const others = useMemo(() => (teamEdit ? teamModelOptions(teamEdit.agents).filter(option => !editTeam?.members.some(member => member.agentId === option.agentId && member.model === option.model)) : null),
-    [teamEdit, editTeam]);
+  const allOptions = useMemo(() => (teamEdit ? teamModelOptions(teamEdit.agents) : []), [teamEdit]);
+  const others = useMemo(() => allOptions.filter(option => !editTeam?.members.some(member => sameModel(member, option))), [allOptions, editTeam]);
   // The run mode decides every task's `parallel` flag; Smart order keeps the flags the lead set or the user edited.
   const flags = runModeFlags(mode, draft.map((item, index) => ({ parallel: item.parallel, role: planTeam ? memberFor(planTeam, { agent: item.agent }, index)?.role : 'builder' })));
   const effective = draft.map((item, index) => ({ ...item, parallel: flags[index] }));
@@ -872,29 +883,63 @@ function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, wo
     teamEdit.onChange(members);
     setNotice('');
   };
+  // Adds a model to the team as a builder (or finds it there) and gives back its member name, or null
+  // when the team is full.
+  const addBuilder = option => {
+    const added = addBuilderFor(teamEdit.members, option, IN_THREAD_BUILDER_LIMIT);
+    if (added.limit) { setNotice(`A team can have up to ${IN_THREAD_BUILDER_LIMIT} builders here. Remove one to add another.`); return null; }
+    if (added.members !== teamEdit.members) teamEdit.onChange(added.members);
+    return added.name;
+  };
   const chooseAgent = (id, choice) => {
     if (choice.kind !== 'model') { update(id, { agent: choice.kind === 'lead' ? '' : choice.name }); setNotice(''); return; }
-    const added = addBuilderFor(teamEdit.members, choice.option, IN_THREAD_BUILDER_LIMIT);
-    if (added.limit) { setNotice(`A team can have up to ${IN_THREAD_BUILDER_LIMIT} builders here. Remove one to add another.`); return; }
-    if (added.members !== teamEdit.members) teamEdit.onChange(added.members);
-    update(id, { agent: added.name });
+    const name = addBuilder(choice.option);
+    if (name === null) return;
+    update(id, { agent: name });
     setNotice(!editTeam && draft.length > 1 ? `A team runs the whole plan, so the other tasks go to ${choice.option.label} too until you pick another model for them.` : '');
   };
+  const addModel = option => {
+    if (addBuilder(option) === null) return;
+    setNotice(!editTeam && draft.length > 1 ? `A team runs the whole plan, so every task goes to ${option.label} until you pick another model for a task.` : '');
+  };
+  const memberNames = draft.map((item, index) => (planTeam ? memberFor(planTeam, { agent: item.agent }, index)?.name || '' : ''));
+  const isBuilderName = name => planTeam?.members.find(member => member.name === name)?.role === 'builder';
+  const counts = memberNames.reduce((all, name) => ({ ...all, [name]: (all[name] || 0) + 1 }), {});
+  const giveEveryTaskTo = name => {
+    setDraft(current => current.map((item, index) => (isBuilderName(memberNames[index]) ? { ...item, agent: name } : item)));
+    setNotice('');
+  };
+  const builders = planTeam?.members.filter(member => member.role === 'builder') || [];
+  const entries = planTeam
+    ? planTeam.members.map(member => ({
+      value: member.name, label: member.label, look: modelAppearance(member), count: counts[member.name] || 0, choice: { kind: 'member', name: member.name },
+      // A checker on the same model as a builder would otherwise look like a second copy of it.
+      checker: member.role === 'reviewer' && builders.some(builder => sameModel(builder, member)),
+    }))
+    : [{ value: '', label: 'Lead does it', look: modelAppearance({ model }), count: draft.length, choice: { kind: 'lead' } }];
+  const otherItems = others.map(option => ({ value: pickerKey(option), label: option.label, look: modelAppearance(option), choice: { kind: 'model', option } }));
   const lane = editable
     ? task => {
       const item = effective[task.index];
       const member = planTeam ? memberFor(planTeam, task, task.index) : null;
+      const number = task.index + 1;
+      const elsewhere = member?.role === 'builder' && memberNames.some((name, index) => name !== member.name && isBuilderName(name) && index !== task.index);
       return {
         agent: member?.label || '',
         member,
-        children: item && <PlanTaskEditor number={task.index + 1} item={{ ...item, agent: member?.name || item.agent }} team={planTeam} others={others} leadModel={model} open={open.has(item.id)} canRemove={draft.length > 1}
-          onChange={patch => (Object.hasOwn(patch, 'parallel') ? toggleParallel(item.id) : update(item.id, patch))} onPick={choice => chooseAgent(item.id, choice)}
-          onToggle={() => toggle(item.id)} onRemove={() => removeTask(item.id)} />,
+        modelMenu: item && (({ look, name }) => <TaskModelMenu number={number} look={look} name={name} entries={entries} others={otherItems} current={member?.name || ''}
+          onPick={choice => chooseAgent(item.id, choice)} onUseForAll={elsewhere ? () => giveEveryTaskTo(member.name) : null} />),
+        moreMenu: item && <TaskMoreMenu number={number} parallel={item.parallel} editing={open.has(item.id)} canRemove={draft.length > 1}
+          onToggleParallel={() => toggleParallel(item.id)} onToggleEdit={() => toggle(item.id)} onRemove={() => removeTask(item.id)} />,
+        children: item && open.has(item.id) && <TaskEditFields number={number} item={item} onChange={patch => update(item.id, patch)} />,
       };
     }
     : planTeam ? task => { const member = memberFor(planTeam, task, task.index); return { agent: member.label, member }; } : null;
-  const teamControl = editable && teamEdit
-    ? { team: editTeam, open: teamOpen, onToggle: () => setTeamOpen(value => !value), panelId, agents: teamEdit.agents, members: teamEdit.members, onChange: applyTeamMembers }
+  const modelsRow = editable && teamEdit
+    ? <ModelsRow builders={builders} reviewer={planTeam?.members.find(member => member.role === 'reviewer') || null} counts={counts} addOptions={others} reviewerOptions={allOptions}
+      canAdd={builders.length < IN_THREAD_BUILDER_LIMIT} onAdd={addModel}
+      onRemove={member => applyTeamMembers(planTeam.members.filter(other => other.name !== member.name))}
+      onReviewer={option => applyTeamMembers([...builders, ...(option ? [{ role: 'reviewer', agentId: option.agentId, model: option.model, label: option.label }] : [])])} />
     : null;
   return (
     <div className="orc-build" role="group" aria-label="Proposed plan">
@@ -904,7 +949,7 @@ function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, wo
           : <span className="orc-say-text">{tasks.length === 1 ? 'One task' : `${tasks.length} tasks`}</span>}
       </LeadSay>
       {active && <PlanActions onSend={onSend} startText={startText} buildStart={buildStart} runMode={planTeam && tasks.length > 1 ? { mode, onChange: setMode, sharedFolder } : null}
-        teamControl={teamControl} notice={notice} />}
+        modelsRow={modelsRow} notice={notice} />}
       <TaskTree tasks={tasks} selectedKey={selectedKey} onSelect={onSelect} onClose={onClose} renderInline={() => null} lane={lane} leadModel={model} leadLabel={modelLabel} proposed />
       {editable && draft.length < MAX_PLAN_TASKS && <button type="button" className="orc-btn orc-add-task" onClick={addTask}>+ Add task</button>}
     </div>

@@ -1642,10 +1642,10 @@ describe('TerminalPane', () => {
     render(<TerminalPane {...buildProps({ pane: { id: 'pane-1', sessionId: id }, sessionAiTypes: {},
       sessions: [{ id, runtime: 'codex', cwd: '/repo/current', title: 'Chat', isActive: true }] })} />);
     act(() => writeOrchestraView(id, true));
-    expect(await screen.findByRole('button', { name: 'Add a team' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '+ Add model' })).toBeInTheDocument();
     await waitFor(() => expect(catalogFetch).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole('combobox', { name: 'Agent for task 1' }));
-    fireEvent.click(await screen.findByRole('option', { name: 'Add Codex · gpt-6-astra to the team' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Model for task 1: / }));
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Codex · gpt-6-astra' }));
     fireEvent.click(screen.getByRole('button', { name: 'Start' }));
     await waitFor(() => expect(structuredSendMessage).toHaveBeenCalledTimes(1));
     const sent = structuredSendMessage.mock.calls[0][0];

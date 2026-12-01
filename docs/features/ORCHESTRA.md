@@ -42,25 +42,36 @@ The lead line on the canvas shows the model the way the team picker names it
 The team is not only chosen on the new-thread screen. While a plan is proposed and waiting for
 Start, the canvas lets the user change it:
 
-- **Team control**: next to Start / Change plan, a "Team · 3" button with one small model square per
-  member (or "Add a team" for a thread with none). It opens the same team picker as the new-thread
-  screen (add or remove builders, choose a reviewer) under the actions row.
-- **Task model menu**: every task always has one, even when the thread has no team. It lists the team
-  first, then a divider and every other available conversation model (the options of
-  `teamModelOptions(agents)`, from the catalog the pane already loads for the lead's label). Picking a
-  model that is not a member adds it as the last builder (an identical member is reused, never
-  copied) and gives the task to it; at the in-thread limit a short message appears instead (see "A
-  server older than the frontend" below for why that limit is 4, not 8). Tasks that name no member are
-  pinned to the member they show as soon as a team exists, so adding a builder never moves them. The menu opens
-  inline inside the task panel, so the panel never clips it. "Lead does it" is offered only while the
-  team is empty: with a team, the server hands every task to a member (`member_for`), so a per-task
-  lead option would be a promise it cannot keep. Adding the first member to a plan that had no team
-  moves the whole plan onto the team, and a muted line says so.
-- **Removing a member** reassigns its tasks by member identity (agent and model), not by position,
-  because builders are renumbered: tasks follow their model, a removed member's tasks go to the
-  builder now in its place (reviewer tasks to the first builder), and with no builder left they go
-  to the lead. One muted line names what moved. A thread whose history already has a team keeps at
-  least one builder (see below).
+- **Models row**: between the Start row and the tasks, a "Models" row with one chip per builder model
+  in play (colour square, name, "· 2 tasks", and an × that removes it), a dashed "+ Add model" chip
+  that lists the models not yet in use, and on the right "Checked by" with the reviewer's model and a
+  menu to change it ("No check" clears it). With no team it shows only the label and "+ Add model".
+  The × is absent on the last builder, so a plan that has a team keeps one. At the in-thread builder
+  limit (4, see below) "+ Add model" is hidden. This replaces the old "Team · N" button and popover;
+  `OrchestraTeamPicker` is still used on the new-thread screen.
+- **The model in a task's header is the button** (name "Model for task 1: Claude · Sonnet 5.5"). Its
+  menu lists the models already in use with a muted task count on the right and a tick on the task's
+  current one, then a divider and every other available conversation model (the options of
+  `teamModelOptions(agents)`, from the catalog the pane already loads for the lead's label), then a
+  divider and "Use <model> for every task" (every builder task goes to this model; shown only when
+  some builder task is elsewhere). A checker on the same model as a builder is listed too, marked
+  "· checks", so a task can still go back to it. No `builder-1` / `reviewer` names appear in the UI.
+  Picking a model that is not a member adds it as the last builder (an identical member is reused,
+  never copied) and gives the task to it; at the in-thread limit a short message appears instead (see
+  "A server older than the frontend" below for why that limit is 4, not 8). Tasks that name no member
+  are pinned to the member they show as soon as a team exists, so adding a builder never moves them.
+  The menu opens in place under the header, never in a portal. "Lead does it" is offered only while
+  the team is empty: with a team, the server hands every task to a member (`member_for`), so a
+  per-task lead option would be a promise it cannot keep. Adding the first model to a plan that had
+  no team moves the whole plan onto the team, and a muted line says so.
+- **Task "···" menu** at the right of the header: "Edit task" (opens the title and brief fields; reads
+  "Done editing" while open), "Run alongside the task before" (the parallel flag, with a tick when
+  on) and, below a divider, "Remove task" (hidden for the only task). While a plan is proposed the
+  header shows no "Up next" state; started tasks keep their state and stay read-only.
+- **Removing a model** (the × on its chip) reassigns its tasks by member identity (agent and model),
+  not by position, because builders are renumbered: tasks follow their model, a removed model's tasks
+  go to the builder now in its place (reviewer tasks to the first builder), and with no builder left
+  they go to the lead. One muted line names what moved.
 
 How it reaches the server: no new message or endpoint. Every Orchestra message already carries the
 team in the hidden `Team:` line, and the server takes the latest `Team:` line at or before the start
@@ -79,7 +90,7 @@ history agrees and the override is dropped, and the override is ignored when the
 changed under it. Another device sees the edit only from the next message on. Which task is on which
 member before Start is not stored; after a reload the tasks follow the team by model.
 
-Models are fixed once the plan starts: the team control and the task menus are shown only while the
+Models are fixed once the plan starts: the Models row and the task menus are shown only while the
 plan waits for Start.
 
 A server older than the frontend: the team and the edits reach it the same way, so it runs
@@ -91,7 +102,7 @@ API binary is rebuilt. The new-thread screen still allows 8, so rebuild the bina
 than 4 builders there.
 
 A thread that already has a team cannot go back to no team: a message without a `Team:` line does
-not cancel an earlier one (the canvas and the server both keep looking back), so the team control
+not cancel an earlier one (the canvas and the server both keep looking back), so the Models row
 refuses to remove the last builder there.
 
 ## The board
@@ -124,7 +135,7 @@ Next to Start in the proposed plan, a control picks how the tasks run:
 
 The mode works by rewriting each task's `parallel` flag in the `<orchestra-plan-edits>` block that
 goes with `TEAM_START_TEXT`; the server already builds waves from those flags (`team_waves` in
-`plan.rs`), so no protocol change is needed. The per-task Parallel chips show the result, and
+`plan.rs`), so no protocol change is needed. The per-task "Run alongside the task before" ticks show the result, and
 editing one by hand moves the control back to Smart order. An unchanged Smart plan still sends the
 bare `TEAM_START_TEXT`. The control is shown only for a team plan with more than one task. A
 folder that is not a Git project runs one task at a time whatever the mode (see Worker
@@ -216,10 +227,10 @@ down as failed work.
   mapping states, retries and visibility-aware refreshes.
 - `frontend/src/utils/orchestraTeam.test.js` covers moving tasks when the team changes
   (`reassignAgents`) and adding a model (`addBuilderFor`); `orchestraThreadTeam.test.js` and
-  `useOrchestraThreadTeam.test.jsx` cover the per-thread edit; `OrchestraView.test.jsx` covers the team
-  control and the task model menu; `TerminalPane.test.jsx` checks that Start sends the edited team.
+  `useOrchestraThreadTeam.test.jsx` cover the per-thread edit; `OrchestraView.test.jsx` covers the Models
+  row, the header model menu and the "···" menu; `TerminalPane.test.jsx` checks that Start sends the edited team.
 - `frontend/src/utils/orchestraBoard.test.js` covers the run-mode flags, the summary counts and
   the grid and dock choices. `OrchestraView.test.jsx` covers the board, run modes and detail in
   jsdom; `OrchestraView.browser.test.jsx` checks real Chromium layout (grid columns, nothing past
-  the canvas from 360 to 1300px with ten tasks, the docked pane staying put, 44px touch targets), including a sweep with the team control or a task
+  the canvas from 360 to 1300px with ten tasks, the docked pane staying put, 44px touch targets), including a sweep with the Models row or a task
   menu open.
