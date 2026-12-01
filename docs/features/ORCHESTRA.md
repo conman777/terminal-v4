@@ -125,6 +125,12 @@ segments). It scales to a full plan:
   scroll; narrower, it opens directly under the selected panel's row. Escape or the close button
   closes it and returns focus to the panel. The next message still goes to the selected task.
 
+## Copying the thread's link
+
+A small icon button, "Copy link to this thread", sits at the top right of the canvas, out of the
+flow so it never moves the steps. It copies the lead thread's link (`<origin>/?thread=<sessionId>`,
+see `THREAD_LINKS.md`) and says "Link copied" for about two seconds, or "Could not copy the link".
+
 ## Run modes
 
 Next to Start in the proposed plan, a control picks how the tasks run:

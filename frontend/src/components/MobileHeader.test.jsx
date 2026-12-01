@@ -268,6 +268,32 @@ describe('MobileHeader', () => {
     expect(screen.queryByRole('button', { name: 'Find in thread', exact: true })).not.toBeInTheDocument();
   });
 
+  it('copies the open thread link from More actions and confirms it', async () => {
+    const writeText = vi.fn().mockResolvedValue();
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const props = buildProps({ activeSessions: [{ id: 'ss-phone', title: 'Thread' }], activeSessionId: 'ss-phone' });
+    render(<MobileHeader {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'More actions', exact: true }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copy link', exact: true })); });
+    expect([writeText.mock.calls, screen.getByRole('status').textContent]).toEqual([[[`${window.location.origin}/?thread=ss-phone`]], 'Link copied']);
+  });
+
+  it('reports a link copy failure with a way to dismiss it, and offers no link for a plain terminal', async () => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) } });
+    document.execCommand = vi.fn(() => false);
+    const view = render(<MobileHeader {...buildProps({ activeSessions: [{ id: 'ss-phone', title: 'Thread' }], activeSessionId: 'ss-phone' })} />);
+    fireEvent.click(screen.getByRole('button', { name: 'More actions', exact: true }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copy link', exact: true })); });
+    expect(screen.getByRole('alert').textContent).toBe('Could not copy link. Clipboard access was unavailable.');
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss link error' }));
+    expect(screen.queryByRole('alert')).toBe(null);
+    delete document.execCommand;
+    view.unmount();
+    render(<MobileHeader {...buildProps()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'More actions', exact: true }));
+    expect(screen.queryByRole('button', { name: 'Copy link', exact: true })).toBe(null);
+  });
+
   it.each([[false, false], [true, true]])('offers the keyboard bar for an agent chat only when its thread terminal is open (open: %s)', (threadTerminalOpen, offered) => {
     render(<MobileHeader {...buildProps({ activeSessions: [{ id: 'ss-agent', title: 'Agent', isBusy: false }], activeSessionId: 'ss-agent', threadTerminalAvailable: true, threadTerminalOpen })} />);
     fireEvent.click(screen.getByRole('button', { name: 'More actions', exact: true }));

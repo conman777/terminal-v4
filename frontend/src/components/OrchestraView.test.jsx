@@ -1,5 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OrchestraView } from './OrchestraView';
 import { useOrchestraThreadTeam } from '../hooks/useOrchestraThreadTeam';
 import { PLAN_ACCEPTED_TEXT, RESULT_REVISE_PREFIX, buildOrchestraGraph, parsePlanEdits, withPlanEdits } from '../utils/orchestraGraph';
@@ -39,6 +39,31 @@ function renderView(graphInput, props = {}) {
   const { steps } = buildOrchestraGraph(graphInput);
   return render(<OrchestraView steps={steps} model="claude-sonnet" onApprove={vi.fn()} onSelect={vi.fn()} {...props} />);
 }
+
+describe('OrchestraView copy link', () => {
+  afterEach(() => { cleanup(); delete document.execCommand; });
+
+  it('copies the lead thread link from an icon button at the top of the canvas and says so', async () => {
+    const writeText = vi.fn().mockResolvedValue();
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    render(<OrchestraView steps={[]} sessionId="ss-lead" />);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copy link to this thread' })); });
+    expect([writeText.mock.calls, screen.getByRole('status').textContent]).toEqual([[[`${window.location.origin}/?thread=ss-lead`]], 'Link copied']);
+  });
+
+  it('says when the link could not be copied', async () => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) } });
+    document.execCommand = vi.fn(() => false);
+    render(<OrchestraView steps={[]} sessionId="ss-lead" />);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copy link to this thread' })); });
+    expect(screen.getByRole('alert').textContent).toBe('Could not copy the link');
+  });
+
+  it('has no button without a thread to link to', () => {
+    render(<OrchestraView steps={[]} />);
+    expect(screen.queryByRole('button', { name: 'Copy link to this thread' })).toBe(null);
+  });
+});
 
 describe('OrchestraView', () => {
   it('follows new content only while the reader is at the bottom', () => {

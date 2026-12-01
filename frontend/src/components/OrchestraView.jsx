@@ -8,6 +8,7 @@ import { IN_THREAD_BUILDER_LIMIT, TEAM_START_TEXT, addBuilderFor, memberFor, nor
 import { RUN_MODES, canvasDocks, progressSummary, runModeFlags, taskCounts, waveLayout } from '../utils/orchestraBoard';
 import { modelAppearance, taskSegments } from '../utils/orchestraAppearance';
 import { useConversationScroll } from '../hooks/useConversationScroll';
+import { useThreadLinkCopy } from '../hooks/useThreadLinkCopy';
 import { AgentQuestionCard } from './AgentQuestionCard';
 import { teamModelOptions } from './OrchestraTeamPicker';
 import { PrivateOutputReview } from './PrivateOutputReview';
@@ -967,6 +968,22 @@ function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, wo
   );
 }
 
+// Copies the lead thread's link; it sits out of flow at the top of the canvas so it never shifts the steps.
+function CopyThreadLink({ sessionId }) {
+  const { state, copy } = useThreadLinkCopy();
+  return (
+    <div className="orc-copy-link">
+      {state === 'copied' && <span className="orc-copy-note" role="status">Link copied</span>}
+      {state === 'failed' && <span className="orc-copy-note is-error" role="alert">Could not copy the link</span>}
+      <button type="button" className="orc-copy-btn" aria-label="Copy link to this thread" title="Copy link to this thread" onClick={() => copy(sessionId)}>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M10 14a4.5 4.5 0 0 0 6.4 0l3.1-3.1a4.5 4.5 0 0 0-6.4-6.4l-1 1" /><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3.1 3.1a4.5 4.5 0 0 0 6.4 6.4l1-1" />
+        </svg>
+      </button>
+    </div>
+  );
+}
+
 export const OrchestraView = memo(function OrchestraView({
   steps = [],
   model = '',
@@ -1115,6 +1132,7 @@ export const OrchestraView = memo(function OrchestraView({
   return (
     <DetailContext.Provider value={dock}>
     <div className="orc-shell" ref={shellRef} onKeyDown={handleKeyDown}>
+    {sessionId && <CopyThreadLink sessionId={sessionId} />}
     <section className="orchestra-view" aria-label="Orchestra canvas" ref={containerRef} onScroll={handleScroll}>
       <div className="orc-inner">
         {steps.length === 0 ? (

@@ -10,7 +10,8 @@ import { resolveWorktreeOrigin } from './utils/worktreeOrigin';
 import { reopenWorkspaceSession } from './utils/workspaceNavigation';
 import { isStructuredSessionId } from './utils/structuredSessions';
 import { busyTransitions, notifyAgent } from './utils/agentNotifications';
-import { onNotificationThread, startPresenceReporting, takeLaunchThread } from './utils/pushNotifications';
+import { onNotificationThread, startPresenceReporting } from './utils/pushNotifications';
+import { useThreadLocation } from './hooks/useThreadLocation';
 import { formatBinding, loadBindings } from './utils/keybindings';
 import { isCompanionSession } from './utils/sidebarSessionScope';
 import { projectNameFromPath } from './utils/projectBadge';
@@ -1003,7 +1004,6 @@ function AppContent({ serverControl }) {
   }, [cancelHistoryNavigation, restoreSession, unarchiveSession, addSessionToDesktop, selectSession, setPaneSession, focusPane, legacyLayout.activePaneId, setShowPreview, fullscreenPaneId, activeDesktopId]);
 
   // Opening a push notification lands on its thread, whether it launched the app or not.
-  const [launchThread, setLaunchThread] = useState(() => takeLaunchThread());
   const openNotificationThread = useCallback(async (sessionId) => {
     await handleSelectHistorySession(sessionId);
     if (isMobile) setMobileView('terminal');
@@ -1011,11 +1011,11 @@ function AppContent({ serverControl }) {
   const openNotificationThreadRef = useRef(openNotificationThread);
   openNotificationThreadRef.current = openNotificationThread;
   useEffect(() => onNotificationThread(id => { void openNotificationThreadRef.current(id); }), []);
-  useEffect(() => {
-    if (!launchThread || loadingSessions || sessionLoadError) return;
-    setLaunchThread(null);
-    void openNotificationThread(launchThread);
-  }, [launchThread, loadingSessions, sessionLoadError, openNotificationThread]);
+  useThreadLocation({
+    threadId: !showWorkspaceStart && isStructuredSessionId(activeSessionId) && sessions.some(session => session.id === activeSessionId) ? activeSessionId : null,
+    ready: !loadingSessions && !sessionLoadError,
+    open: openNotificationThread,
+  });
   useEffect(() => startPresenceReporting(), []);
 
   const handleSelectHistoryResult = useCallback(async row => {

@@ -1,4 +1,10 @@
-.orc-shell { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
+.orc-shell { position: relative; display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
+.orc-copy-link { position: absolute; top: 3px; right: 18px; z-index: 2; display: flex; align-items: center; gap: 6px; }
+.orc-copy-btn { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--text-muted); cursor: pointer; }
+.orc-copy-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+.orc-copy-btn:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
+.orc-copy-note { color: var(--text-muted); font: 12px/1.4 var(--font-ui); }
+.orc-copy-note.is-error { color: var(--error); }
 .orchestra-view {
   flex: 1 1 auto;
   min-width: 0;
@@ -318,4 +324,5 @@ button.orc-mchip:has(.orc-sq) { padding-left: 5px; }
 @media (max-width: 640px) { .orc-merge .orc-fork { display: none; } .orc-merge::before { content: ''; width: 1.5px; height: 20px; background: color-mix(in srgb, var(--success) 50%, var(--border-hover)); } .orc-cols, .orc-tree-row.is-cols-3 { grid-template-columns: minmax(0, 1fr) !important; } .orc-cols + .orc-fork, .orc-branch .orc-fork { display: none; } .orc-tree-row { gap: 10px; } }
 @media (max-width: 480px) { .orc-tree-row.is-cols-2 { grid-template-columns: minmax(0, 1fr); } }
 /* After the chip, select and link button rules, so the larger touch size is not overridden by them. */
+@media (pointer: coarse) { .orc-copy-btn { width: 36px; height: 36px; } .orc-copy-link { top: 0; right: 8px; } }
 @media (max-width: 768px), (pointer: coarse) { .orc-pm-trigger, .orc-pm-item, .orc-mchip-x, .orc-link-btn, .orc-mode { min-height: 44px; } .orc-mchip-x { min-width: 44px; } .orc-more-btn { min-width: 44px; } .orc-link-btn { padding: 2px 10px; } .orc-detail-close { width: 44px; height: 44px; } }

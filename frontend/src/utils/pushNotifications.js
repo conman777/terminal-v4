@@ -146,17 +146,6 @@ export function startPresenceReporting(env = browser()) {
   };
 }
 
-// A thread to open from a notification: the ?thread= launch parameter, removed once read.
-export function takeLaunchThread(win = browser().window) {
-  if (!win?.location) return null;
-  const url = new URL(win.location.href);
-  const thread = url.searchParams.get('thread');
-  if (!thread) return null;
-  url.searchParams.delete('thread');
-  win.history?.replaceState?.(win.history.state, '', url.pathname + url.search + url.hash);
-  return thread;
-}
-
 export function onNotificationThread(handler, env = browser()) {
   const worker = env.navigator?.serviceWorker;
   if (!worker?.addEventListener) return () => {};
