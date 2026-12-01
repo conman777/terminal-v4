@@ -438,6 +438,7 @@ impl AppState {
         structured_session_manager: StructuredSessionManager,
     ) -> Result<Self, String> {
         fs::create_dir_all(&config.data_dir).map_err(|error| error.to_string())?;
+        crate::file_access::protect_server_data_dir(&config.data_dir);
         #[cfg(unix)]
         let auth_database = auth_admission::open_database(&config.data_dir)?;
         #[cfg(unix)]

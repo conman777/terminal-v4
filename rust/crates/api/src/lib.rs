@@ -13,6 +13,7 @@ mod composer_drafts;
 mod cors;
 mod device_relay;
 mod external_auth;
+mod file_access;
 mod file_transfers;
 pub mod files;
 mod followup_queue;
@@ -3319,7 +3320,15 @@ async fn list_filesystem_folders(
     let allowed_roots = files::allowed_file_roots().map_err(ApiError::internal)?;
     let resolved_path = filesystem_list_path(requested_path, &allowed_roots)
         .map_err(file_api_error_or_bad_request)?;
-    let folders = visible_folder_names(&resolved_path).map_err(ApiError::bad_request)?;
+    let rules = file_access::FileDenyRules::current();
+    rules
+        .check(&resolved_path, file_access::FileAccess::Read)
+        .map_err(file_api_error)?;
+    let folders = visible_folder_names(&resolved_path)
+        .map_err(ApiError::bad_request)?
+        .into_iter()
+        .filter(|name| !rules.denies(&resolved_path.join(name), file_access::FileAccess::Read))
+        .collect::<Vec<_>>();
     let parent = resolved_path
         .parent()
         .filter(|parent| path_within_roots(parent, &allowed_roots))
@@ -10099,6 +10108,89 @@ mod tests {
             .expect("router should respond");
 
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn file_routes_refuse_server_data_and_omit_it_from_listings() {
+        let cwd = std::env::current_dir().unwrap();
+        let workspace = tempfile::Builder::new()
+            .prefix(".file-deny-test-")
+            .tempdir_in(&cwd)
+            .unwrap();
+        let data_dir = workspace.path().join("server-data");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::write(data_dir.join("jwt-secret.key"), "secret").unwrap();
+        fs::write(workspace.path().join("ok.txt"), "fine").unwrap();
+        let state = test_state_with_data_dir(data_dir.clone());
+        let token = issue_access_token(&state.config().jwt_secret, "file-deny-owner", "owner");
+        let call = |method: &'static str, uri: String, body: Option<Value>| {
+            let token = token.clone();
+            let router = app(state.clone());
+            async move {
+                let mut request = Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("authorization", format!("Bearer {token}"));
+                let body = match body {
+                    Some(body) => {
+                        request = request.header("content-type", "application/json");
+                        Body::from(body.to_string())
+                    }
+                    None => Body::empty(),
+                };
+                let response = router.oneshot(request.body(body).unwrap()).await.unwrap();
+                let status = response.status();
+                let bytes = response.into_body().collect().await.unwrap().to_bytes();
+                (status, String::from_utf8_lossy(&bytes).to_string())
+            }
+        };
+        let encoded = |path: &std::path::Path| {
+            url::form_urlencoded::byte_serialize(path.to_str().unwrap().as_bytes())
+                .collect::<String>()
+        };
+
+        let (download_status, _) = call(
+            "GET",
+            format!(
+                "/api/files/download?path={}",
+                encoded(&data_dir.join("jwt-secret.key"))
+            ),
+            None,
+        )
+        .await;
+        let (mkdir_status, mkdir_body) = call(
+            "POST",
+            "/api/files/mkdir".to_string(),
+            Some(json!({ "path": data_dir.join("planted").to_str().unwrap() })),
+        )
+        .await;
+        let (list_status, list_body) = call(
+            "GET",
+            format!("/api/files/list?path={}", encoded(workspace.path())),
+            None,
+        )
+        .await;
+        let (folders_status, folders_body) = call(
+            "GET",
+            format!("/api/fs/list?path={}", encoded(workspace.path())),
+            None,
+        )
+        .await;
+
+        assert_eq!(
+            (download_status, mkdir_status, list_status, folders_status),
+            (
+                StatusCode::FORBIDDEN,
+                StatusCode::FORBIDDEN,
+                StatusCode::OK,
+                StatusCode::OK
+            )
+        );
+        assert!(mkdir_body.contains("Access denied"), "{mkdir_body}");
+        assert!(!data_dir.join("planted").exists());
+        assert!(list_body.contains("ok.txt"), "{list_body}");
+        assert!(!list_body.contains("server-data"), "{list_body}");
+        assert!(!folders_body.contains("server-data"), "{folders_body}");
     }
 
     #[tokio::test]

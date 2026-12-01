@@ -3,6 +3,8 @@ use std::io::{Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use tokio::fs;
 
+use crate::file_access::{FileAccess, FileDenyRules};
+
 const MAX_ARCHIVE_ENTRIES: usize = 100_000;
 const MAX_ARCHIVE_DEPTH: usize = 128;
 const MAX_ARCHIVE_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -42,9 +44,16 @@ pub struct FileEntry {
 /// (directories first, then alphabetically).
 pub async fn list_directory(path: &str) -> Result<Vec<FileEntry>, String> {
     let resolved = resolve_existing_contained_path(path)?;
+    list_resolved_directory(&resolved, &FileDenyRules::current()).await
+}
+
+async fn list_resolved_directory(
+    resolved: &Path,
+    rules: &FileDenyRules,
+) -> Result<Vec<FileEntry>, String> {
     let mut entries = Vec::new();
 
-    let mut reader = fs::read_dir(&resolved)
+    let mut reader = fs::read_dir(resolved)
         .await
         .map_err(|e| format!("Failed to read directory: {e}"))?;
 
@@ -63,6 +72,9 @@ pub async fn list_directory(path: &str) -> Result<Vec<FileEntry>, String> {
             Ok(m) => m,
             Err(_) => continue,
         };
+        if rules.denies(&entry.path(), FileAccess::Read) {
+            continue;
+        }
 
         let modified = metadata.modified().ok().and_then(|t| {
             let datetime: time::OffsetDateTime = t.into();
@@ -110,6 +122,7 @@ pub async fn delete_path(path: &str) -> Result<(), String> {
         .unwrap_or(Path::new("."));
     let parent = resolve_existing_contained_path(parent.to_str().ok_or("Invalid parent path")?)?;
     let resolved = parent.join(name);
+    FileDenyRules::current().check_removable(&resolved)?;
     let metadata = fs::symlink_metadata(&resolved)
         .await
         .map_err(|e| format!("Path not found: {e}"))?;
@@ -142,6 +155,9 @@ pub async fn rename_path(from: &str, to: &str) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         let from = rename_entry_path(&from)?;
         let to = rename_entry_path(&to)?;
+        let rules = FileDenyRules::current();
+        rules.check_removable(&from)?;
+        rules.check(&to, FileAccess::Write)?;
         std::fs::symlink_metadata(&from).map_err(|error| format!("Path not found: {error}"))?;
         rename_no_replace(&from, &to).map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists
@@ -292,7 +308,7 @@ pub fn create_zip_archive(dir_path: &str) -> Result<Vec<u8>, String> {
 
     let mut remaining_entries = MAX_ARCHIVE_ENTRIES;
     let mut remaining_bytes = MAX_IN_MEMORY_ARCHIVE_BYTES;
-    add_directory_to_zip(
+    add_directory_to_zip_guarded(
         &mut zip,
         &resolved,
         &resolved,
@@ -301,6 +317,7 @@ pub fn create_zip_archive(dir_path: &str) -> Result<Vec<u8>, String> {
         &mut remaining_entries,
         &mut remaining_bytes,
         0,
+        &FileDenyRules::current(),
     )?;
 
     let buffer = zip
@@ -320,7 +337,7 @@ pub fn create_zip_archive_file(dir_path: &str) -> Result<std::fs::File, String> 
     let mut zip = zip::ZipWriter::new(temp_file);
     let mut remaining_entries = MAX_ARCHIVE_ENTRIES;
     let mut remaining_bytes = MAX_ARCHIVE_TOTAL_BYTES;
-    add_directory_to_zip(
+    add_directory_to_zip_guarded(
         &mut zip,
         &resolved,
         &resolved,
@@ -329,6 +346,7 @@ pub fn create_zip_archive_file(dir_path: &str) -> Result<std::fs::File, String> 
         &mut remaining_entries,
         &mut remaining_bytes,
         0,
+        &FileDenyRules::current(),
     )?;
 
     let mut file = zip
@@ -339,7 +357,8 @@ pub fn create_zip_archive_file(dir_path: &str) -> Result<std::fs::File, String> 
     Ok(file)
 }
 
-#[allow(clippy::write_with_newline, clippy::too_many_arguments)]
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 fn add_directory_to_zip<W: std::io::Write + std::io::Seek>(
     zip: &mut zip::ZipWriter<W>,
     base: &Path,
@@ -349,6 +368,31 @@ fn add_directory_to_zip<W: std::io::Write + std::io::Seek>(
     remaining_entries: &mut usize,
     remaining_bytes: &mut u64,
     depth: usize,
+) -> Result<(), String> {
+    add_directory_to_zip_guarded(
+        zip,
+        base,
+        current,
+        options,
+        visited,
+        remaining_entries,
+        remaining_bytes,
+        depth,
+        &FileDenyRules::default(),
+    )
+}
+
+#[allow(clippy::write_with_newline, clippy::too_many_arguments)]
+fn add_directory_to_zip_guarded<W: std::io::Write + std::io::Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    base: &Path,
+    current: &Path,
+    options: zip::write::SimpleFileOptions,
+    visited: &mut HashSet<PathBuf>,
+    remaining_entries: &mut usize,
+    remaining_bytes: &mut u64,
+    depth: usize,
+    rules: &FileDenyRules,
 ) -> Result<(), String> {
     if !visited.insert(current.to_path_buf()) {
         return Ok(());
@@ -394,6 +438,9 @@ fn add_directory_to_zip<W: std::io::Write + std::io::Seek>(
                 path.display()
             ));
         }
+        if rules.denies(&canonical_path, FileAccess::Read) {
+            continue;
+        }
 
         let relative = canonical_path
             .strip_prefix(base)
@@ -404,7 +451,7 @@ fn add_directory_to_zip<W: std::io::Write + std::io::Seek>(
             .join("/");
 
         if canonical_path.is_dir() {
-            add_directory_to_zip(
+            add_directory_to_zip_guarded(
                 zip,
                 base,
                 &canonical_path,
@@ -413,6 +460,7 @@ fn add_directory_to_zip<W: std::io::Write + std::io::Seek>(
                 remaining_entries,
                 remaining_bytes,
                 depth + 1,
+                rules,
             )?;
         } else {
             use std::io::Read;
@@ -454,16 +502,36 @@ async fn extract_zip_with_limits(
 
     // Run ZIP extraction in blocking task since zip crate is sync
     tokio::task::spawn_blocking(move || {
-        extract_archive_blocking(&zip_resolved, &target_resolved, limits)
+        extract_archive_guarded(
+            &zip_resolved,
+            &target_resolved,
+            limits,
+            &FileDenyRules::current(),
+        )
     })
     .await
     .map_err(|e| format!("ZIP extraction task failed: {e}"))?
 }
 
+#[cfg(test)]
 fn extract_archive_blocking(
     zip_resolved: &Path,
     target_resolved: &Path,
     limits: ExtractLimits,
+) -> Result<usize, String> {
+    extract_archive_guarded(
+        zip_resolved,
+        target_resolved,
+        limits,
+        &FileDenyRules::default(),
+    )
+}
+
+fn extract_archive_guarded(
+    zip_resolved: &Path,
+    target_resolved: &Path,
+    limits: ExtractLimits,
+    rules: &FileDenyRules,
 ) -> Result<usize, String> {
     use std::io::Read;
 
@@ -494,6 +562,7 @@ fn extract_archive_blocking(
 
         let name = entry.name().to_string();
         let out_path = safe_zip_output_path(target_resolved, &name)?;
+        rules.check(&out_path, FileAccess::Write)?;
 
         if entry.is_dir() {
             std::fs::create_dir_all(&out_path)
@@ -636,16 +705,25 @@ pub(crate) fn resolve_safe_path(path: &str) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn resolve_existing_contained_path(path: &str) -> Result<PathBuf, String> {
-    resolve_existing_contained_path_with_roots(path, allowed_file_roots()?)
+    resolve_existing_contained_path_with_roots(
+        path,
+        allowed_file_roots()?,
+        &FileDenyRules::current(),
+    )
 }
 
 fn resolve_contained_path_for_write(path: &str) -> Result<PathBuf, String> {
-    resolve_contained_path_for_write_with_roots(path, allowed_file_roots()?)
+    resolve_contained_path_for_write_with_roots(
+        path,
+        allowed_file_roots()?,
+        &FileDenyRules::current(),
+    )
 }
 
 fn resolve_existing_contained_path_with_roots(
     path: &str,
     allowed_roots: Vec<PathBuf>,
+    rules: &FileDenyRules,
 ) -> Result<PathBuf, String> {
     let expanded = resolve_safe_path(path)?;
     let requested = if expanded.is_absolute() {
@@ -665,6 +743,7 @@ fn resolve_existing_contained_path_with_roots(
     {
         return Err(OUTSIDE_ROOTS.to_string());
     }
+    rules.check(&canonical_target, FileAccess::Read)?;
 
     Ok(canonical_target)
 }
@@ -672,6 +751,7 @@ fn resolve_existing_contained_path_with_roots(
 fn resolve_contained_path_for_write_with_roots(
     path: &str,
     allowed_roots: Vec<PathBuf>,
+    rules: &FileDenyRules,
 ) -> Result<PathBuf, String> {
     let expanded = resolve_safe_path(path)?;
     let requested = if expanded.is_absolute() {
@@ -701,6 +781,7 @@ fn resolve_contained_path_for_write_with_roots(
     {
         return Err(OUTSIDE_ROOTS.to_string());
     }
+    rules.check(&requested, FileAccess::Write)?;
 
     if let Ok(canonical_target) = std::fs::canonicalize(&requested) {
         if !allowed_roots
@@ -709,6 +790,7 @@ fn resolve_contained_path_for_write_with_roots(
         {
             return Err(OUTSIDE_ROOTS.to_string());
         }
+        rules.check(&canonical_target, FileAccess::Write)?;
         return Ok(canonical_target);
     }
 
@@ -1052,6 +1134,7 @@ mod tests {
                 .to_str()
                 .expect("symlink path should be utf-8"),
             vec![std::fs::canonicalize(&base_dir).expect("base should canonicalize")],
+            &FileDenyRules::default(),
         );
 
         assert!(result.is_err());
@@ -1070,6 +1153,7 @@ mod tests {
         let result = resolve_existing_contained_path_with_roots(
             outside_file.to_str().expect("outside path should be utf-8"),
             vec![std::fs::canonicalize(&allowed_dir).expect("allowed should canonicalize")],
+            &FileDenyRules::default(),
         );
 
         assert!(result.is_err());
@@ -1088,6 +1172,7 @@ mod tests {
                 .to_str()
                 .expect("new path should be utf-8"),
             vec![std::fs::canonicalize(&allowed_dir).expect("allowed should canonicalize")],
+            &FileDenyRules::default(),
         )
         .expect("new contained path should resolve");
 
@@ -1108,6 +1193,7 @@ mod tests {
                 .to_str()
                 .expect("outside path should be utf-8"),
             vec![std::fs::canonicalize(&allowed_dir).expect("allowed should canonicalize")],
+            &FileDenyRules::default(),
         );
 
         assert!(result.is_err());
@@ -1268,7 +1354,8 @@ mod tests {
             assert!(
                 resolve_contained_path_for_write_with_roots(
                     allowed.join(requested).to_str().unwrap(),
-                    roots.clone()
+                    roots.clone(),
+                    &FileDenyRules::default()
                 )
                 .is_err(),
                 "{requested} must be rejected"
@@ -1405,5 +1492,236 @@ mod tests {
                 assert_eq!(result, Err("Archive size limit exceeded".into()));
             }
         }
+    }
+
+    struct DenyFixture {
+        _root: tempfile::TempDir,
+        base: PathBuf,
+        home: PathBuf,
+        data: PathBuf,
+        rules: FileDenyRules,
+    }
+
+    fn deny_fixture() -> DenyFixture {
+        let root = tempdir().unwrap();
+        let base = std::fs::canonicalize(root.path()).unwrap();
+        let home = base.join("home");
+        let data = base.join("home").join("server-data");
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::create_dir_all(home.join("Library").join("Keychains")).unwrap();
+        std::fs::create_dir_all(home.join("Library").join("Fonts")).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("jwt-secret.key"), "secret").unwrap();
+        std::fs::write(home.join(".ssh").join("id_ed25519"), "key").unwrap();
+        std::fs::write(home.join("Library").join("Keychains").join("login"), "k").unwrap();
+        std::fs::write(home.join("notes.txt"), "notes").unwrap();
+        let rules = FileDenyRules::new(
+            Some(&home),
+            &[crate::file_access::ServerDir {
+                path: data.clone(),
+                except: Vec::new(),
+            }],
+        );
+        DenyFixture {
+            _root: root,
+            base,
+            home,
+            data,
+            rules,
+        }
+    }
+
+    #[test]
+    fn existing_path_resolution_refuses_server_data_and_credential_folders() {
+        let fixture = deny_fixture();
+        let roots = vec![fixture.base.clone()];
+        for denied in [
+            fixture.data.join("jwt-secret.key"),
+            fixture.home.join(".ssh").join("id_ed25519"),
+            fixture.home.join("Library").join("Keychains"),
+        ] {
+            let result = resolve_existing_contained_path_with_roots(
+                denied.to_str().unwrap(),
+                roots.clone(),
+                &fixture.rules,
+            );
+            assert_eq!(
+                result,
+                Err(crate::file_access::CREDENTIALS_DENIED.to_string()),
+                "{}",
+                denied.display()
+            );
+        }
+        assert!(resolve_existing_contained_path_with_roots(
+            fixture.home.join("notes.txt").to_str().unwrap(),
+            roots,
+            &fixture.rules,
+        )
+        .is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_into_the_data_folder_cannot_be_used_to_read_or_write_it() {
+        let fixture = deny_fixture();
+        let link = fixture.home.join("shortcut");
+        symlink(&fixture.data, &link).unwrap();
+        let roots = vec![fixture.base.clone()];
+
+        let read = resolve_existing_contained_path_with_roots(
+            link.join("jwt-secret.key").to_str().unwrap(),
+            roots.clone(),
+            &fixture.rules,
+        );
+        let write = resolve_contained_path_for_write_with_roots(
+            link.join("planted.txt").to_str().unwrap(),
+            roots,
+            &fixture.rules,
+        );
+
+        assert_eq!(
+            (read, write),
+            (
+                Err(crate::file_access::CREDENTIALS_DENIED.to_string()),
+                Err(crate::file_access::CREDENTIALS_DENIED.to_string())
+            )
+        );
+        assert!(!fixture.data.join("planted.txt").exists());
+    }
+
+    #[test]
+    fn write_resolution_refuses_a_file_that_does_not_exist_yet_under_a_credential_folder() {
+        let fixture = deny_fixture();
+        let roots = vec![fixture.base.clone()];
+        for target in [
+            fixture.home.join(".ssh").join("authorized_keys"),
+            fixture.home.join(".aws").join("sso").join("credentials"),
+            fixture.data.join("new-secret.key"),
+        ] {
+            let result = resolve_contained_path_for_write_with_roots(
+                target.to_str().unwrap(),
+                roots.clone(),
+                &fixture.rules,
+            );
+            assert_eq!(
+                result,
+                Err(crate::file_access::CREDENTIALS_DENIED.to_string()),
+                "{}",
+                target.display()
+            );
+        }
+    }
+
+    #[test]
+    fn write_resolution_refuses_shell_start_up_files_but_reads_them() {
+        let fixture = deny_fixture();
+        let roots = vec![fixture.base.clone()];
+        let zshrc = fixture.home.join(".zshrc");
+        std::fs::write(&zshrc, "export A=1").unwrap();
+
+        let write = resolve_contained_path_for_write_with_roots(
+            zshrc.to_str().unwrap(),
+            roots.clone(),
+            &fixture.rules,
+        );
+        let read = resolve_existing_contained_path_with_roots(
+            zshrc.to_str().unwrap(),
+            roots,
+            &fixture.rules,
+        );
+
+        assert_eq!(
+            (write, read),
+            (
+                Err(crate::file_access::STARTUP_DENIED.to_string()),
+                Ok(zshrc)
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn directory_listing_omits_denied_entries_that_are_not_hidden() {
+        let fixture = deny_fixture();
+        let library = fixture.home.join("Library");
+
+        let names: Vec<String> = list_resolved_directory(&library, &fixture.rules)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        let home_names: Vec<String> = list_resolved_directory(&fixture.home, &fixture.rules)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+
+        assert_eq!(
+            (names, home_names),
+            (
+                vec!["Fonts".to_string()],
+                vec!["Library".to_string(), "notes.txt".to_string()]
+            )
+        );
+    }
+
+    #[test]
+    fn folder_archives_skip_denied_entries() {
+        let fixture = deny_fixture();
+        let mut remaining_entries = MAX_ARCHIVE_ENTRIES;
+        let mut remaining_bytes = MAX_ARCHIVE_TOTAL_BYTES;
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        add_directory_to_zip_guarded(
+            &mut writer,
+            &fixture.home,
+            &fixture.home,
+            zip::write::SimpleFileOptions::default(),
+            &mut HashSet::new(),
+            &mut remaining_entries,
+            &mut remaining_bytes,
+            0,
+            &fixture.rules,
+        )
+        .unwrap();
+        let archive = zip::ZipArchive::new(writer.finish().unwrap()).unwrap();
+        let mut names: Vec<String> = archive.file_names().map(str::to_string).collect();
+        names.sort();
+
+        assert_eq!(
+            names,
+            vec![
+                "Library/".to_string(),
+                "Library/Fonts/".to_string(),
+                "notes.txt".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn extraction_refuses_entries_that_land_in_credential_folders_or_startup_files() {
+        let fixture = deny_fixture();
+        let archive = fixture.base.join("payload.zip");
+        for entry in [".ssh/authorized_keys", ".zshrc"] {
+            write_zip(&archive, &[(entry, b"x")]);
+            let result =
+                extract_archive_guarded(&archive, &fixture.home, EXTRACT_LIMITS, &fixture.rules);
+            assert!(result.is_err(), "{entry} must be refused");
+            assert!(result.unwrap_err().starts_with("Access denied"), "{entry}");
+        }
+        assert!(!fixture.home.join(".ssh").join("authorized_keys").exists());
+        assert!(!fixture.home.join(".zshrc").exists());
+    }
+
+    #[test]
+    fn extraction_into_an_ordinary_folder_still_works_with_the_rules_active() {
+        let fixture = deny_fixture();
+        let archive = fixture.base.join("ok.zip");
+        let target = fixture.home.join("unpacked");
+        write_zip(&archive, &[("a.txt", b"a"), ("sub/b.txt", b"b")]);
+
+        let count = extract_archive_guarded(&archive, &target, EXTRACT_LIMITS, &fixture.rules);
+
+        assert_eq!(count, Ok(2));
     }
 }

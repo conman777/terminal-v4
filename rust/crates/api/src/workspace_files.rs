@@ -256,6 +256,11 @@ fn list_scoped_directory(root: &Path, relative: &str) -> Result<ScopedDirectory,
         },
         time::Instant,
     };
+    let rules = crate::file_access::FileDenyRules::current();
+    let read = crate::file_access::FileAccess::Read;
+    if rules.denies_unresolved(&root.join(relative), read) {
+        return Err("Project directory is unavailable".into());
+    }
     let root_fd = open_workspace_root(root)?;
     let root_meta = root_fd.metadata().map_err(|_| "Workspace is unavailable")?;
     let directory = open_workspace_directory(&root_fd, relative)?;
@@ -310,6 +315,9 @@ fn list_scoped_directory(root: &Path, relative: &str) -> Result<ScopedDirectory,
             libc::S_IFREG => "file",
             _ => continue,
         };
+        if rules.denies_unresolved(&root.join(relative).join(name_str), read) {
+            continue;
+        }
         items.push(ScopedDirectoryEntry {
             name: name_str.into(),
             kind,
@@ -354,6 +362,11 @@ fn read_line_context(
     use std::{io::Read, os::unix::fs::MetadataExt};
     if line == 0 || line > 1_000_000 || query.len() > 200 {
         return Err("Invalid preview request".into());
+    }
+    if crate::file_access::FileDenyRules::current()
+        .denies_unresolved(&root.join(relative), crate::file_access::FileAccess::Read)
+    {
+        return Err("Project file is unavailable".into());
     }
     let root_fd = open_workspace_root(root)?;
     let root_metadata = root_fd.metadata().map_err(|_| "Workspace is unavailable")?;
@@ -488,6 +501,7 @@ fn search_contents(
     cancelled: &AtomicBool,
 ) -> Result<ContentResults, String> {
     use std::{ffi::CStr, io::Read, os::fd::AsRawFd, time::Instant};
+    let rules = crate::file_access::FileDenyRules::current();
     let root_fd = open_workspace_root(root)?;
     let mut pending = vec![(root_fd, String::new())];
     let mut result = ContentResults {
@@ -537,6 +551,14 @@ fn search_contents(
                 continue;
             }
             visited += 1;
+            let candidate = if relative.is_empty() {
+                root.join(name_str)
+            } else {
+                root.join(&relative).join(name_str)
+            };
+            if rules.denies_unresolved(&candidate, crate::file_access::FileAccess::Read) {
+                continue;
+            }
             let Some(file) = open_child(&directory, name) else {
                 continue;
             };
@@ -721,6 +743,13 @@ async fn files_route(
         .await
         .map_err(|_| ApiError::internal("File listing failed"))?,
     };
+    let rules = crate::file_access::FileDenyRules::current();
+    let files = files
+        .into_iter()
+        .filter(|file| {
+            !rules.denies_unresolved(&root.join(file), crate::file_access::FileAccess::Read)
+        })
+        .collect();
     Ok(Json(json!({ "files": rank_files(files, &input.query) })))
 }
 
@@ -1292,6 +1321,39 @@ mod tests {
                 assert_eq!(body["lines"][1]["text"], "needle");
             }
         }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn project_reads_skip_the_server_data_folder_when_the_project_contains_it() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("server-data")).unwrap();
+        std::fs::write(root.join("server-data/jwt-secret.key"), "NEEDLE-secret").unwrap();
+        std::fs::write(root.join("app.txt"), "NEEDLE-app").unwrap();
+        crate::file_access::protect_server_data_dir(&root.join("server-data"));
+
+        let listing = list_scoped_directory(&root, "").unwrap();
+        let inside = list_scoped_directory(&root, "server-data");
+        let preview = read_line_context(&root, "server-data/jwt-secret.key", 1, "NEEDLE");
+        let found = search_contents(&root, "needle", &AtomicBool::new(false)).unwrap();
+
+        assert_eq!(
+            (
+                listing
+                    .items
+                    .iter()
+                    .map(|item| item.name.as_str())
+                    .collect::<Vec<_>>(),
+                inside.is_err(),
+                preview.is_err(),
+                found
+                    .matches
+                    .iter()
+                    .map(|m| m.path.as_str())
+                    .collect::<Vec<_>>(),
+            ),
+            (vec!["app.txt"], true, true, vec!["app.txt"])
+        );
     }
     #[cfg(unix)]
     #[test]
