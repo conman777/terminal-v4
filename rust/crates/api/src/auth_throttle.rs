@@ -7,11 +7,11 @@
 //! Nothing is stored on disk, so a restart starts clean and no existing sign-in is affected.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
@@ -82,28 +82,27 @@ impl SignInThrottle {
         }
     }
 
-    /// `Err(wait)` while this address, or this address with this account name, is locked.
-    pub(crate) fn check(&self, now: Instant, name: &str, address: &str) -> Result<(), Duration> {
-        let Ok(tables) = self.tables.lock() else {
+    /// Counts one attempt before the password is checked, and refuses it with the wait when this
+    /// address, or this address with this account name, is locked. Checking and counting happen
+    /// under one lock, so a burst of simultaneous guesses cannot slip past a limit that a
+    /// slow password check would otherwise leave open. [`Self::succeed`] and [`Self::refund`] take
+    /// the count back when the attempt turns out not to be a failure.
+    pub(crate) fn admit(&self, now: Instant, name: &str, address: &str) -> Result<(), Duration> {
+        let Ok(mut tables) = self.tables.lock() else {
             return Ok(());
         };
-        let pair = tables.pairs.get(&pair_key(address, name));
-        let address = tables.addresses.get(address);
-        let wait = [pair, address]
+        let key = pair_key(address, name);
+        let wait = [tables.pairs.get(&key), tables.addresses.get(address)]
             .into_iter()
             .flatten()
             .filter_map(|entry| entry.blocked_until)
             .filter_map(|until| until.checked_duration_since(now))
-            .max();
-        wait.filter(|wait| !wait.is_zero()).map_or(Ok(()), Err)
-    }
-
-    pub(crate) fn record_failure(&self, now: Instant, name: &str, address: &str) {
-        let Ok(mut tables) = self.tables.lock() else {
-            return;
-        };
+            .max()
+            .filter(|wait| !wait.is_zero());
+        if let Some(wait) = wait {
+            return Err(wait);
+        }
         let limits = self.limits;
-        let key = pair_key(address, name);
         bump(&mut tables.pairs, key, now, limits.pair_free, &limits);
         bump(
             &mut tables.addresses,
@@ -112,14 +111,46 @@ impl SignInThrottle {
             limits.address_free,
             &limits,
         );
+        Ok(())
     }
 
     /// A correct sign-in clears the count for that account from that address. The address-wide
-    /// count is left to run out on its own, so one valid account cannot be used to reset it.
-    pub(crate) fn record_success(&self, name: &str, address: &str) {
+    /// count only gives back this attempt, so one valid account cannot be used to reset it.
+    pub(crate) fn succeed(&self, name: &str, address: &str) {
         if let Ok(mut tables) = self.tables.lock() {
             tables.pairs.remove(&pair_key(address, name));
+            release(&mut tables.addresses, address, self.limits.address_free);
         }
+    }
+
+    /// Takes back an attempt that was not a failed guess (a server error, a passkey ceremony that
+    /// only started).
+    pub(crate) fn refund(&self, name: &str, address: &str) {
+        if let Ok(mut tables) = self.tables.lock() {
+            let limits = self.limits;
+            release(
+                &mut tables.pairs,
+                &pair_key(address, name),
+                limits.pair_free,
+            );
+            release(&mut tables.addresses, address, limits.address_free);
+        }
+    }
+
+    #[cfg(test)]
+    fn check(&self, now: Instant, name: &str, address: &str) -> Result<(), Duration> {
+        let tables = self.tables.lock().unwrap();
+        [
+            tables.pairs.get(&pair_key(address, name)),
+            tables.addresses.get(address),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.blocked_until)
+        .filter_map(|until| until.checked_duration_since(now))
+        .max()
+        .filter(|wait| !wait.is_zero())
+        .map_or(Ok(()), Err)
     }
 
     #[cfg(test)]
@@ -159,6 +190,18 @@ fn bump(table: &mut HashMap<String, Entry>, key: String, now: Instant, free: u32
     entry.blocked_until = wait_for(entry.failures, free, limits).map(|wait| now + wait);
 }
 
+fn release(table: &mut HashMap<String, Entry>, key: &str, free: u32) {
+    let Some(entry) = table.get_mut(key) else {
+        return;
+    };
+    entry.failures = entry.failures.saturating_sub(1);
+    if entry.failures == 0 {
+        table.remove(key);
+    } else if entry.failures < free {
+        entry.blocked_until = None;
+    }
+}
+
 fn wait_for(failures: u32, free: u32, limits: &Limits) -> Option<Duration> {
     let over = failures.checked_sub(free)?;
     let doubled = limits
@@ -187,23 +230,14 @@ fn evict_one(table: &mut HashMap<String, Entry>, now: Instant) {
     }
 }
 
-/// The caller's address. The socket peer is authoritative; only when it is this computer (the
-/// browser, the dev proxy or the Tailscale gateway) is a forwarded address believed, since only
-/// then did a trusted hop add it.
-pub(crate) fn client_address(peer: Option<SocketAddr>, headers: &HeaderMap) -> String {
-    let Some(peer) = peer else {
-        return "unknown".into();
-    };
-    let peer = peer.ip().to_canonical();
-    if !peer.is_loopback() {
-        return peer.to_string();
-    }
-    headers
-        .get("x-forwarded-for")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.rsplit(',').next())
-        .and_then(|last| last.trim().parse::<IpAddr>().ok())
-        .map_or_else(|| peer.to_string(), |ip| ip.to_canonical().to_string())
+/// The caller's address: the socket peer, never a header, since any hop that forwards client
+/// headers would let a caller pick its own address. Behind the Tailscale gateway every caller
+/// shares this computer's loopback address.
+pub(crate) fn client_address(peer: Option<SocketAddr>) -> String {
+    peer.map_or_else(
+        || "unknown".to_string(),
+        |peer| peer.ip().to_canonical().to_string(),
+    )
 }
 
 pub(crate) fn wait_text(wait: Duration) -> String {
@@ -248,7 +282,7 @@ mod tests {
 
     fn fail(throttle: &SignInThrottle, now: Instant, name: &str, address: &str, times: u32) {
         for _ in 0..times {
-            throttle.record_failure(now, name, address);
+            let _ = throttle.admit(now, name, address);
         }
     }
 
@@ -315,7 +349,7 @@ mod tests {
         let now = Instant::now();
         fail(&throttle, now, "owner", ADDRESS, 5);
         fail(&throttle, now, "guest", ADDRESS, 5);
-        throttle.record_success("owner", ADDRESS);
+        throttle.succeed("owner", ADDRESS);
 
         assert_eq!(
             (
@@ -388,7 +422,7 @@ mod tests {
         let now = Instant::now();
         fail(&throttle, now, "owner", "198.51.100.1", 5);
         for index in 0..100 {
-            throttle.record_failure(
+            let _ = throttle.admit(
                 now + Duration::from_millis(index),
                 &format!("junk-{index}"),
                 &format!("192.0.2.{index}"),
@@ -405,32 +439,48 @@ mod tests {
     }
 
     #[test]
-    fn a_loopback_peer_may_name_the_real_caller_but_other_peers_may_not() {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-forwarded-for",
-            HeaderValue::from_static("1.1.1.1, 100.64.0.9"),
-        );
+    fn the_address_is_the_socket_peer_whatever_headers_say() {
         let loopback: SocketAddr = "127.0.0.1:5000".parse().unwrap();
         let mapped: SocketAddr = "[::ffff:127.0.0.1]:5000".parse().unwrap();
         let remote: SocketAddr = "203.0.113.9:5000".parse().unwrap();
 
         assert_eq!(
-            (
-                client_address(Some(loopback), &headers),
-                client_address(Some(mapped), &headers),
-                client_address(Some(remote), &headers),
-                client_address(Some(loopback), &HeaderMap::new()),
-                client_address(None, &headers)
-            ),
-            (
-                "100.64.0.9".to_string(),
-                "100.64.0.9".to_string(),
-                "203.0.113.9".to_string(),
-                "127.0.0.1".to_string(),
-                "unknown".to_string()
-            )
+            [
+                client_address(Some(loopback)),
+                client_address(Some(mapped)),
+                client_address(Some(remote)),
+                client_address(None)
+            ],
+            ["127.0.0.1", "127.0.0.1", "203.0.113.9", "unknown"].map(String::from)
         );
+    }
+
+    #[test]
+    fn a_simultaneous_burst_gets_only_the_free_attempts() {
+        let throttle = throttle();
+        let now = Instant::now();
+
+        let admitted = (0..12)
+            .filter(|_| throttle.admit(now, "owner", ADDRESS).is_ok())
+            .count();
+
+        assert_eq!(admitted, 5);
+    }
+
+    #[test]
+    fn a_refunded_attempt_does_not_count_and_a_success_gives_back_its_attempt() {
+        let throttle = throttle();
+        let now = Instant::now();
+        for _ in 0..4 {
+            throttle.admit(now, "owner", ADDRESS).unwrap();
+        }
+        throttle.admit(now, "other", ADDRESS).unwrap();
+        throttle.refund("other", ADDRESS);
+        throttle.admit(now, "owner", ADDRESS).unwrap();
+        throttle.succeed("owner", ADDRESS);
+
+        assert_eq!(throttle.admit(now, "owner", ADDRESS), Ok(()));
+        assert_eq!(throttle.entry_counts(), (1, 1));
     }
 
     #[test]

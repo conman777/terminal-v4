@@ -534,11 +534,13 @@ pub(crate) async fn authorize_workspace_path(
     }
     let scope = workspace_scope(&state.config().data_dir, &user.user_id)?;
     let canonical = resolve_lenient(Path::new(path)).ok_or_else(forbidden_workspace)?;
-    if !scope.permits(&canonical) {
+    let protected = crate::file_access::FileDenyRules::current();
+    let read = crate::file_access::FileAccess::Read;
+    if !scope.permits(&canonical) || protected.denies(&canonical, read) {
         return Err(forbidden_workspace());
     }
     if let Ok(top) = repository(path).await {
-        if !scope.permits(&top) {
+        if !scope.permits(&top) || protected.denies(&top, read) {
             return Err(forbidden_workspace());
         }
     }

@@ -118,6 +118,30 @@ async fn five_wrong_passwords_lock_that_address_and_name_with_a_429_and_a_wait()
 }
 
 #[tokio::test]
+async fn a_burst_of_simultaneous_wrong_passwords_gets_only_the_free_attempts() {
+    let state = state();
+    state
+        .create_local_user_for_test("conor", "correct horse battery")
+        .unwrap();
+    let router = app(state);
+
+    let replies = futures_util::future::join_all(
+        (0..12).map(|_| send(&router, login("203.0.113.20", "conor", "wrong"))),
+    )
+    .await;
+    let rejected = replies
+        .iter()
+        .filter(|reply| reply.status == StatusCode::UNAUTHORIZED)
+        .count();
+    let limited = replies
+        .iter()
+        .filter(|reply| reply.status == StatusCode::TOO_MANY_REQUESTS)
+        .count();
+
+    assert_eq!((rejected, limited), (5, 7));
+}
+
+#[tokio::test]
 async fn unknown_names_are_throttled_the_same_way_and_look_like_wrong_passwords() {
     let router = app(state());
 
@@ -447,6 +471,22 @@ async fn a_paired_device_with_transfer_can_get_a_ticket_for_a_download() {
     let allowed = mint(&router, &token, &target).await;
 
     assert_eq!(allowed.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_paired_device_cannot_get_a_ticket_for_another_environment_through_the_proxy() {
+    let state = state();
+    let (_, token) = crate::paired_environments::synthetic_input_grant(&state, "paired-owner");
+    let router = app(state);
+
+    let proxied = mint(
+        &router,
+        &token,
+        "/api/environments/env-1/proxy/api/files/download?path=%2Ftmp",
+    )
+    .await;
+
+    assert_eq!(proxied.status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

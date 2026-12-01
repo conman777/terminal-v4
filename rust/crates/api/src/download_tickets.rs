@@ -32,9 +32,30 @@ const TICKET_PATHS: [&str; 3] = ["/api/files/download", "/api/fs/download", "/ap
 
 type Digest32 = [u8; 32];
 
+/// A request as the server will see it once percent-encoding is undone: the path and the query
+/// pairs in order. Browsers and proxies may encode a query differently from the client that asked
+/// for the ticket (`'` against `%27`, `+` against `%20`), so the spelling is not compared.
+#[derive(Debug, PartialEq, Eq)]
+struct Target {
+    path: String,
+    query: Vec<(String, String)>,
+}
+
+impl Target {
+    fn parse(target: &str) -> Self {
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        Self {
+            path: path.to_string(),
+            query: url::form_urlencoded::parse(query.as_bytes())
+                .map(|(key, value)| (key.into_owned(), value.into_owned()))
+                .collect(),
+        }
+    }
+}
+
 struct Ticket {
     user: AuthenticatedUser,
-    target: String,
+    target: Target,
     expires: Instant,
 }
 
@@ -96,7 +117,7 @@ pub(crate) fn issue(user: &AuthenticatedUser, target: &str, now: Instant) -> Opt
     let mut guard = TICKETS.lock().ok()?;
     let entry = Ticket {
         user: user.clone(),
-        target: target.to_string(),
+        target: Target::parse(target),
         expires: now + TICKET_TTL,
     };
     store(
@@ -136,7 +157,7 @@ fn store(
 pub(crate) fn redeem(ticket: &str, target: &str, now: Instant) -> Option<AuthenticatedUser> {
     let mut guard = TICKETS.lock().ok()?;
     let entry = guard.as_mut()?.remove(&digest(ticket))?;
-    (entry.expires > now && entry.target == target).then_some(entry.user)
+    (entry.expires > now && entry.target == Target::parse(target)).then_some(entry.user)
 }
 
 /// The account behind a `?ticket=` on this request, if the ticket is good for it.
@@ -175,7 +196,11 @@ pub(crate) async fn create(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "));
     if let Some(token) = bearer.filter(|token| token.starts_with("tv4pair.")) {
-        if crate::paired_environments::authorize_request(&state, token, "GET", route).is_none() {
+        // A device grant never reaches another environment through this server's proxy.
+        let direct = input.path.split('?').next() == Some(route);
+        if !direct
+            || crate::paired_environments::authorize_request(&state, token, "GET", route).is_none()
+        {
             return Err(ApiError {
                 status: StatusCode::FORBIDDEN,
                 message: "This device is not allowed to make that request".into(),
@@ -242,6 +267,25 @@ mod tests {
             ),
             (None, None)
         );
+    }
+
+    #[test]
+    fn the_spelling_of_the_query_does_not_matter_only_its_meaning() {
+        let now = Instant::now();
+        let asked = "/api/files/download?path=%2Ftmp%2Fit's%20a.txt";
+        let respelled = "/api/files/download?path=%2Ftmp%2Fit%27s+a.txt";
+        let other_file = "/api/files/download?path=%2Ftmp%2Fit%27s+b.txt";
+        let extra_pair = "/api/files/download?path=%2Ftmp%2Fit%27s+a.txt&x=1";
+        let tickets =
+            [respelled, other_file, extra_pair].map(|_| issue(&user("a"), asked, now).unwrap());
+
+        let outcomes = [respelled, other_file, extra_pair]
+            .iter()
+            .zip(&tickets)
+            .map(|(sent, ticket)| redeem(ticket, sent, now).is_some())
+            .collect::<Vec<_>>();
+
+        assert_eq!(outcomes, vec![true, false, false]);
     }
 
     #[test]
@@ -323,7 +367,7 @@ mod tests {
         for index in 0..20u8 {
             let entry = Ticket {
                 user: user("flood"),
-                target: TARGET.into(),
+                target: Target::parse(TARGET),
                 expires: now + Duration::from_secs(u64::from(index) + 1),
             };
             store(&mut tickets, digest(&index.to_string()), entry, now, 8);

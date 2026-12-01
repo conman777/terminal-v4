@@ -22,13 +22,15 @@ export async function createTicketedUrl(path) {
   return `${url}${url.includes('?') ? '&' : '?'}ticket=${encodeURIComponent(data.ticket)}`;
 }
 
-/** Starts a browser download for a URL that answers with a file attachment. */
+/**
+ * Starts a browser download for a URL that answers with a file attachment. A hidden frame keeps
+ * the app on screen if the server answers with an error instead of a file.
+ */
 export function startDownload(url) {
-  const link = document.createElement('a');
-  link.href = url;
-  link.rel = 'noopener';
-  link.style.display = 'none';
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
+  const frame = document.createElement('iframe');
+  frame.hidden = true;
+  frame.setAttribute('aria-hidden', 'true');
+  frame.src = url;
+  document.body.appendChild(frame);
+  setTimeout(() => frame.remove(), 60_000);
 }

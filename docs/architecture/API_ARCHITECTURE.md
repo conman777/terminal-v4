@@ -23,8 +23,9 @@ Login, refresh and passkey sign-in (`/api/auth/passkey/authenticate/begin|comple
 throttled in memory: five failures per (client address, account name) and twenty per address
 are free, then the wait doubles from 30 seconds up to 15 minutes, a correct sign-in clears the
 account count, and a refused request gets `429` with `Retry-After` and the wait in `error`.
-The client address is the socket peer; `X-Forwarded-For` is read only when the peer is this
-computer. A restart clears the counts. New passwords need at least 10 characters; existing
+The client address is the socket peer (headers are never used), so callers arriving through the
+Tailscale gateway share this computer's loopback address. Attempts are counted before the password
+check runs, so a burst cannot get extra guesses. A restart clears the counts. New passwords need at least 10 characters; existing
 passwords are unchanged. Passkey begin returns one error for unknown users and users without
 passkeys, and drops the oldest pending challenge instead of refusing a new one.
 

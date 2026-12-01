@@ -59,13 +59,20 @@ describe('createTicketedUrl', () => {
 });
 
 describe('startDownload', () => {
-  it('opens the link through a temporary anchor and removes it', () => {
-    const clicked = [];
-    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () { clicked.push(this.getAttribute('href')); });
+  afterEach(() => vi.useRealTimers());
+
+  it('loads the link in a hidden frame, so an error page never replaces the app, and removes the frame later', () => {
+    vi.useFakeTimers();
 
     startDownload('/api/files/download?path=a&ticket=t');
+    const frames = () => [...document.querySelectorAll('iframe')].map(frame => frame.getAttribute('src'));
+    const during = frames();
+    vi.advanceTimersByTime(60_000);
 
-    expect({ clicked, leftover: document.querySelectorAll('a[href*="ticket="]').length }).toEqual({ clicked: ['/api/files/download?path=a&ticket=t'], leftover: 0 });
-    click.mockRestore();
+    expect({ during, after: frames(), location: window.location.pathname }).toEqual({
+      during: ['/api/files/download?path=a&ticket=t'],
+      after: [],
+      location: '/',
+    });
   });
 });

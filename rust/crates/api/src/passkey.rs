@@ -239,16 +239,11 @@ fn prune_expired(pending: &mut HashMap<PendingKey, PendingChallenge>) {
 
 /// Strictly increasing, so the expiry also orders challenges by age when one must be dropped.
 fn expiry_timestamp() -> i64 {
-    static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    static LAST: std::sync::Mutex<i64> = std::sync::Mutex::new(0);
     let wanted = now_millis() + CHALLENGE_TTL_MS;
-    let previous = LAST
-        .fetch_update(
-            std::sync::atomic::Ordering::SeqCst,
-            std::sync::atomic::Ordering::SeqCst,
-            |last| Some(wanted.max(last + 1)),
-        )
-        .unwrap_or(wanted);
-    wanted.max(previous + 1)
+    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *last = wanted.max(*last + 1);
+    *last
 }
 
 fn now_millis() -> i64 {

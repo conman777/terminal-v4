@@ -1028,17 +1028,13 @@ struct RefreshInput {
 
 type SignInPeer = Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>;
 
-fn sign_in_address(peer: SignInPeer, headers: &HeaderMap) -> String {
-    auth_throttle::client_address(
-        peer.map(|Extension(axum::extract::ConnectInfo(peer))| peer),
-        headers,
-    )
+fn sign_in_address(peer: SignInPeer) -> String {
+    auth_throttle::client_address(peer.map(|Extension(axum::extract::ConnectInfo(peer))| peer))
 }
 
 async fn login(
     State(state): State<AppState>,
     peer: SignInPeer,
-    headers: HeaderMap,
     Json(input): Json<LoginInput>,
 ) -> Result<Json<terminal_v4_core::AuthResult>, axum::response::Response> {
     let identifier = input
@@ -1053,27 +1049,24 @@ async fn login(
         return Err(ApiError::bad_request("Password is required").into_response());
     }
 
-    let address = sign_in_address(peer, &headers);
+    let address = sign_in_address(peer);
     let throttle = state.sign_in_throttle();
     throttle
-        .check(std::time::Instant::now(), identifier, &address)
+        .admit(std::time::Instant::now(), identifier, &address)
         .map_err(auth_throttle::too_many_attempts)?;
-    match state
-        .login(identifier, &input.password)
-        .await
-        .map_err(|error| ApiError::internal(error).into_response())?
-    {
-        Some(result) => {
-            throttle.record_success(identifier, &address);
+    match state.login(identifier, &input.password).await {
+        Ok(Some(result)) => {
+            throttle.succeed(identifier, &address);
             Ok(Json(result))
         }
-        None => {
-            throttle.record_failure(std::time::Instant::now(), identifier, &address);
-            Err(ApiError {
-                status: StatusCode::UNAUTHORIZED,
-                message: "Invalid credentials".to_string(),
-            }
-            .into_response())
+        Ok(None) => Err(ApiError {
+            status: StatusCode::UNAUTHORIZED,
+            message: "Invalid credentials".to_string(),
+        }
+        .into_response()),
+        Err(error) => {
+            throttle.refund(identifier, &address);
+            Err(ApiError::internal(error).into_response())
         }
     }
 }
@@ -1081,42 +1074,31 @@ async fn login(
 async fn refresh(
     State(state): State<AppState>,
     peer: SignInPeer,
-    headers: HeaderMap,
     Json(input): Json<RefreshInput>,
 ) -> Result<Json<terminal_v4_core::AuthResult>, axum::response::Response> {
     if input.refresh_token.is_empty() {
         return Err(ApiError::bad_request("Refresh token is required").into_response());
     }
 
-    let address = format!("refresh|{}", sign_in_address(peer, &headers));
+    let address = format!("refresh|{}", sign_in_address(peer));
+    let scope = auth_throttle::REFRESH_SCOPE;
     let throttle = state.sign_in_throttle();
     throttle
-        .check(
-            std::time::Instant::now(),
-            auth_throttle::REFRESH_SCOPE,
-            &address,
-        )
+        .admit(std::time::Instant::now(), scope, &address)
         .map_err(auth_throttle::too_many_attempts)?;
-    match state
-        .refresh_auth(&input.refresh_token)
-        .await
-        .map_err(|error| ApiError::internal(error).into_response())?
-    {
-        Some(result) => {
-            throttle.record_success(auth_throttle::REFRESH_SCOPE, &address);
+    match state.refresh_auth(&input.refresh_token).await {
+        Ok(Some(result)) => {
+            throttle.succeed(scope, &address);
             Ok(Json(result))
         }
-        None => {
-            throttle.record_failure(
-                std::time::Instant::now(),
-                auth_throttle::REFRESH_SCOPE,
-                &address,
-            );
-            Err(ApiError {
-                status: StatusCode::UNAUTHORIZED,
-                message: "Invalid refresh token".to_string(),
-            }
-            .into_response())
+        Ok(None) => Err(ApiError {
+            status: StatusCode::UNAUTHORIZED,
+            message: "Invalid refresh token".to_string(),
+        }
+        .into_response()),
+        Err(error) => {
+            throttle.refund(scope, &address);
+            Err(ApiError::internal(error).into_response())
         }
     }
 }
@@ -3845,26 +3827,27 @@ const PASSKEY_CHALLENGE_MISSING: &str = "Authentication challenge not found or e
 async fn throttled_passkey_step<T>(
     state: &AppState,
     peer: SignInPeer,
-    headers: &HeaderMap,
     username: &str,
     completes_sign_in: bool,
     step: impl std::future::Future<Output = Result<T, ApiError>>,
 ) -> Result<T, axum::response::Response> {
-    let address = sign_in_address(peer, headers);
+    let address = sign_in_address(peer);
     let throttle = state.sign_in_throttle();
     throttle
-        .check(std::time::Instant::now(), username, &address)
+        .admit(std::time::Instant::now(), username, &address)
         .map_err(auth_throttle::too_many_attempts)?;
     match step.await {
         Ok(value) => {
             if completes_sign_in {
-                throttle.record_success(username, &address);
+                throttle.succeed(username, &address);
+            } else {
+                throttle.refund(username, &address);
             }
             Ok(value)
         }
         Err(error) => {
-            if error.status != StatusCode::INTERNAL_SERVER_ERROR {
-                throttle.record_failure(std::time::Instant::now(), username, &address);
+            if error.status == StatusCode::INTERNAL_SERVER_ERROR {
+                throttle.refund(username, &address);
             }
             Err(error.into_response())
         }
@@ -3874,7 +3857,6 @@ async fn throttled_passkey_step<T>(
 async fn passkey_auth_begin(
     State(state): State<AppState>,
     peer: SignInPeer,
-    headers: HeaderMap,
     Json(input): Json<PasskeyAuthBeginInput>,
 ) -> Result<Json<Value>, axum::response::Response> {
     let username = input.username.trim().to_string();
@@ -3882,7 +3864,7 @@ async fn passkey_auth_begin(
         return Err(ApiError::bad_request("Username is required").into_response());
     }
     let unavailable = || ApiError::bad_request(PASSKEY_SIGN_IN_UNAVAILABLE);
-    throttled_passkey_step(&state, peer, &headers, &username, false, async {
+    throttled_passkey_step(&state, peer, &username, false, async {
         let user = state
             .get_passkey_user_by_identifier(&username)
             .await
@@ -3918,7 +3900,6 @@ async fn passkey_auth_begin(
 async fn passkey_auth_complete(
     State(state): State<AppState>,
     peer: SignInPeer,
-    headers: HeaderMap,
     Json(input): Json<PasskeyAuthCompleteInput>,
 ) -> Result<Json<terminal_v4_core::AuthResult>, axum::response::Response> {
     let username = input.username.trim().to_string();
@@ -3929,7 +3910,7 @@ async fn passkey_auth_complete(
         status: StatusCode::UNAUTHORIZED,
         message: PASSKEY_CHALLENGE_MISSING.to_string(),
     };
-    throttled_passkey_step(&state, peer, &headers, &username, true, async {
+    throttled_passkey_step(&state, peer, &username, true, async {
         let user = state
             .get_passkey_user_by_identifier(&username)
             .await
