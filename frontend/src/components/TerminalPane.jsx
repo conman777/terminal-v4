@@ -284,6 +284,7 @@ const TerminalPaneContent = function TerminalPaneContent({
     messages: structuredMessages,
     currentToolCalls: structuredToolCalls,
     pendingApproval,
+    pendingApprovals = [],
     isStreaming: structuredIsStreaming,
     connectionState: structuredConnectionState,
     reconnect: structuredReconnect,
@@ -1482,6 +1483,7 @@ const TerminalPaneContent = function TerminalPaneContent({
                     structuredMessages={structuredMessages}
                     structuredToolCalls={structuredToolCalls}
                     pendingApproval={pendingApproval}
+                    pendingApprovalCount={pendingApprovals.length}
                     browserApprovals={browserReview.requests}
                     onBrowserApprove={canReviewBrowser ? browserReview.decide : undefined}
                     isBrowserApproving={browserReview.isDeciding}
@@ -1493,6 +1495,7 @@ const TerminalPaneContent = function TerminalPaneContent({
                     onApprove={agentExecutionAllowed ? structuredApprove : undefined}
                     onReviewApproval={agentExecutionAllowed ? structuredReviewApproval : undefined}
                     allowApprovalForSession={isCodexSession || isClaudeChat}
+                    exactSessionAllow={isClaudeChat}
                     onImplementPlan={(isCodexSession || isClaudeChat) && sessionInputAllowed ? handleImplementPlan : undefined}
                     onImplementPlanInNewThread={(isCodexSession || isClaudeChat) && onStartThreadWithPrompt ? handleImplementPlanInNewThread : undefined}
                     onEditMessage={isStructuredSession && sessionInputAllowed ? setComposerValue : undefined}

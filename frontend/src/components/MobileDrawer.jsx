@@ -21,6 +21,7 @@ import { gitFactOwners, rowGitPath } from '../utils/threadRowInfo';
 import './MobileUI.css';
 import './ThreadRelations.css';
 import { IdeasBulbIcon } from './OrchestraIdeasButton';
+import { HistoryNoticeLine } from './HistoryNoticeLine';
 
 function formatRelativeTime(timestamp) {
   if (!timestamp) return null;
@@ -804,6 +805,7 @@ export function MobileDrawer({
               {threadOrder.error && <div className="thread-reorder-notice" role="status"><span>{threadOrder.error}</span><button type="button" onClick={threadOrder.clearError}>Dismiss</button></div>}
               <div className="threads-sr-only" aria-live="polite">{moveAnnouncement}</div>
               {sessionLoadError && <div className="md-empty-state">Thread list may be incomplete</div>}
+              <HistoryNoticeLine className="md-empty-state" />
               {threadSearch.trim() && <section aria-label="Saved conversation results" className="md-history-results">
                 <div className="mobile-drawer-section-title-modern">Conversation content</div>
                 {historySearch.loading && <div className="md-empty-state" role="status">Searching saved conversations…</div>}

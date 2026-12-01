@@ -34,3 +34,8 @@ override them). Settings → Diagnostics → Storage shows the size of each kind
 Conversations, terminal history journals, accounts and settings, V4 image artifacts, git
 checkpoints, unmerged worktrees, and anything the owner keeps by hand (`backups/`, `backup-*`) are
 never removed by the server. They are counted in the Storage view.
+
+Conversation files that cannot be loaded are moved to `structured-sessions/<account>/quarantine/`
+(never deleted; restore one by moving it back and removing the timestamp suffix). Only the 2000
+most recently modified conversation files per account are loaded; older ones stay on disk
+untouched and are reported as archived.

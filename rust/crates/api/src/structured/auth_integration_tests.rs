@@ -1739,6 +1739,7 @@ async fn claude_permission_rechecks_expiry_after_waiting_for_permission_locks() 
                     owner: fixture.owner.clone(),
                     session_id: fixture.id.clone(),
                     tool_name: "fixture-tool".into(),
+                    allow_key: Some("fixture-tool".into()),
                     decision,
                 },
             );
@@ -1853,6 +1854,7 @@ async fn claude_session_approval_records_permission_only_after_delivery() {
                 owner: fixture.owner.clone(),
                 session_id: fixture.id.clone(),
                 tool_name: "synthetic-tool".into(),
+                allow_key: Some("synthetic-tool".into()),
                 decision,
             },
         );
@@ -1882,6 +1884,7 @@ async fn claude_session_approval_records_permission_only_after_delivery() {
                 owner: fixture.owner.clone(),
                 session_id: fixture.id.clone(),
                 tool_name: "synthetic-tool".into(),
+                allow_key: Some("synthetic-tool".into()),
                 decision,
             },
         );
@@ -1923,6 +1926,7 @@ async fn claude_session_approval_keeps_pending_when_allowlist_lock_is_poisoned()
                 owner: fixture.owner.clone(),
                 session_id: fixture.id.clone(),
                 tool_name: "synthetic-tool".into(),
+                allow_key: Some("synthetic-tool".into()),
                 decision,
             },
         );

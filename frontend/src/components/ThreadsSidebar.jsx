@@ -24,6 +24,7 @@ import './ThreadsSidebar.css';
 import { WorkspaceToolsButton } from './WorkspaceToolsButton';
 import { ThreadsAppsMenu, ThreadsProjectFilter } from './ThreadsSidebarMenus';
 import { IdeasBulbIcon } from './OrchestraIdeasButton';
+import { HistoryNoticeLine } from './HistoryNoticeLine';
 
 function matchesSessionQuery(session, normalizedQuery) {
   if (!normalizedQuery) return true;
@@ -550,6 +551,7 @@ export default function ThreadsSidebar({
           <div className="pro-sidebar-tree threads-card-list" aria-label={sessionLoadError ? 'Thread list may be incomplete' : `${visibleSessionCount} ${visibleSessionCount === 1 ? 'thread' : 'threads'}`}>
             {historyNavigationNotice && <div className="threads-history-navigation-notice" role="status">{historyNavigationNotice}</div>}
             {sessionLoadError && <div className="pro-empty-state">Thread list may be incomplete</div>}
+            <HistoryNoticeLine />
             {normalizedQuery && <section className="threads-history-results" aria-label="Saved conversation results">
               <div className="pro-section-title">Conversation content</div>
               {historySearch.loading && <div className="pro-empty-state" role="status">Searching saved conversations…</div>}
