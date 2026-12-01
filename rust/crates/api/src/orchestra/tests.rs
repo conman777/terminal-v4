@@ -1,5 +1,6 @@
 use super::plan::{
-    normalize_team, started_plan, team_waves, PlanTask, TEAM_RESULTS_PREFIX, TEAM_START_TEXT,
+    member_for, normalize_team, started_plan, team_waves, PlanTask, TEAM_RESULTS_PREFIX,
+    TEAM_START_TEXT,
 };
 use super::run::{next_step, worker_outcome, Outcome, Run, RunStatus, Step, TaskState};
 use super::*;
@@ -384,6 +385,40 @@ fn edited_tasks_replace_the_proposed_plan_and_claude_user_messages_count() {
             }],
             3
         )
+    );
+}
+
+#[test]
+fn the_team_on_the_start_message_wins_over_the_one_the_plan_was_proposed_for() {
+    let edited_team = json!({"members":[
+        {"role":"builder","agentId":"claude","model":"opus","label":"Opus"}
+    ]});
+    let edited_block = format!(
+        "\n\n<orchestra-mode>\nOrchestra mode is on for this thread. You lead a team of agents.\nTeam: {edited_team}\n</orchestra-mode>"
+    );
+    let edits = json!({"tasks":[{"title":"Add filters","agent":"builder-1","parallel":false}]});
+    let events = vec![
+        user(1, &format!("Add filters{}", block())),
+        assistant(2, &plan_card(default_tasks())),
+        user(
+            3,
+            &format!(
+                "{TEAM_START_TEXT}\n\n<orchestra-plan-edits>\nThe user edited the plan. Use exactly these tasks:\n{edits}\n</orchestra-plan-edits>{edited_block}"
+            ),
+        ),
+    ];
+    let plan = started_plan(&events).unwrap();
+    assert_eq!(
+        (
+            plan.team
+                .members
+                .iter()
+                .map(|m| (m.name.as_str(), m.model.as_str()))
+                .collect::<Vec<_>>(),
+            member_for(&plan.team, &plan.tasks[0], 0).model.as_str(),
+            plan.instructions.as_str(),
+        ),
+        (vec![("builder-1", "opus")], "opus", edited_block.as_str())
     );
 }
 

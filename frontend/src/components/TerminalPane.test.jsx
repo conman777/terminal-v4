@@ -1,4 +1,5 @@
-import { writeOrchestraView } from '../utils/orchestraMode';
+import { withOrchestraInstructions, writeOrchestraView } from '../utils/orchestraMode';
+import { TEAM_START_TEXT, readTeam } from '../utils/orchestraTeam';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { setActiveEnvironment, setEnvironmentIdentity } from '../utils/remoteEnvironments';
@@ -1628,6 +1629,29 @@ describe('TerminalPane', () => {
     expect(screen.queryByRole('region', { name: 'Orchestra canvas' })).not.toBeInTheDocument();
     act(() => writeOrchestraView(id, true));
     expect(await screen.findByRole('region', { name: 'Orchestra canvas' })).toBeInTheDocument();
+  });
+
+  it('starts a plan with the team set up on the canvas, and writes that team into the start message', async () => {
+    const id = 'ss-orchestra-team-edit';
+    localStorage.removeItem('terminalV4OrchestraView');
+    structuredMessagesFixture = [
+      { role: 'user', content: withOrchestraInstructions('Add filters'), messageId: 'u0' },
+      { role: 'assistant', content: `Here is the plan.\n\`\`\`orchestra\n${JSON.stringify({ type: 'plan', tasks: [{ title: 'Add filters' }, { title: 'Write the README' }] })}\n\`\`\``, messageId: 'p1' },
+    ];
+    catalogFetch.mockResolvedValue({ ok: true, json: async () => ({ agents: [{ id: 'codex', label: 'Codex', runtime: 'codex', available: true, capabilities: { structured: true }, models: [{ id: 'gpt-6-astra', label: 'gpt-6-astra' }] }] }) });
+    render(<TerminalPane {...buildProps({ pane: { id: 'pane-1', sessionId: id }, sessionAiTypes: {},
+      sessions: [{ id, runtime: 'codex', cwd: '/repo/current', title: 'Chat', isActive: true }] })} />);
+    act(() => writeOrchestraView(id, true));
+    expect(await screen.findByRole('button', { name: 'Add a team' })).toBeInTheDocument();
+    await waitFor(() => expect(catalogFetch).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('combobox', { name: 'Agent for task 1' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Add Codex · gpt-6-astra to the team' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    await waitFor(() => expect(structuredSendMessage).toHaveBeenCalledTimes(1));
+    const sent = structuredSendMessage.mock.calls[0][0];
+    const team = readTeam([{ role: 'user', content: sent }]);
+    expect({ start: sent.startsWith(TEAM_START_TEXT), edited: sent.includes('<orchestra-plan-edits>'), team: team?.members.map(member => [member.name, member.agentId, member.model]) })
+      .toEqual({ start: true, edited: true, team: [['builder-1', 'codex', 'gpt-6-astra']] });
   });
 
   it('offers the Ideas pad outside Orchestra, loading it on first open and planning into the composer', async () => {

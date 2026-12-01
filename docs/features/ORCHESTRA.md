@@ -31,11 +31,68 @@ agent and model the user picked, and any task can go to any member. The cap live
 must agree: `MAX_TEAM_BUILDERS` in `frontend/src/utils/orchestraTeam.js` (also used by the team
 picker) and `MAX_BUILDERS` in `rust/crates/api/src/orchestra/plan.rs`. A server older than the
 frontend still reads only 4 builders and hands the others' tasks to the first four by turns, so
-update the API binary together with the frontend. The per-task agent select in the proposed plan
-lists every member.
+update the API binary together with the frontend. The per-task model menu in the proposed plan
+lists every member (see "Changing the team in a thread").
 
 The lead line on the canvas shows the model the way the team picker names it
 (`Agent · Model`, from the agent catalog), and falls back to the raw model id.
+
+## Changing the team in a thread
+
+The team is not only chosen on the new-thread screen. While a plan is proposed and waiting for
+Start, the canvas lets the user change it:
+
+- **Team control**: next to Start / Change plan, a "Team · 3" button with one small model square per
+  member (or "Add a team" for a thread with none). It opens the same team picker as the new-thread
+  screen (add or remove builders, choose a reviewer) under the actions row.
+- **Task model menu**: every task always has one, even when the thread has no team. It lists the team
+  first, then a divider and every other available conversation model (the options of
+  `teamModelOptions(agents)`, from the catalog the pane already loads for the lead's label). Picking a
+  model that is not a member adds it as the last builder (an identical member is reused, never
+  copied) and gives the task to it; at the in-thread limit a short message appears instead (see "A
+  server older than the frontend" below for why that limit is 4, not 8). Tasks that name no member are
+  pinned to the member they show as soon as a team exists, so adding a builder never moves them. The menu opens
+  inline inside the task panel, so the panel never clips it. "Lead does it" is offered only while the
+  team is empty: with a team, the server hands every task to a member (`member_for`), so a per-task
+  lead option would be a promise it cannot keep. Adding the first member to a plan that had no team
+  moves the whole plan onto the team, and a muted line says so.
+- **Removing a member** reassigns its tasks by member identity (agent and model), not by position,
+  because builders are renumbered: tasks follow their model, a removed member's tasks go to the
+  builder now in its place (reviewer tasks to the first builder), and with no builder left they go
+  to the lead. One muted line names what moved. A thread whose history already has a team keeps at
+  least one builder (see below).
+
+How it reaches the server: no new message or endpoint. Every Orchestra message already carries the
+team in the hidden `Team:` line, and the server takes the latest `Team:` line at or before the start
+message, the start message included (`started_plan`). The frontend sends every message with the
+thread's effective team (the edited one, else the team in its history), so the start message carries
+the edited team, and the tasks' member names come from the `<orchestra-plan-edits>` block. The start
+is the bare `TEAM_START_TEXT` only when neither the team nor any task changed; otherwise the edits
+block names every task's member explicitly, so the server never guesses from positions. A test in
+`orchestra/tests.rs` pins that the start message's team wins over the one the plan was proposed for.
+
+Where the edit lives before Start: per thread in this browser's `localStorage`
+(`terminalV4OrchestraThreadTeams`, `utils/orchestraThreadTeam.js`, read through
+`useOrchestraThreadTeam`), so a reload or another pane on the same browser shows the same team. It is
+an override of the team in the thread's history: once any message carries the edited team the
+history agrees and the override is dropped, and the override is ignored when the history's team
+changed under it. Another device sees the edit only from the next message on. Which task is on which
+member before Start is not stored; after a reload the tasks follow the team by model.
+
+Models are fixed once the plan starts: the team control and the task menus are shown only while the
+plan waits for Start.
+
+A server older than the frontend: the team and the edits reach it the same way, so it runs
+whatever the start message says, with one difference: it reads only 4 builders. With 5 to 8
+builders it hands the tasks of builders 5 to 8 to the first four by turns, which is not the model
+the canvas shows. So the canvas adds builders to a thread's team only up to
+`IN_THREAD_BUILDER_LIMIT` (4, in `utils/orchestraTeam.js`); raise it to `MAX_TEAM_BUILDERS` once the
+API binary is rebuilt. The new-thread screen still allows 8, so rebuild the binary before using more
+than 4 builders there.
+
+A thread that already has a team cannot go back to no team: a message without a `Team:` line does
+not cancel an earlier one (the canvas and the server both keep looking back), so the team control
+refuses to remove the last builder there.
 
 ## The board
 
@@ -157,7 +214,12 @@ down as failed work.
   restart recovery, start failures, a busy lead, owner scoping and the routes.
 - `frontend/src/hooks/useOrchestraTeam.test.jsx` covers the viewer: starting a run once,
   mapping states, retries and visibility-aware refreshes.
+- `frontend/src/utils/orchestraTeam.test.js` covers moving tasks when the team changes
+  (`reassignAgents`) and adding a model (`addBuilderFor`); `orchestraThreadTeam.test.js` and
+  `useOrchestraThreadTeam.test.jsx` cover the per-thread edit; `OrchestraView.test.jsx` covers the team
+  control and the task model menu; `TerminalPane.test.jsx` checks that Start sends the edited team.
 - `frontend/src/utils/orchestraBoard.test.js` covers the run-mode flags, the summary counts and
   the grid and dock choices. `OrchestraView.test.jsx` covers the board, run modes and detail in
   jsdom; `OrchestraView.browser.test.jsx` checks real Chromium layout (grid columns, nothing past
-  the canvas from 360 to 1300px with ten tasks, the docked pane staying put, 44px touch targets).
+  the canvas from 360 to 1300px with ten tasks, the docked pane staying put, 44px touch targets), including a sweep with the team control or a task
+  menu open.

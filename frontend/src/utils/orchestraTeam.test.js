@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_TEAM_BUILDERS,
   TEAM_RESULTS_PREFIX,
+  IN_THREAD_BUILDER_LIMIT,
+  addBuilderFor,
+  pinAgents,
+  reassignAgents,
+  sameTeam,
   isTeamResultsText,
   memberFor,
   modelLabelFor,
@@ -140,5 +145,114 @@ describe('model labels', () => {
       modelLabelFor(null, 'claude-sonnet-4-6'),
       modelLabelFor(agents, ''),
     ]).toEqual(['Claude Code · Sonnet 4.6', 'Codex · gpt-6-astra', 'unknown-model', 'claude-sonnet-4-6', '']);
+  });
+});
+
+describe('sameTeam', () => {
+  it('compares members by role, agent and model, ignoring labels and names', () => {
+    expect([
+      sameTeam(TEAM, normalizeTeam({ members: [{ ...CODEX, label: 'Other' }, SONNET, REVIEWER] })),
+      sameTeam(TEAM, normalizeTeam({ members: [SONNET, CODEX, REVIEWER] })),
+      sameTeam(TEAM, normalizeTeam({ members: [CODEX, SONNET] })),
+      sameTeam(null, null),
+      sameTeam(null, TEAM),
+    ]).toEqual([true, false, false, true, false]);
+  });
+});
+
+describe('reassignAgents', () => {
+  const OPUS = { role: 'builder', agentId: 'claude', model: 'opus', label: 'Claude · Opus' };
+  const three = normalizeTeam({ members: [CODEX, SONNET, OPUS, REVIEWER] });
+
+  it('keeps each task on its member by model when a builder before it leaves', () => {
+    const smaller = normalizeTeam({ members: [SONNET, OPUS, REVIEWER] });
+    expect(reassignAgents(['builder-1', 'builder-2', 'builder-3', 'reviewer'], three, smaller)).toEqual({
+      agents: ['builder-1', 'builder-1', 'builder-2', 'reviewer'], moved: [{ index: 0, to: 'builder-1' }], toLead: false,
+    });
+  });
+
+  it('moves a removed last builder\'s tasks to the builder now in its place', () => {
+    const smaller = normalizeTeam({ members: [CODEX, SONNET, REVIEWER] });
+    expect(reassignAgents(['builder-3', 'builder-1'], three, smaller)).toEqual({
+      agents: ['builder-2', 'builder-1'], moved: [{ index: 0, to: 'builder-2' }], toLead: false,
+    });
+  });
+
+  it('follows the reviewer slot when its model changes, and moves reviewer tasks to the first builder when it is removed', () => {
+    const swapped = normalizeTeam({ members: [CODEX, SONNET, OPUS, { ...REVIEWER, model: 'haiku' }] });
+    const without = normalizeTeam({ members: [CODEX, SONNET, OPUS] });
+    expect([
+      reassignAgents(['reviewer'], three, swapped),
+      reassignAgents(['reviewer'], three, without),
+    ]).toEqual([
+      { agents: ['reviewer'], moved: [], toLead: false },
+      { agents: ['builder-1'], moved: [{ index: 0, to: 'builder-1' }], toLead: false },
+    ]);
+  });
+
+  it('hands every assigned task to the lead when no builder remains, leaving unassigned tasks alone', () => {
+    expect(reassignAgents(['builder-2', '', 'reviewer'], three, null)).toEqual({
+      agents: ['', '', ''], moved: [{ index: 0, to: '' }, { index: 2, to: '' }], toLead: true,
+    });
+  });
+
+  it('changes nothing when the team gains a member or had none', () => {
+    const bigger = normalizeTeam({ members: [CODEX, SONNET, OPUS, SONNET, REVIEWER] });
+    expect([
+      reassignAgents(['builder-1', 'builder-3', 'reviewer'], three, bigger),
+      reassignAgents(['', 'builder-1'], null, three),
+    ]).toEqual([
+      { agents: ['builder-1', 'builder-3', 'reviewer'], moved: [], toLead: false },
+      { agents: ['', 'builder-1'], moved: [], toLead: false },
+    ]);
+  });
+});
+
+describe('addBuilderFor', () => {
+  const OPUS = { agentId: 'claude', model: 'opus', label: 'Claude · Opus' };
+
+  it('adds a new model as the last builder, before the reviewer, and names it', () => {
+    const result = addBuilderFor(TEAM.members, OPUS);
+    expect({ roles: result.members.map(member => `${member.role}:${member.model}`), name: result.name, limit: result.limit }).toEqual({
+      roles: ['builder:gpt-6-astra', 'builder:sonnet', 'builder:opus', 'reviewer:sonnet'], name: 'builder-3', limit: false,
+    });
+  });
+
+  it('starts a team from nothing', () => {
+    expect(addBuilderFor([], OPUS)).toEqual({ members: [{ role: 'builder', ...OPUS }], name: 'builder-1', limit: false });
+  });
+
+  it('reuses an identical member instead of adding a copy, builder first, then the reviewer', () => {
+    expect([
+      addBuilderFor(TEAM.members, { agentId: 'claude', model: 'sonnet', label: 'x' }).name,
+      addBuilderFor(normalizeTeam({ members: [CODEX, REVIEWER] }).members, { agentId: 'claude', model: 'sonnet', label: 'x' }).name,
+      addBuilderFor(TEAM.members, { agentId: 'claude', model: 'sonnet', label: 'x' }).members.length,
+    ]).toEqual(['builder-2', 'reviewer', TEAM.members.length]);
+  });
+
+  it('refuses a ninth builder and leaves the team as it was', () => {
+    const full = Array.from({ length: MAX_TEAM_BUILDERS }, (_, index) => ({ role: 'builder', agentId: 'codex', model: `m${index}`, label: `M${index}` }));
+    const result = addBuilderFor(full, OPUS);
+    expect({ limit: result.limit, same: result.members === full, name: result.name }).toEqual({ limit: true, same: true, name: '' });
+  });
+});
+
+describe('pinAgents', () => {
+  it('gives tasks that name no member the member the team would hand them to, so a later team change cannot move them', () => {
+    expect([
+      pinAgents(['', 'builder-2', '', 'gone'], TEAM),
+      pinAgents(['', 'builder-1'], null),
+    ]).toEqual([['builder-1', 'builder-2', 'builder-1', 'builder-2'], ['', 'builder-1']]);
+  });
+});
+
+describe('IN_THREAD_BUILDER_LIMIT', () => {
+  it('never exceeds the cap the team itself allows', () => {
+    expect(IN_THREAD_BUILDER_LIMIT).toBeLessThanOrEqual(MAX_TEAM_BUILDERS);
+  });
+
+  it('is what addBuilderFor stops at when given as the limit', () => {
+    const full = Array.from({ length: IN_THREAD_BUILDER_LIMIT }, (_, index) => ({ role: 'builder', agentId: 'codex', model: `m${index}`, label: `M${index}` }));
+    expect([addBuilderFor(full, { agentId: 'claude', model: 'opus', label: 'Opus' }, IN_THREAD_BUILDER_LIMIT).limit, addBuilderFor(full, { agentId: 'claude', model: 'opus', label: 'Opus' }).limit]).toEqual([true, false]);
   });
 });

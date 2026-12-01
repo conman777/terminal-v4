@@ -23,6 +23,11 @@ describe('buildOrchestraViewProps', () => {
     expect([buildOrchestraViewProps({ ...base(), modelLabel: 'Claude Code · Sonnet 4.6' }).modelLabel, 'modelLabel' in buildOrchestraViewProps(base())]).toEqual(['Claude Code · Sonnet 4.6', false]);
   });
 
+  it('passes the team the user can edit along only when there is one', () => {
+    const teamEdit = { team: null, members: [], agents: [], onChange: vi.fn() };
+    expect([buildOrchestraViewProps({ ...base(), teamEdit }).teamEdit, 'teamEdit' in buildOrchestraViewProps(base())]).toEqual([teamEdit, false]);
+  });
+
   it('tells the canvas when the folder is not a Git project', () => {
     expect([buildOrchestraViewProps({ ...base(), sharedFolder: true }).sharedFolder, 'sharedFolder' in buildOrchestraViewProps(base())]).toEqual([true, false]);
   });

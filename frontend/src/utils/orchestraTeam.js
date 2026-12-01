@@ -10,6 +10,11 @@ const TITLE_BYTES = 80;
 // Mirrors MAX_BUILDERS in rust/crates/api/src/orchestra/plan.rs: the server reads the same team.
 export const MAX_TEAM_BUILDERS = 8;
 
+// The most builders the canvas adds to a thread's team. A server built before MAX_TEAM_BUILDERS went
+// to 8 reads only 4 and would hand the tasks of builders 5 to 8 to the first four, which is not the model
+// the canvas shows, so raise this to MAX_TEAM_BUILDERS once every server is rebuilt.
+export const IN_THREAD_BUILDER_LIMIT = 4;
+
 export const TEAM_START_TEXT = 'Start the plan. V4 is giving each task to its agent.';
 export const TEAM_RESULTS_PREFIX = 'The team has finished the plan. Here is what each agent reported:';
 
@@ -95,6 +100,64 @@ export function memberFor(team, task, index) {
   if (named) return named;
   const builders = team.members.filter(member => member.role === 'builder');
   return builders[index % builders.length];
+}
+
+const memberId = member => `${member.agentId}\n${member.model}`;
+const teamSignature = team => (team?.members || []).map(member => `${member.role}\n${memberId(member)}`).join('\n\n');
+
+// Two teams are the same when they hold the same agents and models in the same roles and order.
+export const sameTeam = (a, b) => teamSignature(a) === teamSignature(b);
+
+// After the team changed, where each task's member went. Builders keep their task by model (in order),
+// the reviewer slot follows the reviewer, and a removed member's tasks go to the builder that took its
+// place, or to the lead (agent '') once no builder remains. Tasks with no member stay as they are.
+export function reassignAgents(names, oldTeam, newTeam) {
+  const agents = [...names];
+  if (!oldTeam) return { agents, moved: [], toLead: false };
+  const oldBuilders = oldTeam.members.filter(member => member.role === 'builder');
+  const newBuilders = newTeam ? newTeam.members.filter(member => member.role === 'builder') : [];
+  const newReviewer = newTeam?.members.find(member => member.role === 'reviewer');
+  const target = new Map();
+  let cursor = 0;
+  oldBuilders.forEach((member, ordinal) => {
+    const found = newBuilders.findIndex((candidate, position) => position >= cursor && memberId(candidate) === memberId(member));
+    if (found >= 0) { target.set(member.name, newBuilders[found].name); cursor = found + 1; }
+    else target.set(member.name, newBuilders[Math.min(ordinal, newBuilders.length - 1)]?.name ?? '');
+  });
+  const oldReviewer = oldTeam.members.find(member => member.role === 'reviewer');
+  if (oldReviewer) target.set(oldReviewer.name, newReviewer?.name ?? newBuilders[0]?.name ?? '');
+  const moved = [];
+  names.forEach((name, index) => {
+    if (!target.has(name)) return;
+    agents[index] = target.get(name);
+    const kept = oldTeam.members.find(member => member.name === name);
+    const now = newTeam?.members.find(member => member.name === agents[index]);
+    const sameSlot = kept.role === 'reviewer' && now?.role === 'reviewer';
+    if (!sameSlot && (!now || memberId(now) !== memberId(kept))) moved.push({ index, to: agents[index] });
+  });
+  return { agents, moved, toLead: Boolean(oldTeam) && !newTeam && moved.length > 0 };
+}
+
+// Tasks that name no member are handed out by position, which shifts when the team grows, so they
+// are pinned to the member they resolve to now. Without a team nothing is pinned.
+export function pinAgents(names, team) {
+  if (!team) return [...names];
+  return names.map((name, index) => (team.members.some(member => member.name === name) ? name : memberFor(team, { agent: name }, index).name));
+}
+
+// Gives a task to a model that may not be on the team yet: an identical member is reused (builder
+// first, then reviewer), anything else joins as the last builder. `limit` is true when the team is full.
+export function addBuilderFor(members, option, limit = MAX_TEAM_BUILDERS) {
+  const list = Array.isArray(members) ? members : [];
+  const named = normalizeTeam({ members: list })?.members || [];
+  const same = member => member.agentId === option.agentId && member.model === option.model;
+  const existing = named.find(member => member.role === 'builder' && same(member)) || named.find(same);
+  if (existing) return { members: list, name: existing.name, limit: false };
+  const builders = list.filter(member => member.role !== 'reviewer');
+  if (builders.length >= limit) return { members: list, name: '', limit: true };
+  const reviewer = list.filter(member => member.role === 'reviewer').slice(0, 1);
+  const added = { role: 'builder', agentId: option.agentId, model: option.model, label: option.label };
+  return { members: [...builders, added, ...reviewer], name: `builder-${builders.length + 1}`, limit: false };
 }
 
 export function workerTitle(index, title) {

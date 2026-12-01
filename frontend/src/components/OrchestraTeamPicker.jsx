@@ -10,7 +10,7 @@ export function teamModelOptions(agents) {
 }
 
 // Picks the agents the lead hands tasks to. The lead is the agent and model chosen beside it.
-export function OrchestraTeamPicker({ agents, members, onChange, disabled = false }) {
+export function OrchestraTeamPicker({ agents, members, onChange, disabled = false, maxBuilders = MAX_TEAM_BUILDERS }) {
   const options = teamModelOptions(agents);
   const builders = members.filter(member => member.role === 'builder');
   const reviewer = members.find(member => member.role === 'reviewer');
@@ -36,7 +36,7 @@ export function OrchestraTeamPicker({ agents, members, onChange, disabled = fals
         <button type="button" disabled={disabled} aria-label={`Remove ${member.label}`} onClick={() => removeBuilder(index)}>×</button>
       </li>)}
     </ul> : <span className="orchestra-team-empty">No builders: the lead does the work itself</span>}
-    {builders.length < MAX_TEAM_BUILDERS && <ComposerPicker label="Add a builder" menuTitle="Add a builder" value="" placeholder="+ Builder"
+    {builders.length < maxBuilders && <ComposerPicker label="Add a builder" menuTitle="Add a builder" value="" placeholder="+ Builder"
       disabled={disabled || !options.length} options={options} onChange={addBuilder} className="orchestra-team-add" />}
     <span className="orchestra-team-group">
       <span className="orchestra-team-label">Reviewer</span>

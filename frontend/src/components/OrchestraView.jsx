@@ -1,14 +1,15 @@
-import { Fragment, createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { LightweightMarkdown } from './LightweightMarkdown';
 import { OrchestraMark } from './OrchestraMark';
 import { orchestraAnswerText } from '../utils/orchestraCards';
 import { PLAN_ACCEPTED_TEXT, PLAN_CHANGE_PREFIX, RESULT_REVISE_PREFIX, planTasks, withPlanEdits } from '../utils/orchestraGraph';
-import { TEAM_START_TEXT, memberFor } from '../utils/orchestraTeam';
+import { IN_THREAD_BUILDER_LIMIT, TEAM_START_TEXT, addBuilderFor, memberFor, normalizeTeam, pinAgents, reassignAgents, sameTeam } from '../utils/orchestraTeam';
 import { RUN_MODES, canvasDocks, progressSummary, runModeFlags, taskCounts, waveLayout } from '../utils/orchestraBoard';
 import { modelAppearance, taskSegments } from '../utils/orchestraAppearance';
 import { useConversationScroll } from '../hooks/useConversationScroll';
 import { AgentQuestionCard } from './AgentQuestionCard';
+import { OrchestraTeamPicker, teamModelOptions } from './OrchestraTeamPicker';
 import { PrivateOutputReview } from './PrivateOutputReview';
 import { UncertainApprovalReview } from './UncertainApprovalReview';
 import './OrchestraView.css';
@@ -180,7 +181,28 @@ function RunModeControl({ mode, onChange, disabled }) {
   );
 }
 
-function PlanActions({ onSend, startText = PLAN_ACCEPTED_TEXT, buildStart = () => ({ text: startText }), runMode = null }) {
+// The members as small model squares with a count; opening it shows the team picker below the actions.
+function TeamControl({ team, open, onToggle, panelId, disabled }) {
+  const members = team?.members || [];
+  const count = `${members.length} ${members.length === 1 ? 'member' : 'members'}`;
+  return (
+    <button type="button" className="orc-team-btn" aria-expanded={open} aria-controls={open ? panelId : undefined} disabled={disabled}
+      aria-label={members.length ? `Team, ${count}` : 'Add a team'} onClick={onToggle}>
+      {members.length > 0 && <span className="orc-team-squares" aria-hidden="true">{members.map(member => <ModelSquare key={member.name} look={modelAppearance(member)} />)}</span>}
+      <span>{members.length ? `Team · ${members.length}` : 'Add a team'}</span>
+    </button>
+  );
+}
+
+function TeamPanel({ panelId, agents, members, onChange, disabled }) {
+  return (
+    <div id={panelId} className="orc-team-panel">
+      <OrchestraTeamPicker agents={agents} members={members} onChange={onChange} disabled={disabled} maxBuilders={IN_THREAD_BUILDER_LIMIT} />
+    </div>
+  );
+}
+
+function PlanActions({ onSend, startText = PLAN_ACCEPTED_TEXT, buildStart = () => ({ text: startText }), runMode = null, teamControl = null, notice = '' }) {
   const [changing, setChanging] = useState(false);
   const [change, setChange] = useState('');
   const { send, sending, error, setError } = useCardSend(onSend);
@@ -203,9 +225,12 @@ function PlanActions({ onSend, startText = PLAN_ACCEPTED_TEXT, buildStart = () =
             <button type="button" className="orc-btn" disabled={sending} onClick={() => { setChanging(false); setError(''); }}>Cancel</button></>
           : <><button type="button" className="orc-btn is-primary" disabled={sending} onClick={start}>Start</button>
             <button type="button" className="orc-btn" disabled={sending} onClick={() => setChanging(true)}>Change plan</button>
+            {teamControl && <TeamControl {...teamControl} disabled={sending} />}
             {runMode && <RunModeControl {...runMode} disabled={sending} />}</>}
         {error && <span className="orc-error" role="alert">{error}</span>}
       </div>
+      {!changing && teamControl?.open && <TeamPanel {...teamControl} disabled={sending} />}
+      {!changing && notice && <p className="orc-hint" role="status">{notice}</p>}
       {!changing && runMode?.sharedFolder && <p className="orc-hint">This folder is not a Git project, so tasks run one at a time whichever mode you pick.</p>}
       {!changing && !runMode?.sharedFolder && runMode?.mode === 'parallel' && <p className="orc-hint">Agents work in separate copies; edits to the same file may need your help to merge.</p>}
     </div>
@@ -645,8 +670,8 @@ function memberOption(member) {
   return `${member.name} · ${member.label}${model}`;
 }
 
-// The proposed tasks as the user can edit them. With a team, each task carries the member that
-// will run it, so changing the plan can never silently reassign the others.
+// The tasks as the user can edit them. With a team, each task carries the member that will run it, so
+// changing the plan can never silently reassign the others.
 function proposedDraft(step, team) {
   return step.card.tasks.map((task, index) => ({
     id: index, title: task.title, brief: task.brief || '', parallel: Boolean(task.parallel),
@@ -659,14 +684,98 @@ const sameDraft = (draft, original) => draft.length === original.length && draft
   return item.title.trim() === base.title && item.brief.trim() === base.brief && item.parallel === base.parallel && item.agent === base.agent;
 });
 
-function PlanTaskEditor({ number, item, team, open, canRemove, onChange, onToggle, onRemove }) {
+const numberList = numbers => (numbers.length > 1 ? `${numbers.slice(0, -1).join(', ')} and ${numbers.at(-1)}` : String(numbers[0]));
+
+// One muted line for tasks that had to change hands because the team changed.
+function moveNotice({ moved, toLead }, team) {
+  if (!moved.length) return '';
+  if (toLead) return 'No builders are left, so the lead does these tasks itself.';
+  const numbers = moved.map(item => item.index + 1);
+  const target = moved.every(item => item.to === moved[0].to) ? team?.members.find(member => member.name === moved[0].to)?.label : '';
+  return `${numbers.length > 1 ? 'Tasks' : 'Task'} ${numberList(numbers)} moved${target ? ` to ${target}` : ' to the next builder'}: ${numbers.length > 1 ? 'their models' : 'its model'} left the team.`;
+}
+
+function pickerKey(option) { return `model:${option.agentId}\n${option.model}`; }
+
+// One task's model: a menu of the team first, then a divider and every other model on the machine.
+// Without a team, the lead is the first choice. It opens inline so it can never be clipped by the task panel.
+function ModelMenu({ number, value, groups, onPick }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef(null);
+  const trigger = useRef(null);
+  const listId = useId();
+  const items = groups.flatMap(group => group.items);
+  const current = items.find(item => item.value === value) || items[0];
+  useEffect(() => {
+    if (!open) return undefined;
+    const selected = root.current?.querySelector('[role="option"][aria-selected="true"]') || root.current?.querySelector('[role="option"]');
+    selected?.focus();
+    const dismiss = event => { if (!root.current?.contains(event.target)) setOpen(false); };
+    document.addEventListener('pointerdown', dismiss);
+    return () => document.removeEventListener('pointerdown', dismiss);
+  }, [open]);
+  const close = () => { setOpen(false); trigger.current?.focus(); };
+  const handleKeyDown = event => {
+    if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); close(); return; }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    if (!open) { setOpen(true); return; }
+    const nodes = [...root.current.querySelectorAll('[role="option"]')];
+    const index = nodes.indexOf(document.activeElement);
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? nodes.length - 1 : Math.min(Math.max(index + (event.key === 'ArrowDown' ? 1 : -1), 0), nodes.length - 1);
+    nodes[next]?.focus();
+  };
+  if (!current) return null;
+  return (
+    <div className="orc-model" ref={root} onKeyDown={handleKeyDown} onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
+      <button type="button" ref={trigger} role="combobox" className="orc-model-trigger" aria-label={`Agent for task ${number}`} aria-haspopup="listbox"
+        aria-expanded={open} aria-controls={open ? listId : undefined} title={current.aria} data-value={current.value} onClick={() => setOpen(value => !value)}>
+        {current.look && <ModelSquare look={current.look} />}
+        <span className="orc-model-name">{current.label}</span>
+        <svg className="orc-model-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+      </button>
+      {open && <div id={listId} className="orc-model-list" role="listbox" aria-label={`Models for task ${number}`}>
+        {groups.map((group, index) => (
+          <Fragment key={group.key}>
+            {index > 0 && <div className="orc-model-divider" aria-hidden="true" />}
+            <div role="group" aria-label={group.label}>
+              <div className="orc-model-heading" aria-hidden="true">{group.label}</div>
+              {group.items.map(item => (
+                <button key={item.value} type="button" role="option" className="orc-model-option" aria-selected={item.value === value} aria-label={item.aria} data-value={item.value}
+                  onClick={() => { onPick(item.choice); close(); }}>
+                  {item.look && <ModelSquare look={item.look} />}
+                  <span className="orc-model-name">{item.label}</span>
+                  {item.meta && <span className="orc-model-meta">{item.meta}</span>}
+                  {item.value === value && <span className="orc-model-check" aria-hidden="true">✓</span>}
+                </button>
+              ))}
+            </div>
+          </Fragment>
+        ))}
+      </div>}
+    </div>
+  );
+}
+
+function modelGroups(members, others, lead, leadModel) {
+  const groups = [];
+  if (lead) groups.push({ key: 'lead', label: 'Lead', items: [{ value: '', label: 'Lead does it', aria: 'Lead does it', look: modelAppearance({ model: leadModel }), choice: { kind: 'lead' } }] });
+  if (members.length) groups.push({ key: 'team', label: 'Team', items: members.map(member => ({
+    value: member.name, label: member.label, meta: member.name, aria: memberOption(member), look: modelAppearance(member), choice: { kind: 'member', name: member.name },
+  })) });
+  if (others?.length) groups.push({ key: 'other', label: 'Other models', items: others.map(option => ({
+    value: pickerKey(option), label: option.label, aria: `Add ${option.label} to the team`, look: modelAppearance(option), choice: { kind: 'model', option },
+  })) });
+  return groups;
+}
+
+function PlanTaskEditor({ number, item, team, others, leadModel, open, canRemove, onChange, onPick, onToggle, onRemove }) {
   const members = team?.members?.length ? team.members : [];
+  const groups = modelGroups(members, others, members.length === 0, leadModel);
   return (
     <div className="orc-edit">
       <div className="orc-edit-bar">
-        {members.length > 0 && <select className="orc-select" aria-label={`Agent for task ${number}`} value={item.agent} onChange={event => onChange({ agent: event.target.value })}>
-          {members.map(member => <option key={member.name} value={member.name}>{memberOption(member)}</option>)}
-        </select>}
+        {groups.length > 0 && <ModelMenu number={number} value={members.length ? item.agent : ''} groups={groups} onPick={onPick} />}
         <button type="button" className="orc-chip" aria-pressed={item.parallel} aria-label={`Run task ${number} in parallel`} onClick={() => onChange({ parallel: !item.parallel })}>Parallel</button>
         <button type="button" className="orc-chip" aria-expanded={open} aria-label={`Edit task ${number}`} onClick={onToggle}>{open ? 'Done' : 'Edit'}</button>
         {canRemove && <button type="button" className="orc-chip is-remove" aria-label={`Remove task ${number}`} onClick={onRemove}>×</button>}
@@ -679,15 +788,47 @@ function PlanTaskEditor({ number, item, team, open, canRemove, onChange, onToggl
   );
 }
 
-function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, workspacePath, onFileClick, team = null, model = '', modelLabel = '', sharedFolder = false }) {
+// Moves every task with its member when the team changes, then pins the tasks that named none.
+const reassignDraft = (draft, from, to) => {
+  const { agents } = reassignAgents(draft.map(item => item.agent), from, to);
+  const pinned = pinAgents(agents, to);
+  return draft.map((item, index) => ({ ...item, agent: pinned[index] }));
+};
+
+// `team` is the team the thread's history carries, which is what the lead planned for. `teamEdit` is
+// the team the user can change right here before Start (see useOrchestraThreadTeam); the start message
+// carries it, and the server reads it from there.
+function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, workspacePath, onFileClick, team = null, teamEdit = null, model = '', modelLabel = '', sharedFolder = false }) {
+  const editable = active && Boolean(onSend);
+  const editTeam = teamEdit ? teamEdit.team : team;
+  const planTeam = editable ? editTeam : team;
   const original = useMemo(() => proposedDraft(step, team), [step, team]);
-  const [draft, setDraft] = useState(original);
+  const [draft, setDraft] = useState(() => reassignDraft(original, team, editTeam));
   const [mode, setMode] = useState('smart');
   const [open, setOpen] = useState(() => new Set());
+  const [notice, setNotice] = useState('');
+  const [teamOpen, setTeamOpen] = useState(false);
+  const panelId = useId();
   const nextId = useRef(original.length);
-  const editable = active && Boolean(onSend);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const previousTeam = useRef(editTeam);
+  // A team change by hand (or in another pane) moves each task with its member, so what the panel
+  // header shows is always the model that runs the task.
+  useLayoutEffect(() => {
+    const previous = previousTeam.current;
+    previousTeam.current = editTeam;
+    if (sameTeam(previous, editTeam)) return;
+    const result = reassignAgents(draftRef.current.map(item => item.agent), previous, editTeam);
+    const pinned = pinAgents(result.agents, editTeam);
+    setDraft(current => current.map((item, index) => ({ ...item, agent: pinned[index] ?? item.agent })));
+    const text = moveNotice(result, editTeam);
+    if (text) setNotice(text);
+  }, [editTeam]);
+  const others = useMemo(() => (teamEdit ? teamModelOptions(teamEdit.agents).filter(option => !editTeam?.members.some(member => member.agentId === option.agentId && member.model === option.model)) : null),
+    [teamEdit, editTeam]);
   // The run mode decides every task's `parallel` flag; Smart order keeps the flags the lead set or the user edited.
-  const flags = runModeFlags(mode, draft.map((item, index) => ({ parallel: item.parallel, role: team ? memberFor(team, { agent: item.agent }, index)?.role : 'builder' })));
+  const flags = runModeFlags(mode, draft.map((item, index) => ({ parallel: item.parallel, role: planTeam ? memberFor(planTeam, { agent: item.agent }, index)?.role : 'builder' })));
   const effective = draft.map((item, index) => ({ ...item, parallel: flags[index] }));
   const tasks = editable
     ? planTasks(step, effective.map(({ title, brief, parallel, agent }) => ({ title: title.trim() || 'New task', brief, parallel, agent })))
@@ -705,33 +846,56 @@ function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, wo
   const addTask = () => {
     const id = nextId.current;
     nextId.current += 1;
-    const builder = team?.members?.find(member => member.role === 'builder') || team?.members?.[0];
+    const builder = planTeam?.members?.find(member => member.role === 'builder') || planTeam?.members?.[0];
     setDraft(current => [...current, { id, title: '', brief: '', parallel: false, agent: builder?.name || '' }]);
     setOpen(current => new Set(current).add(id));
   };
   const removeTask = id => setDraft(current => (current.length > 1 ? current.filter(item => item.id !== id) : current));
-  const startText = team ? TEAM_START_TEXT : PLAN_ACCEPTED_TEXT;
+  const startText = planTeam ? TEAM_START_TEXT : PLAN_ACCEPTED_TEXT;
   const buildStart = () => {
     const blank = draft.filter(item => !item.title.trim());
     if (blank.length) {
       setOpen(current => new Set([...current, ...blank.map(item => item.id)]));
       return { error: 'Give every task a title.' };
     }
-    if (sameDraft(effective, original)) return { text: startText };
-    return { text: withPlanEdits(startText, effective.map(({ title, brief, parallel, agent }) => ({ title: title.trim(), brief: brief.trim(), parallel, agent }))) };
+    if (sameDraft(effective, original) && sameTeam(planTeam, team)) return { text: startText };
+    // A changed team names every task's member, so the server never has to guess from positions.
+    return { text: withPlanEdits(startText, effective.map(({ title, brief, parallel, agent }, index) => ({
+      title: title.trim(), brief: brief.trim(), parallel, agent: planTeam ? memberFor(planTeam, { agent }, index).name : agent,
+    }))) };
+  };
+  const applyTeamMembers = members => {
+    if (!normalizeTeam({ members }) && (members.length || team)) {
+      setNotice(members.length ? 'Add a builder first, then choose a reviewer.' : 'This thread already has a team, so keep at least one builder.');
+      return;
+    }
+    teamEdit.onChange(members);
+    setNotice('');
+  };
+  const chooseAgent = (id, choice) => {
+    if (choice.kind !== 'model') { update(id, { agent: choice.kind === 'lead' ? '' : choice.name }); setNotice(''); return; }
+    const added = addBuilderFor(teamEdit.members, choice.option, IN_THREAD_BUILDER_LIMIT);
+    if (added.limit) { setNotice(`A team can have up to ${IN_THREAD_BUILDER_LIMIT} builders here. Remove one to add another.`); return; }
+    if (added.members !== teamEdit.members) teamEdit.onChange(added.members);
+    update(id, { agent: added.name });
+    setNotice(!editTeam && draft.length > 1 ? `A team runs the whole plan, so the other tasks go to ${choice.option.label} too until you pick another model for them.` : '');
   };
   const lane = editable
     ? task => {
       const item = effective[task.index];
-      const member = team ? memberFor(team, task, task.index) : null;
+      const member = planTeam ? memberFor(planTeam, task, task.index) : null;
       return {
         agent: member?.label || '',
         member,
-        children: item && <PlanTaskEditor number={task.index + 1} item={item} team={team} open={open.has(item.id)} canRemove={draft.length > 1}
-          onChange={patch => (Object.hasOwn(patch, 'parallel') ? toggleParallel(item.id) : update(item.id, patch))} onToggle={() => toggle(item.id)} onRemove={() => removeTask(item.id)} />,
+        children: item && <PlanTaskEditor number={task.index + 1} item={{ ...item, agent: member?.name || item.agent }} team={planTeam} others={others} leadModel={model} open={open.has(item.id)} canRemove={draft.length > 1}
+          onChange={patch => (Object.hasOwn(patch, 'parallel') ? toggleParallel(item.id) : update(item.id, patch))} onPick={choice => chooseAgent(item.id, choice)}
+          onToggle={() => toggle(item.id)} onRemove={() => removeTask(item.id)} />,
       };
     }
-    : team ? task => { const member = memberFor(team, task, task.index); return { agent: member.label, member }; } : null;
+    : planTeam ? task => { const member = memberFor(planTeam, task, task.index); return { agent: member.label, member }; } : null;
+  const teamControl = editable && teamEdit
+    ? { team: editTeam, open: teamOpen, onToggle: () => setTeamOpen(value => !value), panelId, agents: teamEdit.agents, members: teamEdit.members, onChange: applyTeamMembers }
+    : null;
   return (
     <div className="orc-build" role="group" aria-label="Proposed plan">
       <LeadSay model={model} label={modelLabel}>
@@ -739,7 +903,8 @@ function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, wo
           ? <div className="orc-reply orc-say-text"><LightweightMarkdown content={step.text} workspacePath={workspacePath} onFileClick={onFileClick} /></div>
           : <span className="orc-say-text">{tasks.length === 1 ? 'One task' : `${tasks.length} tasks`}</span>}
       </LeadSay>
-      {active && <PlanActions onSend={onSend} startText={startText} buildStart={buildStart} runMode={team && tasks.length > 1 ? { mode, onChange: setMode, sharedFolder } : null} />}
+      {active && <PlanActions onSend={onSend} startText={startText} buildStart={buildStart} runMode={planTeam && tasks.length > 1 ? { mode, onChange: setMode, sharedFolder } : null}
+        teamControl={teamControl} notice={notice} />}
       <TaskTree tasks={tasks} selectedKey={selectedKey} onSelect={onSelect} onClose={onClose} renderInline={() => null} lane={lane} leadModel={model} leadLabel={modelLabel} proposed />
       {editable && draft.length < MAX_PLAN_TASKS && <button type="button" className="orc-btn orc-add-task" onClick={addTask}>+ Add task</button>}
     </div>
@@ -765,6 +930,7 @@ export const OrchestraView = memo(function OrchestraView({
   onSend,
   allowApprovalForSession = false,
   team = null,
+  teamEdit = null,
   modelLabel = '',
   sharedFolder = false,
 }) {
@@ -812,7 +978,7 @@ export const OrchestraView = memo(function OrchestraView({
       const open = latest || awaiting || expanded.has(step.key);
       if (step.card?.type === 'plan' && open) {
         return <PlanProposal step={step} active={awaiting && Boolean(onSend)} onSend={onSend} selectedKey={selectedKey} onSelect={onSelect} onClose={closeDetail}
-          workspacePath={workspacePath} onFileClick={onFileClick} team={team} model={model} modelLabel={modelLabel} sharedFolder={sharedFolder} />;
+          workspacePath={workspacePath} onFileClick={onFileClick} team={team} teamEdit={teamEdit} model={model} modelLabel={modelLabel} sharedFolder={sharedFolder} />;
       }
       const Card = step.card ? CARDS[step.card.type] : null;
       const needs = step.cards?.filter(card => card.type === 'needs').at(-1);
