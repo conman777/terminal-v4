@@ -8,6 +8,7 @@ import { getComposerDraftStore } from '../utils/composerDraftStore';
 import { createUuid } from '../utils/createUuid';
 import { sendRawInput } from '../utils/supervisedRawInputController';
 import { areEquivalentTerminalStates } from '../utils/terminalStateEquality';
+import { historyNoticeText } from '../utils/historyNotice';
 import { terminalNavigationCommand } from '../utils/terminalNavigation';
 import {
   buildStructuredSession,
@@ -67,6 +68,7 @@ export function TerminalSessionProvider({ children }) {
   });
   const [loadingSessions, setLoadingSessions] = useState(true);
   const [sessionLoadError, setSessionLoadError] = useState(null);
+  const [historyNotice, setHistoryNotice] = useState('');
   const [restoringSessionId, setRestoringSessionId] = useState(null);
   const [terminalProjectInfo, setTerminalProjectInfo] = useState(null);
   const [structuredSessionMetadata, setStructuredSessionMetadata] = useState(() => readStructuredSessionMetadata(storage));
@@ -289,6 +291,7 @@ export function TerminalSessionProvider({ children }) {
 
     const data = await response.json();
     if (!Array.isArray(data)) throw new Error('Invalid structured session inventory');
+    setHistoryNotice(historyNoticeText(data));
     return data;
   }, []);
 
@@ -1571,6 +1574,7 @@ export function TerminalSessionProvider({ children }) {
     inactiveSessions,
     loadingSessions,
     sessionLoadError,
+    historyNotice,
     restoringSessionId,
     projectInfo,
 
@@ -1618,6 +1622,11 @@ export function TerminalSessionProvider({ children }) {
       {children}
     </TerminalSessionContext.Provider>
   );
+}
+
+// The thread list's note about conversations that were set aside; empty outside a provider.
+export function useHistoryNotice() {
+  return useContext(TerminalSessionContext)?.historyNotice || '';
 }
 
 export function useTerminalSession() {
