@@ -274,7 +274,7 @@
 .pro-sidebar.threads-sidebar .threads-session-content.has-action-error { flex-direction: column; padding: 4px 0; }
 .pro-sidebar.threads-sidebar .threads-session-action-error { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; color: var(--error); font: 12px var(--font-ui); line-height: 1.4; overflow-wrap: anywhere; cursor: default; }
 .pro-sidebar.threads-sidebar .threads-session-action-error button { flex-shrink: 0; min-height: 28px; padding: 2px 4px; border: 0; border-radius: 4px; background: transparent; color: var(--text-primary); font: inherit; text-decoration: underline; cursor: pointer; }
-.pro-sidebar.threads-sidebar .threads-session-copied { color: var(--text-muted); font: 12px var(--font-ui); line-height: 1.4; cursor: default; }
+.pro-sidebar.threads-sidebar .threads-session-copied { flex-shrink: 0; white-space: nowrap; color: var(--text-muted); font: 12px var(--font-ui); line-height: 1.4; cursor: default; }
 .pro-sidebar.threads-sidebar .threads-session-more:disabled { opacity: .5; cursor: wait; }
 @media (pointer: coarse) {
   .pro-sidebar.threads-sidebar .threads-session-action-error button { min-width: 44px; min-height: 44px; }

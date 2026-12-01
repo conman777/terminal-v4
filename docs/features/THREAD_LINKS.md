@@ -30,6 +30,7 @@ same machine can go from the link straight to the thread's saved state. Frontend
 - `frontend/src/utils/threadLink.js`: `threadLink`, `readLaunchThread`, `syncThreadLocation` (pure, tested in `threadLink.test.js`).
 - `frontend/src/hooks/useThreadLocation.js` and `useThreadLinkCopy.js`.
 - Tests: `useThreadLocation.test.jsx`, `App.notification-thread.test.jsx` (launch with a valid and an
-  unknown id, switching threads), `ThreadsSessionItem.test.jsx`, `MobileHeader.test.jsx`, `OrchestraView.test.jsx`.
+  unknown id, switching threads), `ThreadsSessionItem.test.jsx`, `MobileHeader.test.jsx`, `OrchestraView.test.jsx`, and `ThreadLink.browser.test.jsx` (real Chromium: the menu row and the Orchestra button
+  at 1100px and 390px, nothing shifted or clipped).
 
 `#share=` and `#invite=` hash links are a separate guest feature and are untouched.
