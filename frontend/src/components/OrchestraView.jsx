@@ -312,9 +312,12 @@ function handedOverActivity(previous) {
   return previous?.kind === 'build' && mergesInline(previous) && !previous.tracked ? <BuildActivity step={previous} /> : null;
 }
 
+// Once the server has a run it names each task's member; before that the team in the chat history decides.
+const taskMember = (team, task) => team.control?.members?.[task.index] || memberFor(team, task, task.index);
+
 function doneContributions(previous, team) {
   if (!team?.members?.length || previous?.kind !== 'build' || !previous.finished) return [];
-  return previous.tasks.map(task => ({ key: task.key, title: task.title, agent: memberFor(team, task, task.index)?.label || '' })).filter(item => item.agent);
+  return previous.tasks.map(task => ({ key: task.key, title: task.title, agent: taskMember(team, task)?.label || '' })).filter(item => item.agent);
 }
 
 function RowLink({ from, to, state }) {
@@ -396,13 +399,17 @@ function TaskDetail({ task, look, agent, role, extra, onClose }) {
         : task.reply ? <><h4 className="orc-detail-label">Result</h4><div className="orc-reply orc-detail-result" tabIndex={0} data-conversation-scroll-region><LightweightMarkdown content={task.reply} /></div></>
           : null}
       {extra.controls?.({ detail: true })}
+      {extra.leftovers?.length > 0 && <>
+        <h4 className="orc-detail-label">Left from an earlier attempt</h4>
+        <ul className="orc-leftovers">{extra.leftovers.map(item => <li key={item.id}><code className="orc-code">{item.path}</code><span className="orc-leftover-branch">branch <code className="orc-code">{item.branch}</code></span></li>)}</ul>
+      </>}
     </div>
   );
   if (!docked) return body;
   return node ? createPortal(body, node) : null;
 }
 
-function TreeTask({ task, current, live, finished, selected, onSelect, renderInline, agent = '', member = null, leadModel = '', proposed = false, controls = null, modelMenu = null, moreMenu = null, children }) {
+function TreeTask({ task, current, live, finished, selected, onSelect, renderInline, agent = '', member = null, leadModel = '', proposed = false, controls = null, modelMenu = null, moreMenu = null, statusMenu = null, children }) {
   const blinking = task.status === 'working' && current && live;
   const note = !finished && task.note;
   const look = modelAppearance(member || { model: leadModel });
@@ -420,7 +427,9 @@ function TreeTask({ task, current, live, finished, selected, onSelect, renderInl
             {modelMenu ? modelMenu({ look, name }) : <><ModelSquare look={look} /><span className="orc-agent">{name}</span></>}
             {(!modelMenu || member?.role === 'reviewer') && <span className="orc-task-role">{member ? ROLE_LABEL[member.role] || 'Builder' : 'Lead'}</span>}
           </div>
-          {moreMenu || <span className={`orc-task-state is-${state.tone}`} aria-label={TASK_STATE_LABELS[task.status]}>{state.text}</span>}
+          {moreMenu || (statusMenu
+            ? <span className="orc-head-end"><span className={`orc-task-state is-${state.tone}`} aria-label={TASK_STATE_LABELS[task.status]}>{state.text}</span>{statusMenu}</span>
+            : <span className={`orc-task-state is-${state.tone}`} aria-label={TASK_STATE_LABELS[task.status]}>{state.text}</span>)}
         </div>
         <div className="orc-task-body">
           <div className="orc-tree-heading"><span className="orc-tree-n" aria-hidden="true">{task.index + 1}.</span><div className="orc-tree-title">{task.title}</div></div>
@@ -461,7 +470,7 @@ function TaskTree({ tasks, current = -1, live = false, finished = false, selecte
                   <Fragment key={task.key}>
                     <TreeTask task={task} current={lane ? task.status === 'working' : task.index === current} live={lane ? true : live} finished={finished}
                       selected={selectedKey === task.key} onSelect={onSelect} renderInline={renderInline} agent={taskExtra.agent || leadLabel} member={taskExtra.member}
-                      leadModel={leadModel} proposed={proposed} controls={taskExtra.controls} modelMenu={taskExtra.modelMenu} moreMenu={taskExtra.moreMenu}>
+                      leadModel={leadModel} proposed={proposed} controls={taskExtra.controls} modelMenu={taskExtra.modelMenu} moreMenu={taskExtra.moreMenu} statusMenu={taskExtra.statusMenu}>
                       {task.index === current && attach}
                       {taskExtra.children}
                     </TreeTask>
@@ -520,13 +529,21 @@ function approvalTarget(approval) {
 
 // One worker's controls inside its task: its approval with the exact command, a retry when it
 // could not start, and a way into its own thread.
-function TeamLane({ team, task, showOpen = true }) {
+function TeamLane({ team, task, showOpen = true, detail = false }) {
   const worker = team.workers[task.index];
   const snapshot = worker ? team.snapshots[worker.sessionId] : null;
   const failure = team.failures[task.index];
+  const control = team.control;
+  const info = control?.tasks?.[task.index];
   const approval = snapshot?.approval;
   const command = approvalTarget(approval);
-  if (!worker && !failure) return null;
+  const waiting = Boolean(info?.waitingForApprovalSince) && !approval && worker && team.onOpenWorker;
+  // A task skipped because an earlier one failed comes back by itself when that one is retried.
+  const dependent = info?.state === 'skipped' && info.skippedBecause != null;
+  const failed = !dependent && (Boolean(failure) || info?.state === 'failed' || snapshot?.state === 'failed' || info?.state === 'skipped');
+  const unmerged = info?.state === 'done' && info.merge === 'notMerged';
+  const canStop = detail && info?.state === 'working' && control?.status === 'running';
+  if (!worker && !failure && !failed) return null;
   return (
     <div className="orc-lane">
       {snapshot?.approvalError && <p className="orc-error" role="alert">{snapshot.approvalError}</p>}
@@ -542,9 +559,18 @@ function TeamLane({ team, task, showOpen = true }) {
           <button type="button" className="orc-btn" disabled={snapshot.isApproving} onClick={() => team.onApproveWorker(worker.sessionId, false)}>Deny</button>
         </div>
       </div>}
+      {waiting && <div className="orc-lane-wait" role="group" aria-label={`Task ${task.index + 1} is waiting`}>
+        <span className="orc-lane-wait-text">Waiting for your approval</span>
+        <button type="button" className="orc-btn" onClick={() => team.onOpenWorker(worker.sessionId)}>Open thread to approve</button>
+      </div>}
+      {unmerged && <div className="orc-lane-merge" role="group" aria-label={`Task ${task.index + 1} is not merged`}>
+        <span className="orc-lane-wait-text">Not merged{info.mergeNote ? `: ${info.mergeNote}` : ''}</span>
+        <button type="button" className="orc-btn" disabled={control.busy} onClick={() => control.mergeAgain(task.index)}>Merge again</button>
+      </div>}
       <div className="orc-lane-actions">
-        {(failure || snapshot?.state === 'failed') && <button type="button" className="orc-btn" onClick={() => team.onRetryWorker(task.index)}>Retry</button>}
-        {worker && showOpen && <button type="button" className="orc-link-btn" onClick={() => team.onOpenWorker(worker.sessionId)}>Open thread</button>}
+        {canStop && <button type="button" className="orc-btn" disabled={control.busy} onClick={() => control.stopTask(task.index)}>Stop</button>}
+        {failed && <button type="button" className="orc-btn" disabled={control?.busy} onClick={() => team.onRetryWorker(task.index)}>Retry</button>}
+        {worker && showOpen && !waiting && <button type="button" className="orc-link-btn" onClick={() => team.onOpenWorker(worker.sessionId)}>Open thread</button>}
       </div>
     </div>
   );
@@ -555,23 +581,32 @@ function teamTasks(step, team) {
     const worker = team.workers[task.index];
     const snapshot = worker ? team.snapshots[worker.sessionId] : null;
     const failure = team.failures[task.index];
+    const info = team.control?.tasks?.[task.index];
     const status = TEAM_STATUS[team.states[task.index]] || 'waiting';
-    const note = failure ? (failure.startsWith('Not started') ? failure : `Couldn't start: ${failure}`) : snapshot?.approval ? 'Waiting for your OK'
-      : snapshot?.activity || (worker || status === 'working' ? 'Starting…' : '');
-    const outcome = status !== 'blocked' ? '' : failure?.startsWith('Not started') ? 'skipped' : failure || team.states[task.index] === 'failed' ? 'failed' : '';
+    // Why a task failed other than not starting: stopped by you, timed out, or the worker gave up.
+    const reason = !failure && info?.state === 'failed' ? info.error : '';
+    const skipped = info?.state === 'skipped' || Boolean(failure?.startsWith('Not started'));
+    const asking = Boolean(snapshot?.approval || info?.waitingForApprovalSince);
+    const note = failure ? (skipped ? failure : `Couldn't start: ${failure}`) : reason || (asking ? 'Waiting for your approval'
+      : snapshot?.activity || (worker || status === 'working' ? 'Starting…' : ''));
+    const outcome = status !== 'blocked' ? '' : skipped ? 'skipped' : failure || reason || team.states[task.index] === 'failed' ? 'failed' : '';
     return { ...task, status, outcome, note, steps: snapshot?.steps || 0, log: snapshot?.log || [], reply: snapshot?.reply || '', error: outcome ? note : '', helpers: snapshot?.helpers || [] };
   });
 }
 
 function teamLane(team) {
   return task => {
-    const member = memberFor(team, task, task.index);
+    const member = taskMember(team, task);
     const worker = team.workers?.[task.index];
+    const control = team.control;
+    const running = control?.status === 'running' && control.tasks?.[task.index]?.state === 'working';
     return {
       agent: member.label,
       member,
       openThread: worker && team.onOpenWorker ? () => team.onOpenWorker(worker.sessionId) : null,
-      controls: team.workers ? ({ detail }) => <TeamLane team={team} task={task} showOpen={!detail} /> : null,
+      controls: team.workers ? ({ detail }) => <TeamLane team={team} task={task} showOpen={!detail} detail={detail} /> : null,
+      statusMenu: running ? <TaskRunMenu number={task.index + 1} disabled={control.busy} onStop={() => control.stopTask(task.index)} /> : null,
+      leftovers: control?.leftovers?.filter(item => item.task === task.index) || [],
     };
   };
 }
@@ -609,6 +644,34 @@ function ProgressSummary({ tasks }) {
   );
 }
 
+// Above a started team's tasks: how far it is, and one button that stops everything, asked twice.
+function RunHead({ tasks, control }) {
+  const [confirming, setConfirming] = useState(false);
+  const running = control?.status === 'running';
+  return (
+    <div className="orc-run-head">
+      <ProgressSummary tasks={tasks} />
+      {running && (confirming
+        ? <div className="orc-run-confirm" role="group" aria-label="Stop every task?">
+          <span>Stop every task?</span>
+          <button type="button" className="orc-btn is-danger" disabled={control.busy} onClick={() => { setConfirming(false); control.stopRun(); }}>Yes, stop all</button>
+          <button type="button" className="orc-btn" onClick={() => setConfirming(false)}>Keep going</button>
+        </div>
+        : <button type="button" className="orc-btn orc-stop-all" disabled={control.busy} onClick={() => setConfirming(true)}>Stop all</button>)}
+    </div>
+  );
+}
+
+// The server refused to start the plan (or could not be reached). The plan is still there to try again.
+function StartError({ control }) {
+  return (
+    <div className="orc-start-error" role="alert">
+      <span className="orc-start-error-text">Couldn&rsquo;t start: {control.startError}</span>
+      <button type="button" className="orc-btn" onClick={() => control.retryStart()}>Try again</button>
+    </div>
+  );
+}
+
 function BuildCanvas({ step, isStreaming, selectedKey, onSelect, onClose, onSend, renderInline, team = null, merge = 0, model = '', modelLabel = '' }) {
   const live = isStreaming && step.working;
   const tasks = team ? teamTasks(step, team) : step.tasks;
@@ -619,10 +682,13 @@ function BuildCanvas({ step, isStreaming, selectedKey, onSelect, onClose, onSend
   return (
     <div className="orc-build" role="group" aria-label="Plan progress">
       {step.text && <LeadSay model={model} label={modelLabel}><span className="orc-say-text">{firstLine(step.text)}</span></LeadSay>}
-      {team && <ProgressSummary tasks={tasks} />}
+      {team?.control?.startError && <StartError control={team.control} />}
+      {team && <RunHead tasks={tasks} control={team.control} />}
+      {team?.control?.actionError && <p className="orc-error orc-action-error" role="alert">{team.control.actionError}</p>}
       <TaskTree tasks={tasks} current={step.current} live={live} finished={step.finished} selectedKey={selectedKey} onSelect={onSelect} onClose={onClose}
         attach={attached ? asks : null} renderInline={renderInline} lane={team ? teamLane(team) : null} leadModel={model} leadLabel={modelLabel} />
-      {team?.notice && !step.finished && <><div className="orc-link" /><div className="orc-needs" role="status"><span className="orc-needs-label">Team</span>{team.notice}</div></>}
+      {team?.notice && !step.finished && <><div className="orc-link" /><div className="orc-needs" role="status"><span className="orc-needs-label">Team</span>{team.notice}
+        {team.control?.status === 'failed' && <div className="orc-card-actions"><button type="button" className="orc-btn is-primary" disabled={team.control.busy} onClick={() => team.control.resumeRun()}>Resume</button></div>}</div></>}
       {!step.tracked && !step.finished && (!team || reviewing) && (step.latest || step.hasWork || live) && <><div className="orc-link" />
         <div className="orc-build-latest">
           {live && <span className="orc-dot is-running" />}
@@ -755,6 +821,15 @@ function TaskMoreMenu({ number, parallel, editing, canRemove, onToggleParallel, 
       <MenuItem onSelect={onToggleEdit}>{editing ? 'Done editing' : 'Edit task'}</MenuItem>
       <MenuItem role="menuitemcheckbox" checked={parallel} onSelect={onToggleParallel}>Run alongside the task before</MenuItem>
       {canRemove && <><MenuDivider /><MenuItem tone="danger" onSelect={onRemove}>Remove task</MenuItem></>}
+    </PopMenu>
+  );
+}
+
+// A running task's own menu: the one thing it offers is stopping it.
+function TaskRunMenu({ number, disabled, onStop }) {
+  return (
+    <PopMenu className="orc-more-btn" label={`Options for task ${number}`} menuLabel={`Options for task ${number}`} menuClassName="is-more" trigger={<span aria-hidden="true">···</span>}>
+      <MenuItem tone="danger" onSelect={() => { if (!disabled) onStop(); }}>Stop</MenuItem>
     </PopMenu>
   );
 }

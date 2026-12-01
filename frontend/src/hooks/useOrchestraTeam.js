@@ -6,13 +6,16 @@ import { readTeam } from '../utils/orchestraTeam';
 // so every device sees the same run and closing the tab does not stop it.
 export const TEAM_REFRESH_MS = 10000;
 const START_FAILURE = 'Could not start: ';
+const UNREACHABLE = 'The server could not be reached.';
+
+const errorText = (data, status) => (typeof data?.error === 'string' && data.error) || (typeof data?.message === 'string' && data.message) || `The server answered ${status}.`;
 
 const matchesBuild = (run, build) => Array.isArray(run?.tasks) && run.tasks.length === build.tasks.length
   && run.tasks.every((task, index) => task.title === build.tasks[index].title);
 
 function runNotice(run) {
   if (!run) return '';
-  if (run.status === 'interrupted') return 'The server restarted while the team was working. Retry the stopped tasks to carry on.';
+  if (run.status === 'interrupted') return run.error || 'The server restarted while the team was working. Retry the stopped tasks to carry on.';
   if (run.status === 'failed') return run.error || 'The team could not deliver its results to the lead.';
   if (run.attention?.length) return `Needs attention: ${run.attention.join(' ')}`;
   if (run.status === 'running' && run.error) return run.error;
@@ -29,8 +32,12 @@ export function useOrchestraTeam({ lead, messages, steps, sessions }) {
   const [runs, setRuns] = useState(null);
   const [started, setStarted] = useState(null);
   const [snapshots, setSnapshots] = useState({});
+  const [startError, setStartError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [acting, setActing] = useState(false);
   const approvers = useRef(new Map());
   const refreshRef = useRef(() => {});
+  const startAgainRef = useRef(() => {});
   const runningRef = useRef(true);
   const wantsStart = useRef(false);
   wantsStart.current = active && !build?.finished;
@@ -43,7 +50,7 @@ export function useOrchestraTeam({ lead, messages, steps, sessions }) {
   runningRef.current = !run || run.status === 'running';
 
   useEffect(() => {
-    setRuns(null); setStarted(null); setSnapshots({});
+    setRuns(null); setStarted(null); setSnapshots({}); setStartError(''); setActionError('');
     if (!active) return undefined;
     let cancelled = false;
     let timer = null;
@@ -52,19 +59,33 @@ export function useOrchestraTeam({ lead, messages, steps, sessions }) {
     // device or a reload gets the same run back.
     const start = async () => {
       if (asked || !wantsStart.current) return;
-      const response = await apiFetch('/api/orchestra/runs', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ leadId }),
-      });
-      const data = await response.json().catch(() => null);
+      // Whatever the answer, ask once: a refusal is shown with "Try again" instead of being re-posted every refresh.
+      asked = true;
+      let response;
+      let data = null;
+      try {
+        response = await apiFetch('/api/orchestra/runs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ leadId }),
+        });
+        data = await response.json().catch(() => null);
+      } catch {
+        if (!cancelled) setStartError(UNREACHABLE);
+        return;
+      }
       if (cancelled) return;
       if (response.ok && data?.run) {
-        asked = true;
+        setStartError('');
         setStarted(data.run);
-      } else if (response.status === 404 || response.status === 409) {
-        asked = true;
+      } else {
+        setStartError(errorText(data, response.status));
       }
+    };
+    startAgainRef.current = () => {
+      asked = false;
+      setStartError('');
+      return start();
     };
     const refresh = async () => {
       try {
@@ -93,6 +114,7 @@ export function useOrchestraTeam({ lead, messages, steps, sessions }) {
       cancelled = true;
       clearInterval(timer);
       refreshRef.current = () => {};
+      startAgainRef.current = () => {};
       globalThis.document?.removeEventListener('visibilitychange', onVisibility);
     };
   }, [active, leadId, build?.key]);
@@ -113,7 +135,7 @@ export function useOrchestraTeam({ lead, messages, steps, sessions }) {
       if (task.state === 'done') return [[index, 'done']];
       if (task.state === 'failed' || task.state === 'skipped') return [[index, 'failed']];
       if (task.state === 'starting' || task.state === 'working') {
-        return [[index, snapshots[task.workerId]?.state === 'needs' ? 'needs' : 'working']];
+        return [[index, snapshots[task.workerId]?.state === 'needs' || task.waitingForApprovalSince ? 'needs' : 'working']];
       }
       return [];
     }));
@@ -127,6 +149,21 @@ export function useOrchestraTeam({ lead, messages, steps, sessions }) {
       return [];
     }));
   }, [run]);
+
+  const control = useMemo(() => {
+    if (!run) return { members: null, tasks: [], status: '', leftovers: [], startError, actionError, busy: acting };
+    return {
+      members: run.tasks.map(task => task.member || null),
+      tasks: run.tasks.map(task => ({
+        state: task.state, error: task.error || '', merge: task.merge, mergeNote: task.mergeNote || '', skippedBecause: task.skippedBecause ?? null,
+        waitingForApprovalSince: task.waitingForApprovalSince || null, lastActivityAt: task.lastActivityAt || null,
+      })),
+      status: run.status,
+      error: run.error || '',
+      leftovers: Array.isArray(run.leftovers) ? run.leftovers : [],
+      startError: '', actionError, busy: acting,
+    };
+  }, [run, startError, actionError, acting]);
 
   const reportWorker = useCallback((sessionId, snapshot) => {
     let settled = false;
@@ -146,18 +183,34 @@ export function useOrchestraTeam({ lead, messages, steps, sessions }) {
     if (approve) approvers.current.set(sessionId, approve); else approvers.current.delete(sessionId);
   }, []);
   const approveWorker = useCallback((sessionId, approved, answers, options) => approvers.current.get(sessionId)?.(approved, answers, options), []);
-  const retryWorker = useCallback(async index => {
+  // One call for every control: the answer replaces the run, a refusal says why where the user is looking.
+  const act = useCallback(async (label, path) => {
     if (!run) return;
+    setActionError('');
+    setActing(true);
     try {
-      const response = await apiFetch(`/api/orchestra/runs/${encodeURIComponent(run.id)}/tasks/${index}/retry`, { method: 'POST' });
+      const response = await apiFetch(`/api/orchestra/runs/${encodeURIComponent(run.id)}${path}`, { method: 'POST' });
       const data = await response.json().catch(() => null);
       if (response.ok && data?.run) {
         setStarted(current => (current?.id === data.run.id ? data.run : current));
         setRuns(current => (current || []).map(candidate => (candidate.id === data.run.id ? data.run : candidate)));
+      } else {
+        setActionError(`Couldn't ${label}: ${errorText(data, response.status)}`);
       }
-    } catch { /* The next refresh shows the current state. */ }
+    } catch {
+      setActionError(`Couldn't ${label}: ${UNREACHABLE}`);
+    }
+    setActing(false);
     void refreshRef.current();
   }, [run]);
+  const retryWorker = useCallback(index => act('retry the task', `/tasks/${index}/retry`), [act]);
+  const stopTask = useCallback(index => act('stop the task', `/tasks/${index}/cancel`), [act]);
+  const mergeAgain = useCallback(index => act('merge the task', `/tasks/${index}/merge`), [act]);
+  const stopRun = useCallback(() => act('stop the run', '/cancel'), [act]);
+  const resumeRun = useCallback(() => act('resume the run', '/resume'), [act]);
+  const retryStart = useCallback(() => startAgainRef.current(), []);
+  const controls = useMemo(() => ({ ...control, stopTask, stopRun, mergeAgain, resumeRun, retryStart }),
+    [control, stopTask, stopRun, mergeAgain, resumeRun, retryStart]);
 
-  return { team, active, run, workers, states, snapshots, failures, notice: runNotice(run), reportWorker, registerApprover, approveWorker, retryWorker };
+  return { team, active, run, workers, states, snapshots, failures, notice: runNotice(run), control: controls, reportWorker, registerApprover, approveWorker, retryWorker };
 }

@@ -376,7 +376,7 @@ describe('OrchestraView team runs', () => {
     const canvas = screen.getByRole('group', { name: 'Plan progress' });
     expect(taskNames(canvas)).toEqual([
       ['Add filters', 'Codex · gpt-6-astra', 'Done', 'Added the filter buttons.'],
-      ['Add editing', 'Claude · Sonnet', 'Blocked', 'Waiting for your OK'],
+      ['Add editing', 'Claude · Sonnet', 'Blocked', 'Waiting for your approval'],
       ['Check it all', 'Claude · Sonnet', 'Not started', ''],
     ]);
     const ask = screen.getByRole('group', { name: 'Approval for task 2' });
@@ -1517,4 +1517,129 @@ describe('OrchestraView task options menu', () => {
     fireEvent.pointerDown(document.body);
     expect(screen.queryByRole('menu')).toBeNull();
   });
+});
+
+describe('OrchestraView run controls', () => {
+  const card = value => `\`\`\`orchestra\n${JSON.stringify(value)}\n\`\`\``;
+  const team = normalizeTeam({ members: [
+    { role: 'builder', agentId: 'codex', model: 'gpt-6-astra', label: 'Codex · gpt-6-astra' },
+    { role: 'builder', agentId: 'claude', model: 'sonnet', label: 'Claude · Sonnet' },
+    { role: 'reviewer', agentId: 'claude', model: 'sonnet', label: 'Claude · Sonnet' },
+  ] });
+  const plan = card({ type: 'plan', tasks: [
+    { title: 'Add filters', agent: 'builder-1', parallel: true }, { title: 'Add editing', agent: 'builder-2', parallel: true }, { title: 'Check it all', agent: 'reviewer' },
+  ] });
+  const started = [{ role: 'user', content: withOrchestraInstructions('Add filters and editing', { team }), messageId: 'u0' }, { role: 'assistant', content: plan, messageId: 'p1' },
+    { role: 'user', content: TEAM_START_TEXT, messageId: 'u1' }];
+  const idle = { error: '', merge: 'pending', mergeNote: '', skippedBecause: null, waitingForApprovalSince: null, lastActivityAt: null };
+  const control = (tasks, extra = {}) => ({
+    members: null, tasks: tasks.map(task => ({ ...idle, ...task })), status: 'running', leftovers: [], startError: '', actionError: '', busy: false,
+    stopTask: vi.fn(), stopRun: vi.fn(), mergeAgain: vi.fn(), resumeRun: vi.fn(), retryStart: vi.fn(), ...extra,
+  });
+  const view = (states, tasks, extra = {}, props = {}) => ({
+    members: team.members, workers: { 0: { sessionId: 'ss-a' }, 1: { sessionId: 'ss-b' } }, snapshots: {}, states, failures: {}, control: control(tasks, extra),
+    onApproveWorker: vi.fn(), onOpenWorker: vi.fn(), onRetryWorker: vi.fn(), ...props,
+  });
+  const show = (team, selectedKey = null) => renderView({ messages: started }, { team, selectedKey });
+  const panelOf = title => screen.getByText(title, { selector: '.orc-tree-title' }).closest('.orc-tree-task');
+
+  it('stops a running task from its menu and from its detail', () => {
+    const team = view({ 0: 'working', 1: 'working' }, [{ state: 'working' }, { state: 'working' }, { state: 'waiting' }]);
+    show(team);
+    fireEvent.click(within(panelOf('Add filters')).getByRole('button', { name: 'Options for task 1' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Stop' }));
+    expect(team.control.stopTask).toHaveBeenCalledWith(0);
+    expect(within(panelOf('Check it all')).queryByRole('button', { name: 'Options for task 3' })).toBeNull();
+    cleanup();
+    show(team, 'p1:task:1');
+    fireEvent.click(within(screen.getByRole('group', { name: 'Task 2 details' })).getByRole('button', { name: 'Stop' }));
+    expect(team.control.stopTask).toHaveBeenLastCalledWith(1);
+  });
+
+  it('keeps the task state next to the menu and offers no Stop on a finished task', () => {
+    show(view({ 0: 'done', 1: 'working' }, [{ state: 'done', merge: 'merged' }, { state: 'working' }, { state: 'waiting' }]));
+    expect(within(panelOf('Add editing')).getByText('Working')).toBeInTheDocument();
+    expect(within(panelOf('Add filters')).queryByRole('button', { name: 'Options for task 1' })).toBeNull();
+  });
+
+  it('asks before it stops everything, and not once the run is over', () => {
+    const team = view({ 0: 'working' }, [{ state: 'working' }, { state: 'waiting' }, { state: 'waiting' }]);
+    const { unmount } = show(team);
+    fireEvent.click(screen.getByRole('button', { name: 'Stop all' }));
+    expect(team.control.stopRun).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Keep going' }));
+    expect(screen.getByRole('button', { name: 'Stop all' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop all' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, stop all' }));
+    expect(team.control.stopRun).toHaveBeenCalledTimes(1);
+    unmount();
+    show(view({ 0: 'failed' }, [{ state: 'failed', error: 'Stopped by you' }, { state: 'skipped' }, { state: 'skipped' }], { status: 'interrupted' }));
+    expect(screen.queryByRole('button', { name: 'Stop all' })).toBeNull();
+  });
+
+  it('shows why a task failed or was skipped, and retries only what can be retried', () => {
+    const team = view({ 0: 'failed', 1: 'done', 2: 'failed' }, [
+      { state: 'failed', error: 'Stopped by you' }, { state: 'done', merge: 'merged' }, { state: 'skipped', error: 'Skipped because task 1 failed', skippedBecause: 0 },
+    ], { status: 'reported' }, { failures: { 2: 'Skipped because task 1 failed' } });
+    show(team);
+    expect(within(panelOf('Add filters')).getByText('Stopped by you')).toBeInTheDocument();
+    expect(within(panelOf('Check it all')).getByText('Skipped because task 1 failed')).toBeInTheDocument();
+    expect(within(panelOf('Add filters')).getByText('Failed')).toBeInTheDocument();
+    expect(within(panelOf('Check it all')).getByText('Skipped')).toBeInTheDocument();
+    fireEvent.click(within(panelOf('Add filters')).getByRole('button', { name: 'Retry' }));
+    expect(team.onRetryWorker).toHaveBeenCalledWith(0);
+    expect(within(panelOf('Check it all')).queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
+  it('says a task waits for approval and opens its thread', () => {
+    const team = view({ 0: 'needs' }, [{ state: 'working', waitingForApprovalSince: 1000 }, { state: 'waiting' }, { state: 'waiting' }]);
+    show(team);
+    const wait = screen.getByRole('group', { name: 'Task 1 is waiting' });
+    expect(within(wait).getByText('Waiting for your approval')).toBeInTheDocument();
+    expect(within(panelOf('Add filters')).getByText('Needs you')).toBeInTheDocument();
+    fireEvent.click(within(wait).getByRole('button', { name: 'Open thread to approve' }));
+    expect(team.onOpenWorker).toHaveBeenCalledWith('ss-a');
+  });
+
+  it('merges a refused task again and lists the worktrees an earlier attempt left', () => {
+    const team = view({ 0: 'done', 1: 'done' }, [
+      { state: 'done', merge: 'notMerged', mergeNote: 'app.js conflicts with main.' }, { state: 'done', merge: 'merged' }, { state: 'waiting' },
+    ], { leftovers: [{ task: 0, id: 'w1', path: '/tmp/work/task-1', branch: 'codex/task-1-old' }] });
+    show(team);
+    expect(within(panelOf('Add filters')).getByText('Not merged: app.js conflicts with main.')).toBeInTheDocument();
+    fireEvent.click(within(panelOf('Add filters')).getByRole('button', { name: 'Merge again' }));
+    expect(team.control.mergeAgain).toHaveBeenCalledWith(0);
+    cleanup();
+    show(team, 'p1:task:0');
+    const detail = screen.getByRole('group', { name: 'Task 1 details' });
+    expect(within(detail).getByText('Left from an earlier attempt')).toBeInTheDocument();
+    expect(within(detail).getByText('/tmp/work/task-1')).toBeInTheDocument();
+    expect(within(detail).getByText('codex/task-1-old')).toBeInTheDocument();
+  });
+
+  it('shows a run that stopped on repeated errors with Resume, and an action refusal', () => {
+    const team = view({}, [{ state: 'waiting' }, { state: 'waiting' }, { state: 'waiting' }], { status: 'failed', actionError: "Couldn't retry the task: Retry task 1 first." },
+      { notice: 'The team stopped after 5 failed attempts at the same step: disk full' });
+    show(team);
+    expect(screen.getByText('The team stopped after 5 failed attempts at the same step: disk full')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't retry the task: Retry task 1 first.");
+    fireEvent.click(screen.getByRole('button', { name: 'Resume' }));
+    expect(team.control.resumeRun).toHaveBeenCalled();
+  });
+
+  it('shows why Start was refused, with Try again', () => {
+    const team = { members: team_().members, workers: {}, snapshots: {}, states: {}, failures: {}, control: control([], { startError: 'The lead is busy.', tasks: [] }),
+      onApproveWorker: vi.fn(), onOpenWorker: vi.fn(), onRetryWorker: vi.fn() };
+    show(team);
+    expect(screen.getByRole('alert')).toHaveTextContent('Couldn’t start: The lead is busy.');
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(team.control.retryStart).toHaveBeenCalled();
+  });
+
+  it('names each task\'s model from the server run, not from the chat history', () => {
+    const server = [team.members[1], team.members[0], team.members[1]];
+    show(view({ 0: 'working', 1: 'working' }, [{ state: 'working' }, { state: 'working' }, { state: 'waiting' }], { members: server }));
+    expect([...document.querySelectorAll('.orc-tree-task .orc-agent')].map(node => node.textContent)).toEqual(['Claude · Sonnet', 'Codex · gpt-6-astra', 'Claude · Sonnet']);
+  });
+  function team_() { return team; }
 });
