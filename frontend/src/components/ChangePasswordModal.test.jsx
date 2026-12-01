@@ -39,6 +39,16 @@ describe('ChangePasswordModal', () => {
     expect(apiPost).not.toHaveBeenCalled();
   });
 
+  it('asks for at least 10 characters in a new password without submitting a shorter one', () => {
+    render(<ChangePasswordModal isOpen onClose={vi.fn()} />);
+    for (const [label, value] of [['Current Password', 'synthetic-current'], ['New Password', '123456789'], ['Confirm New Password', '123456789']]) {
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Change Password' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Password must be at least 10 characters');
+    expect(apiPost).not.toHaveBeenCalled();
+  });
+
   describe('after a successful change', () => {
     afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
     const fill = () => {

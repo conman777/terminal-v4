@@ -6,6 +6,7 @@ import { SystemResourcesView } from './SystemResourcesView';
 const { apiGetMock } = vi.hoisted(() => ({ apiGetMock: vi.fn() }));
 vi.mock('../utils/api', () => ({ apiGet: apiGetMock }));
 vi.mock('../utils/auth', () => ({ getAccessToken: () => 'synthetic-token' }));
+vi.mock('../utils/downloadTickets', () => ({ createTicketedUrl: vi.fn(async path => `${path}?ticket=synthetic-ticket`) }));
 vi.mock('../utils/windowActivity', () => ({
   isWindowActive: () => true,
   subscribeWindowActivity: () => () => {}
@@ -45,6 +46,17 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('SystemResourcesView Rust API contract', () => {
+  it('opens the latency socket with a one-time ticket instead of the access token', async () => {
+    const urls = [];
+    vi.stubGlobal('WebSocket', class { constructor(url) { urls.push(url); } close() {} });
+    render(<SystemResourcesView />);
+    await screen.findByText('6.0 GB');
+    await waitFor(() => expect(urls).toHaveLength(1));
+
+    expect(urls[0]).toMatch(/^wss?:\/\/[^/]+\/api\/latency\/ws\?ticket=synthetic-ticket$/);
+    expect(urls[0]).not.toContain('synthetic-token');
+  });
+
   it('samples every frame but publishes frame timing only once per second', async () => {
     let now = 0;
     let nextFrame;

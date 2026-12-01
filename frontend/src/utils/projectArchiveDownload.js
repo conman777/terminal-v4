@@ -1,16 +1,16 @@
-import { resolveApiUrl } from './apiBase';
-import { getAccessToken } from './auth';
+import { createTicketedUrl, startDownload } from './downloadTickets';
 
-export function downloadProjectArchive(projectPath) {
+/** Downloads a project folder as a zip. Resolves to false when there is nothing to download or the download could not start. */
+export async function downloadProjectArchive(projectPath) {
   const normalizedPath = typeof projectPath === 'string' ? projectPath.trim() : '';
   if (!normalizedPath) return false;
 
   const params = new URLSearchParams({ path: normalizedPath });
-  const token = getAccessToken();
-  if (token) {
-    params.set('token', token);
+  try {
+    startDownload(await createTicketedUrl(`/api/fs/download?${params.toString()}`));
+    return true;
+  } catch (error) {
+    console.warn('[Download] Project download could not start:', error?.message || error);
+    return false;
   }
-
-  window.location.href = resolveApiUrl(`/api/fs/download?${params.toString()}`);
-  return true;
 }

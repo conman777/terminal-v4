@@ -54,8 +54,8 @@ function OpenChangePasswordModal({ onClose, writing, pending, onWritingChange, o
       return;
     }
 
-    if (newPassword.length < 6) {
-      setError('Password must be at least 6 characters');
+    if (newPassword.length < 10) {
+      setError('Password must be at least 10 characters');
       return;
     }
 
@@ -141,7 +141,7 @@ function OpenChangePasswordModal({ onClose, writing, pending, onWritingChange, o
               value={newPassword}
               disabled={isSaving || pending}
               onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="Enter new password (min 6 characters)"
+              placeholder="Enter new password (min 10 characters)"
               autoComplete="new-password"
             />
           </div>

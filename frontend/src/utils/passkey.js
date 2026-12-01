@@ -1,6 +1,7 @@
 import { startRegistration, startAuthentication } from '@simplewebauthn/browser';
 import { apiFetch } from './api';
 import { resolveApiUrl } from './apiBase';
+import { signInRefusalMessage } from './signInRefusal';
 
 async function publicPost(url, body) {
   const response = await fetch(resolveApiUrl(url), {
@@ -8,9 +9,9 @@ async function publicPost(url, body) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   });
-  const data = await response.json();
+  const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(data.error || 'Request failed');
+    throw new Error(signInRefusalMessage(response, data, 'Request failed'));
   }
   return data;
 }

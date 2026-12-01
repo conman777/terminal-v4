@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { getAccessToken, getRefreshToken, getUser, setTokens, setUser, clearTokens, setAuthInitializing, refreshTokens, beginAuthChange, captureAuthScope, isAuthScopeCurrent, subscribeAuth } from '../utils/auth';
 import { resolveHomeApiUrl } from '../utils/apiBase';
+import { signInRefusalMessage } from '../utils/signInRefusal';
 
 const AuthContext = createContext(null);
 
@@ -126,7 +127,7 @@ export function AuthProvider({ children }) {
       });
       const data = await response.json();
       if (!current()) throw new Error('Authentication changed');
-      if (!response.ok) throw new Error(data.error || 'Login failed');
+      if (!response.ok) throw new Error(signInRefusalMessage(response, data, 'Login failed'));
       setTokens(data.tokens.accessToken, data.tokens.refreshToken);
       setUser(data.user);
       scope = captureAuthScope();
