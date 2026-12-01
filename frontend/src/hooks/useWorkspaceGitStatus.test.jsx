@@ -22,6 +22,21 @@ describe('useWorkspaceGitStatus', () => {
     expect(result.current.available).toBe(false);
   });
 
+  it('says so when the server reports the folder is not a Git repository, and not before it has answered', async () => {
+    apiFetch.mockResolvedValue({ ok: false, status: 400, json: async () => ({ error: 'Not a Git repository' }) });
+    const { result } = renderHook(() => useWorkspaceGitStatus('/plain'));
+    const before = result.current.notRepository;
+    await waitFor(() => expect(result.current.notRepository).toBe(true));
+    expect([before, result.current.available]).toEqual([undefined, false]);
+  });
+
+  it('does not call a server error a missing repository', async () => {
+    apiFetch.mockResolvedValue({ ok: false, status: 500, json: async () => ({ error: 'Boom' }) });
+    const { result } = renderHook(() => useWorkspaceGitStatus('/repo'));
+    await waitFor(() => expect(apiFetch).toHaveBeenCalled());
+    expect([result.current.available, result.current.notRepository]).toEqual([false, undefined]);
+  });
+
   it('stops asking about folders that are not Git repositories', async () => {
     vi.useFakeTimers();
     try {

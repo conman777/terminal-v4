@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_TEAM_BUILDERS,
   TEAM_RESULTS_PREFIX,
   isTeamResultsText,
   memberFor,
+  modelLabelFor,
   normalizeTeam,
   readTeam,
   teamInstructionLines,
+  teamMemberLabel,
   teamResultsText,
   workerTaskNumber,
   workerTitle,
@@ -99,5 +102,43 @@ describe('checking the work', () => {
       expect(text).toContain('"$PLAYWRIGHT_NODE_BIN" /tmp/check.mjs');
       expect(text).toContain("chromium.launch({ channel: 'chromium' })");
     }
+  });
+});
+
+describe('the builder cap', () => {
+  const builders = count => Array.from({ length: count }, (_, index) => ({ role: 'builder', agentId: 'claude', model: `m${index + 1}`, label: '' }));
+
+  it('keeps up to eight builders, named builder-1 to builder-8, and the reviewer after them', () => {
+    const team = normalizeTeam({ members: [...builders(10), REVIEWER] });
+    expect(team.members.map(member => `${member.name}:${member.model}`)).toEqual([
+      'builder-1:m1', 'builder-2:m2', 'builder-3:m3', 'builder-4:m4', 'builder-5:m5', 'builder-6:m6', 'builder-7:m7', 'builder-8:m8', 'reviewer:sonnet',
+    ]);
+    expect(MAX_TEAM_BUILDERS).toBe(8);
+  });
+
+  it('hands tasks past the fifth builder to the named member', () => {
+    const team = normalizeTeam({ members: builders(8) });
+    expect(memberFor(team, { agent: 'builder-8' }, 0).model).toBe('m8');
+  });
+});
+
+describe('model labels', () => {
+  const agents = [
+    { id: 'claude', label: 'Claude Code', models: [{ id: 'claude-sonnet-4-6', label: 'Sonnet 4.6' }, { id: 'opus', label: 'Opus 5.5' }] },
+    { id: 'codex', label: 'Codex', models: [{ id: 'gpt-6-astra' }] },
+  ];
+
+  it('builds a member label the same way for the picker and the lead line', () => {
+    expect([teamMemberLabel(agents[0], agents[0].models[0]), teamMemberLabel(agents[1], agents[1].models[0])]).toEqual(['Claude Code · Sonnet 4.6', 'Codex · gpt-6-astra']);
+  });
+
+  it('finds the friendly label of the lead\'s model, preferring its own agent, and falls back to the raw id', () => {
+    expect([
+      modelLabelFor(agents, 'claude-sonnet-4-6'),
+      modelLabelFor(agents, 'gpt-6-astra', 'codex'),
+      modelLabelFor(agents, 'unknown-model'),
+      modelLabelFor(null, 'claude-sonnet-4-6'),
+      modelLabelFor(agents, ''),
+    ]).toEqual(['Claude Code · Sonnet 4.6', 'Codex · gpt-6-astra', 'unknown-model', 'claude-sonnet-4-6', '']);
   });
 });

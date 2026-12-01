@@ -1,6 +1,6 @@
 export function buildOrchestraViewProps({
   sessionId, session, graph, structured, sessionInputAllowed, agentExecutionAllowed,
-  isCodexSession, isClaudeChat, onSend, selectedStep, onSelectStep, workspacePath, onFileClick, team,
+  isCodexSession, isClaudeChat, onSend, selectedStep, onSelectStep, workspacePath, onFileClick, team, modelLabel, sharedFolder,
 }) {
   return {
     sessionId,
@@ -12,6 +12,8 @@ export function buildOrchestraViewProps({
     allowApprovalForSession: isCodexSession || isClaudeChat,
     onSend: sessionInputAllowed ? onSend : undefined,
     model: session?.model || '',
+    ...(modelLabel ? { modelLabel } : {}),
+    ...(sharedFolder ? { sharedFolder } : {}),
     isStreaming: structured.isStreaming,
     onApprove: agentExecutionAllowed ? structured.approve : undefined,
     isApproving: structured.isApproving,

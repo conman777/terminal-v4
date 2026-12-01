@@ -168,4 +168,15 @@ describe('useOrchestraTeam', () => {
     act(() => hook.result.current.reportWorker('ss-y', { ...base, steps: 2 }));
     expect(hook.result.current.snapshots['ss-y'].steps).toBe(2);
   });
+
+  it('publishes a worker snapshot again when its list of finished steps changes, and not when it is rebuilt equal', () => {
+    const { hook } = setup({ messageList: messages.slice(0, 2) });
+    const base = { state: 'working', activity: 'Editing app.js', reply: '', steps: 1 };
+    act(() => hook.result.current.reportWorker('ss-z', { ...base, log: ['Read app.js'] }));
+    const first = hook.result.current.snapshots;
+    act(() => hook.result.current.reportWorker('ss-z', { ...base, log: ['Read app.js'] }));
+    expect(hook.result.current.snapshots).toBe(first);
+    act(() => hook.result.current.reportWorker('ss-z', { ...base, log: ['Read app.js', 'Edited app.js'] }));
+    expect(hook.result.current.snapshots['ss-z'].log).toEqual(['Read app.js', 'Edited app.js']);
+  });
 });

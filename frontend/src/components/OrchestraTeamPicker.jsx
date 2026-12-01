@@ -1,12 +1,11 @@
 import { isConversationAgent } from '../utils/agentLauncher';
+import { MAX_TEAM_BUILDERS, teamMemberLabel } from '../utils/orchestraTeam';
 import { ComposerPicker } from './ComposerPicker';
-
-const MAX_BUILDERS = 4;
 
 export function teamModelOptions(agents) {
   return (agents || []).filter(agent => agent.available === true && isConversationAgent(agent))
     .flatMap(agent => (agent.models || []).filter(model => model.available !== false).map(model => ({
-      value: `${agent.id}\n${model.id}`, label: `${agent.label || agent.id} · ${model.label || model.id}`, agentId: agent.id, model: model.id,
+      value: `${agent.id}\n${model.id}`, label: teamMemberLabel(agent, model), agentId: agent.id, model: model.id,
     })));
 }
 
@@ -37,7 +36,7 @@ export function OrchestraTeamPicker({ agents, members, onChange, disabled = fals
         <button type="button" disabled={disabled} aria-label={`Remove ${member.label}`} onClick={() => removeBuilder(index)}>×</button>
       </li>)}
     </ul> : <span className="orchestra-team-empty">No builders: the lead does the work itself</span>}
-    {builders.length < MAX_BUILDERS && <ComposerPicker label="Add a builder" menuTitle="Add a builder" value="" placeholder="+ Builder"
+    {builders.length < MAX_TEAM_BUILDERS && <ComposerPicker label="Add a builder" menuTitle="Add a builder" value="" placeholder="+ Builder"
       disabled={disabled || !options.length} options={options} onChange={addBuilder} className="orchestra-team-add" />}
     <span className="orchestra-team-group">
       <span className="orchestra-team-label">Reviewer</span>

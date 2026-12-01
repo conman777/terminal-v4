@@ -39,6 +39,8 @@ import { ThreadDetailsCard } from './ThreadDetailsCard';
 import { withOrchestraInstructions } from '../utils/orchestraMode';
 import { useOrchestraView } from '../hooks/useOrchestraView';
 import { buildOrchestraGraph } from '../utils/orchestraGraph';
+import { modelLabelFor } from '../utils/orchestraTeam';
+import { useCatalogAgents } from '../hooks/useCatalogAgents';
 import { OrchestraMark } from './OrchestraMark';
 import { LazyOrchestraView } from './LazyOrchestraView';
 import { OrchestraIdeasButton } from './OrchestraIdeasButton';
@@ -340,6 +342,8 @@ const TerminalPaneContent = function TerminalPaneContent({
     () => (orchestraActive ? buildOrchestraGraph({ messages: structuredMessages, toolCalls: structuredToolCalls, pendingApproval, tasks: orchestraTasks }) : { steps: [], flow: null }),
     [orchestraActive, structuredMessages, structuredToolCalls, pendingApproval, orchestraTasks]
   );
+  const leadCatalog = useCatalogAgents(orchestraActive);
+  const orchestraModelLabel = useMemo(() => modelLabelFor(leadCatalog, currentSession?.model, currentSession?.aiType), [leadCatalog, currentSession?.model, currentSession?.aiType]);
   const orchestraTeam = useOrchestraTeam({
     lead: currentSession ? { id: currentSession.id } : null,
     messages: structuredMessages, steps: orchestraGraph.steps, sessions,
@@ -1413,7 +1417,7 @@ const TerminalPaneContent = function TerminalPaneContent({
                     sessionInputAllowed, agentExecutionAllowed, isCodexSession, isClaudeChat,
                     onSend: sendOrchestraReply, selectedStep: orchestraStep, onSelectStep: setOrchestraStep,
                     onFileClick: isActive && onRevealProjectFile ? target => onRevealProjectFile({ ...target, paneId: pane.id, desktopId: currentDesktopId }) : undefined,
-                    team: orchestraTeamView,
+                    team: orchestraTeamView, modelLabel: orchestraModelLabel, sharedFolder: threadGit.notRepository === true,
                   })} />
                   </ErrorBoundary>
                   <LazyOrchestraIdeasPanel

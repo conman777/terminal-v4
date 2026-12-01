@@ -41,4 +41,12 @@ describe('OrchestraTeamPicker', () => {
     render(<OrchestraTeamPicker agents={agents} members={[]} onChange={() => {}} />);
     expect(screen.getByText('No builders: the lead does the work itself')).toBeInTheDocument();
   });
+
+  it('offers new builders up to eight and then stops', () => {
+    const builder = index => ({ role: 'builder', agentId: 'codex', model: 'gpt-6-astra', label: `Builder ${index}` });
+    const view = render(<OrchestraTeamPicker agents={agents} members={Array.from({ length: 7 }, (_, index) => builder(index + 1))} onChange={() => {}} />);
+    const seventh = screen.queryByRole('button', { name: 'Add a builder' });
+    view.rerender(<OrchestraTeamPicker agents={agents} members={Array.from({ length: 8 }, (_, index) => builder(index + 1))} onChange={() => {}} />);
+    expect([Boolean(seventh), screen.queryByRole('button', { name: 'Add a builder' })]).toEqual([true, null]);
+  });
 });

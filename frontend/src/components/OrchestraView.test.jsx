@@ -725,3 +725,339 @@ describe('OrchestraView review outcome', () => {
     expect(screen.queryByRole('button', { name: 'Revise…' })).not.toBeInTheDocument();
   });
 });
+
+describe('OrchestraView big plans', () => {
+  const card = value => `\`\`\`orchestra\n${JSON.stringify(value)}\n\`\`\``;
+  const team = normalizeTeam({ members: [
+    { role: 'builder', agentId: 'codex', model: 'gpt-6-astra', label: 'Codex · gpt-6-astra' },
+    { role: 'builder', agentId: 'claude', model: 'sonnet', label: 'Claude · Sonnet' },
+    { role: 'reviewer', agentId: 'claude', model: 'sonnet', label: 'Claude · Sonnet' },
+  ] });
+  const tasks = (count, parallel = true) => Array.from({ length: count }, (_, index) => ({ title: `Task title ${index + 1}`, brief: `Brief ${index + 1}`, agent: index % 2 ? 'builder-2' : 'builder-1', parallel }));
+  const messages = (list, started = true) => [{ role: 'user', content: 'Fix it all', messageId: 'u0' }, { role: 'assistant', content: `Here is the plan.\n${card({ type: 'plan', tasks: list })}`, messageId: 'p1' },
+    ...(started ? [{ role: 'user', content: TEAM_START_TEXT, messageId: 'u1' }] : [])];
+  const teamView = (states, snapshots = {}) => ({ members: team.members, workers: Object.fromEntries(Object.keys(snapshots).map((id, index) => [index, { sessionId: id }])), snapshots, states, failures: {},
+    onApproveWorker: vi.fn(), onOpenWorker: vi.fn(), onRetryWorker: vi.fn() });
+  const rowClasses = container => [...container.querySelectorAll('.orc-tree-row')].map(row => row.className.replace('orc-tree-row ', ''));
+
+  it.each([[1, ['is-cols-1']], [2, ['is-cols-2']], [3, ['is-cols-3']], [4, ['is-grid']], [10, ['is-grid']], [12, ['is-grid']]])('lays a wave of %i parallel tasks out as %j', (count, expected) => {
+    const { container } = renderView({ messages: messages(tasks(count)) }, { team: teamView({}) });
+    expect(rowClasses(container)).toEqual(expected);
+  });
+
+  it('draws one plain line into a grid and one out of it, never a curve per task', () => {
+    const list = [{ title: 'Plan it', agent: 'builder-1' }, ...tasks(6), { title: 'Check it all', agent: 'reviewer' }];
+    const { container } = renderView({ messages: messages(list) }, { team: teamView({}) });
+    const lines = [...container.querySelectorAll('.orc-tree > .orc-fork path')].map(path => path.getAttribute('d'));
+    expect({ rows: rowClasses(container), lines: lines.length, curved: lines.filter(line => /[QC]/.test(line)).length }).toEqual({ rows: ['is-cols-1', 'is-grid', 'is-cols-1'], lines: 3, curved: 0 });
+  });
+
+  it('numbers every task panel before its title without changing the title', () => {
+    const { container } = renderView({ messages: messages(tasks(4)) }, { team: teamView({}) });
+    expect([...container.querySelectorAll('.orc-tree-heading')].map(heading => [heading.querySelector('.orc-tree-n').textContent, heading.querySelector('.orc-tree-title').textContent, heading.querySelector('.orc-tree-n').getAttribute('aria-hidden')]))
+      .toEqual([['1.', 'Task title 1', 'true'], ['2.', 'Task title 2', 'true'], ['3.', 'Task title 3', 'true'], ['4.', 'Task title 4', 'true']]);
+  });
+
+  describe('progress summary', () => {
+    const states = { 0: 'done', 1: 'done', 2: 'done', 3: 'working', 4: 'working', 5: 'working' };
+    const snapshots = Object.fromEntries(Array.from({ length: 6 }, (_, index) => [`w${index}`, { state: states[index], activity: 'Busy', reply: states[index] === 'done' ? 'Done.' : '' }]));
+    const summary = () => screen.getByRole('status', { name: '' });
+
+    it('counts done, working and waiting tasks above the first row, with a bar filled to the done fraction', () => {
+      const { container } = renderView({ messages: messages(tasks(10)) }, { team: teamView(states, snapshots), isStreaming: true });
+      const line = container.querySelector('.orc-progress');
+      expect({
+        text: line.textContent,
+        role: line.getAttribute('role'),
+        live: [line.getAttribute('aria-live'), line.getAttribute('aria-atomic')],
+        bar: [container.querySelector('.orc-progress-bar').getAttribute('aria-hidden'), container.querySelector('.orc-progress-bar i').style.width],
+        above: line.compareDocumentPosition(container.querySelector('.orc-tree')) & Node.DOCUMENT_POSITION_FOLLOWING,
+      }).toEqual({ text: '3 of 10 done · 3 working · 4 waiting', role: 'status', live: ['polite', 'true'], bar: ['true', '30%'], above: Node.DOCUMENT_POSITION_FOLLOWING });
+      expect(summary()).toBe(line);
+    });
+
+    it('adds blocked and failed counts only when there are some', () => {
+      const { container } = renderView({ messages: messages(tasks(6)) }, { team: { ...teamView({ 0: 'done', 1: 'needs', 2: 'failed', 3: 'failed' }), failures: { 3: 'Not started: an earlier task needs attention first.' } } });
+      expect(container.querySelector('.orc-progress-text').textContent).toBe('1 of 6 done · 2 waiting · 2 blocked · 1 failed');
+    });
+
+    it('keeps the same text while only a task\'s note changes, so it is announced only when a count changes', () => {
+      const first = renderView({ messages: messages(tasks(4)) }, { team: teamView({ 0: 'working' }, { w0: { state: 'working', activity: 'Reading a.js', reply: '' } }) });
+      const before = first.container.querySelector('.orc-progress').textContent;
+      const { steps } = buildOrchestraGraph({ messages: messages(tasks(4)) });
+      first.rerender(<OrchestraView steps={steps} team={teamView({ 0: 'working' }, { w0: { state: 'working', activity: 'Editing b.js', reply: '' } })} />);
+      expect([before, first.container.querySelector('.orc-progress').textContent]).toEqual(['0 of 4 done · 1 working · 3 waiting', '0 of 4 done · 1 working · 3 waiting']);
+    });
+
+    it('is not shown while the plan is only proposed, or without a team run', () => {
+      const proposed = renderView({ messages: messages(tasks(4), false) }, { team: teamView({}), onSend: vi.fn() });
+      const alone = renderView({ messages: messages(tasks(4).map(({ title }) => ({ title })), true).map(message => (message.content === TEAM_START_TEXT ? { ...message, content: 'Looks good. Start the plan.' } : message)) });
+      expect([proposed.container.querySelector('.orc-progress'), alone.container.querySelector('.orc-progress')]).toEqual([null, null]);
+    });
+  });
+
+  describe('run mode', () => {
+    const lead = [
+      { title: 'Add filters', agent: 'builder-1', parallel: true }, { title: 'Add editing', agent: 'builder-2', parallel: true },
+      { title: 'Write the docs', agent: 'builder-1' }, { title: 'Check it all', agent: 'reviewer' },
+    ];
+    const mountPlan = (list = lead, props = {}) => {
+      const onSend = vi.fn(async () => {});
+      const { steps, flow } = buildOrchestraGraph({ messages: messages(list, false) });
+      const view = render(<OrchestraView steps={steps} flow={flow} onSend={onSend} team={{ members: team.members }} {...props} />);
+      return { onSend, ...view };
+    };
+    const checked = () => screen.getByRole('radio', { checked: true }).textContent;
+    const chips = () => screen.getAllByRole('button', { name: /^Run task \d in parallel$/ }).map(button => button.getAttribute('aria-pressed') === 'true');
+    const start = () => fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    const flags = onSend => parsePlanEdits(onSend.mock.calls.at(-1)[0]).tasks?.map(task => task.parallel);
+
+    it('offers three modes beside Start and Change plan, on Smart order by default', () => {
+      mountPlan();
+      const group = screen.getByRole('radiogroup', { name: 'Run mode' });
+      expect([within(group).getAllByRole('radio').map(radio => radio.textContent), checked()]).toEqual([['One at a time', 'Smart order', 'All at once'], 'Smart order']);
+    });
+
+    it('starts exactly as before in smart order when nothing was edited', async () => {
+      const { onSend } = mountPlan();
+      start();
+      await waitFor(() => expect(onSend).toHaveBeenCalledWith(TEAM_START_TEXT));
+    });
+
+    it('makes every task run alone when one at a time is chosen, and shows that on the chips and in the start edits', async () => {
+      const { onSend, container } = mountPlan();
+      fireEvent.click(screen.getByRole('radio', { name: 'One at a time' }));
+      expect({ chips: chips(), rows: rowClasses(container), mode: checked() }).toEqual({ chips: [false, false, false, false], rows: ['is-cols-1', 'is-cols-1', 'is-cols-1', 'is-cols-1'], mode: 'One at a time' });
+      start();
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(flags(onSend)).toEqual([false, false, false, false]);
+    });
+
+    it('runs every builder together under all at once while the final reviewer still runs last on its own', async () => {
+      const { onSend, container } = mountPlan();
+      fireEvent.click(screen.getByRole('radio', { name: 'All at once' }));
+      expect({ chips: chips(), rows: rowClasses(container) }).toEqual({ chips: [true, true, true, false], rows: ['is-cols-3', 'is-cols-1'] });
+      start();
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(flags(onSend)).toEqual([true, true, true, false]);
+    });
+
+    it('explains how all at once works in a muted line, and only then', () => {
+      mountPlan();
+      const hint = 'Agents work in separate copies; edits to the same file may need your help to merge.';
+      const shown = [];
+      shown.push(screen.queryByText(hint) !== null);
+      fireEvent.click(screen.getByRole('radio', { name: 'All at once' }));
+      shown.push(screen.queryByText(hint) !== null);
+      fireEvent.click(screen.getByRole('radio', { name: 'One at a time' }));
+      shown.push(screen.queryByText(hint) !== null);
+      expect(shown).toEqual([false, true, false]);
+    });
+
+    it('moves to smart order when a chip is edited by hand and keeps that edit, and smart order restores the lead\'s flags otherwise', async () => {
+      const { onSend } = mountPlan();
+      fireEvent.click(screen.getByRole('radio', { name: 'One at a time' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Run task 3 in parallel' }));
+      expect({ mode: checked(), chips: chips() }).toEqual({ mode: 'Smart order', chips: [false, false, true, false] });
+      start();
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      expect(flags(onSend)).toEqual([false, false, true, false]);
+      fireEvent.click(screen.getByRole('radio', { name: 'All at once' }));
+      fireEvent.click(screen.getByRole('radio', { name: 'Smart order' }));
+      expect(chips()).toEqual([false, false, true, false]);
+    });
+
+    it('keeps the final reviewer last when the last task changes member or tasks are added or removed', () => {
+      mountPlan();
+      fireEvent.click(screen.getByRole('radio', { name: 'All at once' }));
+      fireEvent.change(screen.getByRole('combobox', { name: 'Agent for task 4' }), { target: { value: 'builder-1' } });
+      const afterReassign = chips();
+      fireEvent.change(screen.getByRole('combobox', { name: 'Agent for task 4' }), { target: { value: 'reviewer' } });
+      fireEvent.click(screen.getByRole('button', { name: '+ Add task' }));
+      const afterAdd = chips();
+      fireEvent.click(screen.getByRole('button', { name: 'Remove task 5' }));
+      expect([afterReassign, afterAdd, chips()]).toEqual([[true, true, true, true], [true, true, true, true, true], [true, true, true, false]]);
+    });
+
+    it('says the folder runs one task at a time when it is not a Git project, instead of promising separate copies', () => {
+      mountPlan(lead, { sharedFolder: true });
+      const note = 'This folder is not a Git project, so tasks run one at a time whichever mode you pick.';
+      const shown = [screen.queryByText(note) !== null];
+      fireEvent.click(screen.getByRole('radio', { name: 'All at once' }));
+      shown.push(screen.queryByText(note) !== null, screen.queryByText(/separate copies/) !== null);
+      expect(shown).toEqual([true, true, false]);
+    });
+
+    it('says nothing about Git when the folder is a Git project or not known', () => {
+      mountPlan();
+      expect(screen.queryByText(/not a Git project/)).toBeNull();
+    });
+
+    it('offers no run mode without a team or with a single task', () => {
+      const alone = mountPlan(lead, { team: null });
+      expect(screen.queryByRole('radiogroup', { name: 'Run mode' })).toBeNull();
+      alone.unmount();
+      mountPlan([{ title: 'Only', agent: 'builder-1' }]);
+      expect(screen.queryByRole('radiogroup', { name: 'Run mode' })).toBeNull();
+    });
+  });
+
+  describe('task detail', () => {
+    const reply = 'Added the **filter** buttons.\n\nChecked them by hand.';
+    const snapshots = {
+      w0: { state: 'done', activity: 'Added the filter buttons.', reply, steps: 2, log: ['Read app.js', 'Edited app.js'] },
+      w1: { state: 'working', activity: 'Editing index.html', reply: '', steps: 2, log: ['Read index.html', 'Edited style.css'] },
+    };
+    const open = (selectedKey, props = {}, view = teamView({ 0: 'done', 1: 'working' }, snapshots)) => {
+      const onSelect = vi.fn();
+      const { steps } = buildOrchestraGraph({ messages: messages(tasks(3)) });
+      const utils = render(<OrchestraView steps={steps} team={view} onSelect={onSelect} selectedKey={selectedKey} {...props} />);
+      return { onSelect, view, steps, ...utils };
+    };
+
+    it('opens the task\'s brief, steps and result instead of expanding inside the panel', () => {
+      const { container } = open('p1:task:0');
+      const detail = screen.getByRole('group', { name: 'Task 1 details' });
+      expect({
+        inPanel: container.querySelector('.orc-tree-task .orc-details'),
+        head: [detail.querySelector('.orc-detail-agent').textContent, detail.querySelector('.orc-task-role').textContent],
+        title: within(detail).getByRole('heading', { level: 3 }).textContent,
+        sections: within(detail).getAllByRole('heading', { level: 4 }).map(heading => heading.textContent),
+        asked: detail.querySelector('.orc-brief').textContent,
+        steps: [...detail.querySelectorAll('.orc-steps li')].map(item => item.textContent),
+        result: detail.querySelector('.orc-detail-result').textContent,
+      }).toEqual({
+        inPanel: null, head: ['Codex · gpt-6-astra', 'Builder'], title: 'Task 1 · Task title 1', sections: ['What it was asked', 'What it’s doing', 'Result'],
+        asked: 'Brief 1', steps: ['Read app.js', 'Edited app.js'], result: 'Added the filter buttons.Checked them by hand.',
+      });
+    });
+
+    it('lists steps newest last and emphasises the one it is on now', () => {
+      open('p1:task:1');
+      const detail = screen.getByRole('group', { name: 'Task 2 details' });
+      expect([...detail.querySelectorAll('.orc-steps li')].map(item => [item.textContent, item.getAttribute('aria-current')])).toEqual([
+        ['Read index.html', null], ['Edited style.css', null], ['Editing index.html…', 'step'],
+      ]);
+    });
+
+    it('shows a lead\'s own notes as the steps when there is no worker', () => {
+      const { steps } = buildOrchestraGraph({ messages: [...messages(tasks(2), true).slice(0, 2), { role: 'user', content: 'Looks good. Start the plan.', messageId: 'u1' },
+        { role: 'assistant', content: card({ type: 'progress', task: 1, status: 'working', note: 'Looking' }), messageId: 'a1' }, { role: 'tool', toolName: 'run_command', toolCallId: 'c1', toolInput: {}, result: 'x' }] });
+      render(<OrchestraView steps={steps} selectedKey="p1:task:0" />);
+      const detail = screen.getByRole('group', { name: 'Task 1 details' });
+      expect([...detail.querySelectorAll('.orc-steps li')].map(item => [item.textContent, item.className])).toEqual([['Ran 1 command', 'is-now']]);
+    });
+
+    it('shows the error of a task that failed', () => {
+      const view = { ...teamView({ 0: 'failed' }), failures: { 0: 'The model rejected the request' } };
+      open('p1:task:0', {}, view);
+      const detail = screen.getByRole('group', { name: 'Task 1 details' });
+      expect([[...detail.querySelectorAll('.orc-detail-label')].map(label => label.textContent).at(-1), detail.querySelector('.orc-result').textContent])
+        .toEqual(['Error', 'Couldn\'t start: The model rejected the request']);
+    });
+
+    it('opens the worker thread from the detail and shows the approval card there once', () => {
+      const approval = { toolName: 'Bash', toolInput: { command: 'npm test' }, description: 'Claude wants to use Bash.' };
+      const view = teamView({ 0: 'needs' }, { w0: { state: 'needs', activity: 'Wants to run npm test', reply: '', approval } });
+      const closed = open(null, {}, view);
+      const inPanel = screen.getAllByRole('group', { name: 'Approval for task 1' }).length;
+      closed.unmount();
+      open('p1:task:0', {}, view);
+      const detail = screen.getByRole('group', { name: 'Task 1 details' });
+      expect([inPanel, screen.getAllByRole('group', { name: 'Approval for task 1' }).length, within(detail).getAllByRole('group', { name: 'Approval for task 1' }).length, within(detail).getAllByRole('button', { name: 'Open thread' }).length]).toEqual([1, 1, 1, 1]);
+      fireEvent.click(within(detail).getByRole('button', { name: 'Approve' }));
+      fireEvent.click(within(detail).getByRole('button', { name: 'Open thread' }));
+      expect([view.onApproveWorker.mock.calls[0], view.onOpenWorker.mock.calls[0]]).toEqual([['w0', true], ['w0']]);
+    });
+
+    it('closes with the close button and puts focus back on the task panel', () => {
+      const { onSelect } = open('p1:task:1');
+      fireEvent.click(screen.getByRole('button', { name: 'Close task details' }));
+      expect([onSelect.mock.calls.at(-1), document.activeElement.getAttribute('aria-label')]).toEqual([[null], 'Select task 2: Task title 2']);
+    });
+
+    it('closes with Escape from the panel, but not while typing in a field', () => {
+      const { onSelect } = open('p1:task:1');
+      fireEvent.keyDown(screen.getByRole('button', { name: 'Select task 2: Task title 2' }), { key: 'Escape' });
+      expect([onSelect.mock.calls.length, document.activeElement.getAttribute('aria-label')]).toEqual([1, 'Select task 2: Task title 2']);
+    });
+
+    it('does not close when Escape is pressed inside a text field of the canvas', () => {
+      const onSelect = vi.fn();
+      const { steps, flow } = buildOrchestraGraph({ messages: messages(tasks(2), false) });
+      render(<OrchestraView steps={steps} flow={flow} onSend={vi.fn()} onSelect={onSelect} selectedKey="p1:task:0" team={{ members: team.members }} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Edit task 1' }));
+      fireEvent.keyDown(screen.getByRole('textbox', { name: 'Task 1 title' }), { key: 'Escape' });
+      expect(onSelect).not.toHaveBeenCalled();
+    });
+
+    it('swaps the content when another task is selected', () => {
+      const first = open('p1:task:0');
+      const { steps } = first;
+      first.rerender(<OrchestraView steps={steps} team={first.view} selectedKey="p1:task:2" />);
+      expect([screen.queryByRole('group', { name: 'Task 1 details' }), screen.getByRole('group', { name: 'Task 3 details' }).querySelector('.orc-brief').textContent]).toEqual([null, 'Brief 3']);
+    });
+
+    it('shows a proposed task\'s brief and nothing it has not done yet', () => {
+      const { steps, flow } = buildOrchestraGraph({ messages: messages(tasks(2), false) });
+      render(<OrchestraView steps={steps} flow={flow} onSend={vi.fn()} team={{ members: team.members }} selectedKey="p1:task:1" />);
+      const detail = screen.getByRole('group', { name: 'Task 2 details' });
+      expect([detail.querySelector('.orc-brief').textContent, detail.querySelectorAll('.orc-steps li').length, detail.textContent.includes('Nothing yet')]).toEqual(['Brief 2', 0, true]);
+    });
+
+    it('docks the pane beside the canvas on a wide canvas and renders the detail only there', () => {
+      const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 1100, height: 600, top: 0, left: 0, right: 1100, bottom: 600, x: 0, y: 0, toJSON() {} });
+      try {
+        const { container } = open('p1:task:0');
+        const pane = container.querySelector('.orc-pane');
+        expect({
+          pane: Boolean(pane), inside: pane?.querySelectorAll('.orc-detail').length, canvas: container.querySelectorAll('.orchestra-view .orc-detail').length,
+          beside: container.querySelector('.orc-shell').lastElementChild === pane,
+        }).toEqual({ pane: true, inside: 1, canvas: 0, beside: true });
+      } finally { rect.mockRestore(); }
+    });
+
+    it('shows no docked pane while nothing is selected', () => {
+      const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ width: 1100, height: 600, top: 0, left: 0, right: 1100, bottom: 600, x: 0, y: 0, toJSON() {} });
+      try {
+        const { container } = open(null);
+        expect(container.querySelector('.orc-pane')).toBeNull();
+      } finally { rect.mockRestore(); }
+    });
+
+    it('keeps sending the next message to the selected task through onSelect', () => {
+      const { onSelect } = open(null);
+      fireEvent.click(screen.getByRole('button', { name: 'Select task 2: Task title 2' }));
+      expect(onSelect).toHaveBeenCalledWith({ key: 'p1:task:1', label: 'Task 2 · Task title 2' });
+    });
+  });
+
+  describe('lead label', () => {
+    it('shows the friendly model label on the lead line and keeps the colour and initial from the raw id', () => {
+      const { container } = renderView({ messages: messages(tasks(2)) }, { model: 'claude-sonnet-4-6', modelLabel: 'Claude Code · Sonnet 4.6' });
+      expect([container.querySelector('.orc-lead-name').textContent, container.querySelector('.orc-lead .orc-sq').textContent, container.querySelector('.orc-lead .orc-sq').style.getPropertyValue('--orc-model')])
+        .toEqual(['Claude Code · Sonnet 4.6', 'S', '#d97757']);
+    });
+
+    it('falls back to the raw model id', () => {
+      const { container } = renderView({ messages: messages(tasks(2)) }, { model: 'claude-sonnet-4-6' });
+      expect(container.querySelector('.orc-lead-name').textContent).toBe('claude-sonnet-4-6');
+    });
+
+    it('uses the label for a lead running a task by itself', () => {
+      const { container } = renderView({ messages: messages(tasks(2)).map(message => (message.content === TEAM_START_TEXT ? { ...message, content: 'Looks good. Start the plan.' } : message)) }, { model: 'claude-sonnet-4-6', modelLabel: 'Claude Code · Sonnet 4.6' });
+      expect([...container.querySelectorAll('.orc-tree-agent .orc-agent')].map(agent => agent.textContent)).toEqual(['Claude Code · Sonnet 4.6', 'Claude Code · Sonnet 4.6']);
+    });
+  });
+
+  describe('builders', () => {
+    it('lists every team member, eight builders and the reviewer, in each task\'s agent select', () => {
+      const big = normalizeTeam({ members: [...Array.from({ length: 8 }, (_, index) => ({ role: 'builder', agentId: 'claude', model: `m${index + 1}`, label: `Model ${index + 1}` })), { role: 'reviewer', agentId: 'codex', model: 'gpt-6-astra', label: 'Codex' }] });
+      renderView({ messages: messages([{ title: 'One', agent: 'builder-8' }, { title: 'Two', agent: 'reviewer' }], false) }, { team: { members: big.members }, onSend: vi.fn(), flow: { cardKey: 'p1' } });
+      const select = screen.getByRole('combobox', { name: 'Agent for task 1' });
+      expect({ values: within(select).getAllByRole('option').map(option => option.value), selected: select.value }).toEqual({
+        values: ['builder-1', 'builder-2', 'builder-3', 'builder-4', 'builder-5', 'builder-6', 'builder-7', 'builder-8', 'reviewer'], selected: 'builder-8',
+      });
+    });
+  });
+});

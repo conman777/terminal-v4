@@ -1,4 +1,6 @@
-use super::plan::{started_plan, team_waves, PlanTask, TEAM_RESULTS_PREFIX, TEAM_START_TEXT};
+use super::plan::{
+    normalize_team, started_plan, team_waves, PlanTask, TEAM_RESULTS_PREFIX, TEAM_START_TEXT,
+};
 use super::run::{next_step, worker_outcome, Outcome, Run, RunStatus, Step, TaskState};
 use super::*;
 use serde_json::json;
@@ -424,6 +426,46 @@ fn waves_group_neighbouring_parallel_tasks() {
         vec![vec![0, 1], vec![2], vec![3, 4, 5], vec![6]]
     );
     assert_eq!(team_waves(&[false, true, true]), vec![vec![0], vec![1, 2]]);
+}
+
+#[test]
+fn a_wave_of_ten_tasks_runs_together_and_a_final_reviewer_runs_last() {
+    let mut parallel = vec![true; 10];
+    parallel.push(false);
+    assert_eq!(
+        team_waves(&parallel),
+        vec![(0..10).collect::<Vec<_>>(), vec![10]]
+    );
+    assert_eq!(
+        team_waves(&[false; 4]),
+        vec![vec![0], vec![1], vec![2], vec![3]]
+    );
+}
+
+#[test]
+fn a_team_keeps_up_to_eight_builders_and_one_reviewer() {
+    let members: Vec<Value> = (0..10)
+        .map(|index| json!({"role":"builder","agentId":"claude","model":format!("m{index}"),"label":""}))
+        .chain([json!({"role":"reviewer","agentId":"codex","model":"gpt-6-astra","label":"Codex"})])
+        .collect();
+    let team = normalize_team(&json!({ "members": members })).unwrap();
+    assert_eq!(
+        team.members
+            .iter()
+            .map(|member| (member.name.as_str(), member.model.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("builder-1", "m0"),
+            ("builder-2", "m1"),
+            ("builder-3", "m2"),
+            ("builder-4", "m3"),
+            ("builder-5", "m4"),
+            ("builder-6", "m5"),
+            ("builder-7", "m6"),
+            ("builder-8", "m7"),
+            ("reviewer", "gpt-6-astra"),
+        ]
+    );
 }
 
 #[test]

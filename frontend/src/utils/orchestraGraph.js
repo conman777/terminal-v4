@@ -409,8 +409,13 @@ function workerHelpers({ turn, toolCalls, pendingApproval }) {
   return helpers;
 }
 
+const STEP_LOG_LIMIT = 40;
+const PAST_TENSE = [[/^Editing /, 'Edited '], [/^Reading /, 'Read '], [/^Running /, 'Ran ']];
+// A finished step reads as done: "Editing app.js" becomes "Edited app.js".
+const finishedStep = message => PAST_TENSE.reduce((text, [pattern, past]) => text.replace(pattern, past), toolActivity(message));
+
 // What an Orchestra worker thread is doing now: its state, one line of activity, its last reply,
-// how many tool steps it finished this turn and any helpers it delegated to. Steps and helpers are left
+// the tool steps it finished this turn (a count and a short list) and any helpers it delegated to. Steps and helpers are left
 // out when there are none.
 export function workerSnapshot({ messages = [], toolCalls = [], pendingApproval = null, isStreaming = false, status } = {}) {
   const lastUser = messages.map(message => message?.role).lastIndexOf('user');
@@ -419,8 +424,10 @@ export function workerSnapshot({ messages = [], toolCalls = [], pendingApproval 
   const isDelivery = message => message?.role === 'user' && typeof message.content === 'string' && DELIVERY_PATTERN.test(message.content);
   const lastPrompt = messages.map(message => message?.role === 'user' && !isDelivery(message)).lastIndexOf(true);
   const helpers = workerHelpers({ turn: messages.slice(lastPrompt + 1), toolCalls, pendingApproval });
-  const steps = messages.slice(lastPrompt + 1).filter(message => message?.role === 'tool').length;
-  const withHelpers = snapshot => ({ ...snapshot, ...(steps ? { steps } : {}), ...(helpers.length ? { helpers } : {}) });
+  const finished = messages.slice(lastPrompt + 1).filter(message => message?.role === 'tool');
+  const steps = finished.length;
+  const log = finished.slice(-STEP_LOG_LIMIT).map(finishedStep);
+  const withHelpers = snapshot => ({ ...snapshot, ...(steps ? { steps, log } : {}), ...(helpers.length ? { helpers } : {}) });
   const answer = turn.filter(message => message?.role === 'assistant' && typeof message.content === 'string' && message.content.trim()).at(-1);
   const reply = answer && !answer.streaming ? answer.content : '';
   if (pendingApproval) {

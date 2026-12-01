@@ -7,6 +7,9 @@ const REPLY_LIMIT = 1200;
 // Thread titles are limited to 80 bytes on the server.
 const TITLE_BYTES = 80;
 
+// Mirrors MAX_BUILDERS in rust/crates/api/src/orchestra/plan.rs: the server reads the same team.
+export const MAX_TEAM_BUILDERS = 8;
+
 export const TEAM_START_TEXT = 'Start the plan. V4 is giving each task to its agent.';
 export const TEAM_RESULTS_PREFIX = 'The team has finished the plan. Here is what each agent reported:';
 
@@ -27,11 +30,24 @@ export function normalizeTeam(team) {
     .map(member => ({ role: member?.role === 'reviewer' ? 'reviewer' : 'builder', agentId: text(member?.agentId, 40),
       model: text(member?.model, 80), reasoning: text(member?.reasoning, 20), label: text(member?.label, 80) }))
     .filter(member => member.agentId && member.model);
-  const builders = members.filter(member => member.role === 'builder').slice(0, 4)
+  const builders = members.filter(member => member.role === 'builder').slice(0, MAX_TEAM_BUILDERS)
     .map((member, index) => ({ ...member, name: `builder-${index + 1}`, label: member.label || member.model }));
   const reviewer = members.find(member => member.role === 'reviewer');
   if (!builders.length) return null;
   return { members: [...builders, ...(reviewer ? [{ ...reviewer, name: 'reviewer', label: reviewer.label || reviewer.model }] : [])] };
+}
+
+// How a team member is named wherever people pick or read one: the agent, then its model.
+export const teamMemberLabel = (agent, model) => `${agent.label || agent.id} · ${model.label || model.id}`;
+
+// The friendly name of a model id, looked up in the agent catalog. Prefers the lead's own agent when
+// the same id is offered by two, and falls back to the raw id.
+export function modelLabelFor(agents, model, agentId = '') {
+  const id = String(model || '').trim();
+  if (!id) return '';
+  const candidates = (Array.isArray(agents) ? agents : []).filter(agent => (agent.models || []).some(item => item.id === id));
+  const agent = candidates.find(item => item.id === agentId) || candidates[0];
+  return agent ? teamMemberLabel(agent, agent.models.find(item => item.id === id)) : id;
 }
 
 export function teamInstructionLines(team) {
