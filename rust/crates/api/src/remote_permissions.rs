@@ -98,6 +98,7 @@ impl Capabilities {
             }
             ["api", "fs", "list"] | ["api", "files", "list"] => read,
             ["api", "files", "download"] | ["api", "fs", "download"] => read && self.transfer,
+            ["api", "download-tickets"] => method == "POST" && self.transfer,
             ["api", "workspace", "files", "search-content" | "read-content" | "list-directory"] => {
                 read && self.transfer
             }
@@ -189,6 +190,22 @@ impl Capabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn download_tickets_need_the_transfer_grant() {
+        let without = Capabilities {
+            file_write: true,
+            terminal_input: true,
+            ..Capabilities::default()
+        };
+        assert_eq!(
+            (
+                Capabilities::operator().allows_http("POST", "/api/download-tickets"),
+                without.allows_http("POST", "/api/download-tickets"),
+                Capabilities::operator().allows_http("GET", "/api/download-tickets")
+            ),
+            (true, false, false)
+        );
+    }
     #[test]
     fn private_output_routes_require_agent_execution_and_exact_post_paths() {
         for action in ["preview", "approve"] {

@@ -3,6 +3,8 @@ import { resolveWebSocketUrl } from '../utils/apiBase';
 import { useState, useEffect, useRef } from 'react';
 import { apiGet } from '../utils/api';
 import { getAccessToken } from '../utils/auth';
+import { createTicketedUrl } from '../utils/downloadTickets';
+import { routeEnvironmentPath } from '../utils/remoteEnvironments';
 import { useSystemStatsPolling } from '../hooks/useSystemStatsPolling';
 import { isWindowActive, subscribeWindowActivity } from '../utils/windowActivity';
 
@@ -154,19 +156,34 @@ export function SystemResourcesView({ onClose } = {}) {
       return undefined;
     }
 
-    const token = getAccessToken();
-    const wsUrl = resolveWebSocketUrl(`/api/latency/ws?token=${encodeURIComponent(token)}`);
+    const wsUrl = resolveWebSocketUrl('/api/latency/ws');
     setWsTarget(wsUrl);
 
     let ws;
     let pingInterval;
     let pingStart = 0;
+    let disposed = false;
 
-    const connect = () => {
-      ws = new WebSocket(wsUrl);
+    const connect = async () => {
+      // A paired environment's socket is opened without credentials and signs in with its first message.
+      const viaEnvironment = routeEnvironmentPath('/api/latency/ws') !== '/api/latency/ws';
+      let socketUrl = wsUrl;
+      if (!viaEnvironment) {
+        try {
+          const ticketUrl = new URL(await createTicketedUrl('/api/latency/ws'), window.location.origin);
+          ticketUrl.protocol = ticketUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+          socketUrl = ticketUrl.toString();
+        } catch {
+          if (!disposed) setWsLatencyMs(null);
+          return;
+        }
+      }
+      if (disposed) return;
+      ws = new WebSocket(socketUrl);
       wsRef.current = ws;
 
       ws.onopen = () => {
+        if (viaEnvironment) ws.send(JSON.stringify({ type: 'auth', token: getAccessToken() }));
         pingInterval = setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
             pingStart = performance.now();
@@ -187,9 +204,10 @@ export function SystemResourcesView({ onClose } = {}) {
       ws.onclose = () => clearInterval(pingInterval);
     };
 
-    connect();
+    void connect();
 
     return () => {
+      disposed = true;
       clearInterval(pingInterval);
       if (ws) ws.close();
     };

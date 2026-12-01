@@ -127,6 +127,17 @@ pub async fn require_auth(
     mut request: Request,
     next: Next,
 ) -> Response {
+    if let Some(user) = crate::download_tickets::user_for_request(&request) {
+        if user
+            .user_id
+            .starts_with(crate::local_testing::ACCOUNT_PREFIX)
+            && !crate::local_testing::enabled(&state)
+        {
+            return auth_error(StatusCode::UNAUTHORIZED, "Local testing is disabled");
+        }
+        request.extensions_mut().insert(user);
+        return next.run(request).await;
+    }
     let mut query_access_used = false;
     let mut runtime_credential = None;
     let mut local_authority = None;
@@ -426,7 +437,30 @@ pub(crate) fn validate_allowed_username(
 }
 
 fn access_token(request: &Request) -> Option<&str> {
-    bearer_token(request).or_else(|| query_token(request, "token"))
+    bearer_token(request).or_else(|| {
+        query_access_token_allowed(request.headers(), request.uri().path())
+            .then(|| query_token(request, "token"))
+            .flatten()
+    })
+}
+
+/// Where a `?token=` access token is still read from the URL: WebSocket upgrades and event streams
+/// (browsers cannot add a header to those) and the preview frames. Everything else needs the
+/// `Authorization` header; downloads use short-lived tickets instead.
+pub(crate) fn query_access_token_allowed(headers: &axum::http::HeaderMap, path: &str) -> bool {
+    let upgrade = headers
+        .get(axum::http::header::UPGRADE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("websocket"));
+    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    upgrade
+        || matches!(
+            segments.as_slice(),
+            ["api", "preview"]
+                | ["api", "proxy-external"]
+                | ["api", "terminal", _, "stream"]
+                | ["api", "preview", _, "log-stream"]
+        )
 }
 
 fn preview_token(request: &Request) -> Option<&str> {

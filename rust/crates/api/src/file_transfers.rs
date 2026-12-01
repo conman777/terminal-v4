@@ -100,6 +100,7 @@ fn load(data: &FsPath, owner: &str, id: Uuid) -> Result<Record, ApiError> {
         let (_, target) = resolve(
             &record.transfer.workspace_path,
             &record.transfer.relative_path,
+            Direction::Upload,
         )?;
         if target != record.target {
             return Err(conflict("Destination moved during transfer"));
@@ -150,7 +151,11 @@ fn contained_workspace(workspace: &str) -> Result<PathBuf, ApiError> {
         }
     })
 }
-fn resolve(workspace: &str, relative: &str) -> Result<(PathBuf, PathBuf), ApiError> {
+fn resolve(
+    workspace: &str,
+    relative: &str,
+    direction: Direction,
+) -> Result<(PathBuf, PathBuf), ApiError> {
     let root = contained_workspace(workspace)?;
     if !root.is_dir()
         || relative.is_empty()
@@ -189,13 +194,25 @@ fn resolve(workspace: &str, relative: &str) -> Result<(PathBuf, PathBuf), ApiErr
             return Err(ApiError::bad_request("Symlink transfers are not supported"));
         }
     }
-    Ok((root, canonical_parent.join(target.file_name().unwrap())))
+    let target = canonical_parent.join(target.file_name().unwrap());
+    let access = match direction {
+        Direction::Upload => crate::file_access::FileAccess::Write,
+        Direction::Download => crate::file_access::FileAccess::Read,
+    };
+    crate::file_access::FileDenyRules::current()
+        .check(&target, access)
+        .map_err(|message| ApiError {
+            status: axum::http::StatusCode::FORBIDDEN,
+            message,
+        })?;
+    Ok((root, target))
 }
 fn validate_stage(record: &Record) -> Result<(), ApiError> {
     if record.transfer.direction == Direction::Upload {
         let (_, target) = resolve(
             &record.transfer.workspace_path,
             &record.transfer.relative_path,
+            Direction::Upload,
         )?;
         if target != record.target {
             return Err(conflict("Destination moved during transfer"));
@@ -242,7 +259,11 @@ fn records(data: &FsPath, owner: &str) -> Result<Vec<Record>, ApiError> {
     Ok(result)
 }
 fn create(data: &FsPath, owner: &str, input: Create) -> Result<Transfer, ApiError> {
-    let (root, target) = resolve(&input.workspace_path, &input.relative_path)?;
+    let (root, target) = resolve(
+        &input.workspace_path,
+        &input.relative_path,
+        input.direction.clone(),
+    )?;
     let _activity = crate::workspace_activity::enter(&root).map_err(conflict_owned)?;
     if input
         .sha256
@@ -403,6 +424,7 @@ fn finish(data: &FsPath, owner: &str, id: Uuid) -> Result<Transfer, ApiError> {
     let (_, target) = resolve(
         &record.transfer.workspace_path,
         &record.transfer.relative_path,
+        record.transfer.direction.clone(),
     )?;
     if target != record.target {
         return Err(conflict("Destination moved during transfer"));
@@ -671,6 +693,34 @@ mod tests {
             data: hex::encode(bytes),
             sha256: digest(bytes),
         }
+    }
+    #[test]
+    fn transfers_cannot_reach_server_data_or_startup_files_inside_a_workspace() {
+        let work = workspace();
+        let data = tempfile::tempdir().unwrap();
+        let protected = work.path().join("server-data");
+        fs::create_dir(&protected).unwrap();
+        fs::write(protected.join("jwt-secret.key"), "secret").unwrap();
+        crate::file_access::protect_server_data_dir(&protected);
+
+        let upload = create(
+            data.path(),
+            "owner",
+            input(work.path(), "server-data/planted", 3),
+        )
+        .unwrap_err();
+        let mut download_input = input(work.path(), "server-data/jwt-secret.key", 6);
+        download_input.direction = Direction::Download;
+        let download = create(data.path(), "owner", download_input).unwrap_err();
+
+        assert_eq!(
+            (upload.status, download.status),
+            (
+                axum::http::StatusCode::FORBIDDEN,
+                axum::http::StatusCode::FORBIDDEN
+            )
+        );
+        assert_eq!(visible_entries(work.path()), 1);
     }
     #[tokio::test]
     async fn http_transfer_auth_offsets_download_and_owner_isolation() {

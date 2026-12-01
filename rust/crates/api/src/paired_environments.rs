@@ -1247,8 +1247,27 @@ async fn proxy(
             })
             .into_response());
     }
+    let ticket_user = if token.is_none() {
+        crate::download_tickets::user_for_request(&request)
+    } else {
+        None
+    };
+    let query = match (
+        &ticket_user,
+        request
+            .uri()
+            .path_and_query()
+            .and_then(|target| crate::download_tickets::split_ticket(target.as_str())),
+    ) {
+        (Some(_), Some((target, _))) => target
+            .split_once('?')
+            .map(|(_, query)| query.to_string())
+            .unwrap_or_default(),
+        _ => query,
+    };
     let user = match token.as_deref() {
         Some(token) => local_user(&state, token)?,
+        None if ticket_user.is_some() => ticket_user.ok_or_else(unauthorized)?,
         None if resource_query.is_some() => resource_user.ok_or_else(unauthorized)?,
         None if preview_cookie_route
             && ([axum::http::Method::GET, axum::http::Method::HEAD].contains(request.method())

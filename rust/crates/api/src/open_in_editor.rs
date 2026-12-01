@@ -104,6 +104,12 @@ async fn open_route(
             "An existing absolute folder is required",
         ));
     }
+    crate::file_access::FileDenyRules::current()
+        .check(folder, crate::file_access::FileAccess::Read)
+        .map_err(|message| ApiError {
+            status: axum::http::StatusCode::FORBIDDEN,
+            message,
+        })?;
     let editor = installed_editors(&host_app_roots(), &host_path_dirs())
         .into_iter()
         .find(|editor| editor.id == input.editor)

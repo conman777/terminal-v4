@@ -23,6 +23,7 @@ describe('FileManager workspace initialization', () => {
 
   it('selects files and restores focus after dismissing an image preview', async () => {
     apiGet.mockResolvedValue({ path: '/canonical/workspace', items: [{ name: 'diagram.png', type: 'file', size: 0 }] });
+    apiFetch.mockResolvedValue({ ok: true, json: async () => ({ ticket: 'preview-ticket' }) });
     render(<FileManager isOpen initialPath="/canonical/workspace" onClose={() => {}} />);
     const entry = await screen.findByRole('button', { name: 'Select file diagram.png' });
     fireEvent.click(entry);
@@ -31,7 +32,7 @@ describe('FileManager workspace initialization', () => {
     const preview = screen.getByRole('button', { name: 'Preview diagram.png' });
     preview.focus();
     fireEvent.click(preview);
-    const dialog = screen.getByRole('dialog', { name: 'Preview diagram.png' });
+    const dialog = await screen.findByRole('dialog', { name: 'Preview diagram.png' });
     expect(dialog.parentElement).toBe(document.body);
     expect(dialog).toHaveFocus();
     fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });

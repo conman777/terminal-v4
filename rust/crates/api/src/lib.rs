@@ -7,12 +7,15 @@ mod agent_mcp;
 mod agent_mcp_apps;
 mod agent_runtime;
 mod auth;
+mod auth_throttle;
 mod browser_runtime;
 mod collaboration;
 mod composer_drafts;
 mod cors;
 mod device_relay;
+mod download_tickets;
 mod external_auth;
+mod file_access;
 mod file_transfers;
 pub mod files;
 mod followup_queue;
@@ -48,6 +51,8 @@ mod workspace_files;
 mod workspace_ideas;
 mod workspace_scripts;
 
+#[cfg(test)]
+mod auth_hardening_route_tests;
 #[cfg(test)]
 mod feature_delivery_contract_tests;
 #[cfg(test)]
@@ -333,6 +338,7 @@ pub fn app(state: AppState) -> Router {
         .merge(supervised_input_routes)
         .merge(input_recovery_routes)
         .route("/api/auth/me", get(auth_me))
+        .route("/api/download-tickets", post(download_tickets::create))
         .route("/api/auth/logout", post(logout))
         .route("/api/auth/change-password", post(change_password))
         .route(
@@ -1027,53 +1033,80 @@ struct RefreshInput {
     refresh_token: String,
 }
 
+type SignInPeer = Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>;
+
+fn sign_in_address(peer: SignInPeer) -> String {
+    auth_throttle::client_address(peer.map(|Extension(axum::extract::ConnectInfo(peer))| peer))
+}
+
 async fn login(
     State(state): State<AppState>,
+    peer: SignInPeer,
     Json(input): Json<LoginInput>,
-) -> Result<Json<terminal_v4_core::AuthResult>, ApiError> {
+) -> Result<Json<terminal_v4_core::AuthResult>, axum::response::Response> {
     let identifier = input
         .username
         .as_deref()
         .or(input.email.as_deref())
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| ApiError::bad_request("Username is required"))?;
+        .ok_or_else(|| ApiError::bad_request("Username is required").into_response())?;
 
     if input.password.is_empty() {
-        return Err(ApiError::bad_request("Password is required"));
+        return Err(ApiError::bad_request("Password is required").into_response());
     }
 
-    match state
-        .login(identifier, &input.password)
-        .await
-        .map_err(ApiError::internal)?
-    {
-        Some(result) => Ok(Json(result)),
-        None => Err(ApiError {
+    let address = sign_in_address(peer);
+    let throttle = state.sign_in_throttle();
+    throttle
+        .admit(std::time::Instant::now(), identifier, &address)
+        .map_err(auth_throttle::too_many_attempts)?;
+    match state.login(identifier, &input.password).await {
+        Ok(Some(result)) => {
+            throttle.succeed(identifier, &address);
+            Ok(Json(result))
+        }
+        Ok(None) => Err(ApiError {
             status: StatusCode::UNAUTHORIZED,
             message: "Invalid credentials".to_string(),
-        }),
+        }
+        .into_response()),
+        Err(error) => {
+            throttle.refund(identifier, &address);
+            Err(ApiError::internal(error).into_response())
+        }
     }
 }
 
 async fn refresh(
     State(state): State<AppState>,
+    peer: SignInPeer,
     Json(input): Json<RefreshInput>,
-) -> Result<Json<terminal_v4_core::AuthResult>, ApiError> {
+) -> Result<Json<terminal_v4_core::AuthResult>, axum::response::Response> {
     if input.refresh_token.is_empty() {
-        return Err(ApiError::bad_request("Refresh token is required"));
+        return Err(ApiError::bad_request("Refresh token is required").into_response());
     }
 
-    match state
-        .refresh_auth(&input.refresh_token)
-        .await
-        .map_err(ApiError::internal)?
-    {
-        Some(result) => Ok(Json(result)),
-        None => Err(ApiError {
+    let address = format!("refresh|{}", sign_in_address(peer));
+    let scope = auth_throttle::REFRESH_SCOPE;
+    let throttle = state.sign_in_throttle();
+    throttle
+        .admit(std::time::Instant::now(), scope, &address)
+        .map_err(auth_throttle::too_many_attempts)?;
+    match state.refresh_auth(&input.refresh_token).await {
+        Ok(Some(result)) => {
+            throttle.succeed(scope, &address);
+            Ok(Json(result))
+        }
+        Ok(None) => Err(ApiError {
             status: StatusCode::UNAUTHORIZED,
             message: "Invalid refresh token".to_string(),
-        }),
+        }
+        .into_response()),
+        Err(error) => {
+            throttle.refund(scope, &address);
+            Err(ApiError::internal(error).into_response())
+        }
     }
 }
 
@@ -1166,6 +1199,9 @@ async fn create_preview_session(
         .into_response())
 }
 
+/// Applies to new passwords only; existing accounts keep signing in with what they have.
+const MIN_NEW_PASSWORD_CHARS: usize = 10;
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ChangePasswordInput {
@@ -1179,7 +1215,12 @@ async fn change_password(
     Json(input): Json<ChangePasswordInput>,
 ) -> Result<Json<Value>, ApiError> {
     validate_string(&input.current_password, 1, 4_096, "currentPassword")?;
-    validate_string(&input.new_password, 6, 4_096, "newPassword")?;
+    validate_string(&input.new_password, 1, 4_096, "newPassword")?;
+    if input.new_password.chars().count() < MIN_NEW_PASSWORD_CHARS {
+        return Err(ApiError::bad_request(format!(
+            "newPassword must be at least {MIN_NEW_PASSWORD_CHARS} characters"
+        )));
+    }
 
     match state
         .change_password(&user, &input.current_password, &input.new_password)
@@ -3326,7 +3367,15 @@ async fn list_filesystem_folders(
     let allowed_roots = files::allowed_file_roots().map_err(ApiError::internal)?;
     let resolved_path = filesystem_list_path(requested_path, &allowed_roots)
         .map_err(file_api_error_or_bad_request)?;
-    let folders = visible_folder_names(&resolved_path).map_err(ApiError::bad_request)?;
+    let rules = file_access::FileDenyRules::current();
+    rules
+        .check(&resolved_path, file_access::FileAccess::Read)
+        .map_err(file_api_error)?;
+    let folders = visible_folder_names(&resolved_path)
+        .map_err(ApiError::bad_request)?
+        .into_iter()
+        .filter(|name| !rules.denies(&resolved_path.join(name), file_access::FileAccess::Read))
+        .collect::<Vec<_>>();
     let parent = resolved_path
         .parent()
         .filter(|parent| path_within_roots(parent, &allowed_roots))
@@ -3777,102 +3826,139 @@ async fn passkey_register_complete(
     })))
 }
 
+const PASSKEY_SIGN_IN_UNAVAILABLE: &str = "Passkey sign-in is not available for this account.";
+const PASSKEY_CHALLENGE_MISSING: &str = "Authentication challenge not found or expired";
+
+/// Runs a passkey sign-in step behind the sign-in throttle: a refused step counts as a failure,
+/// and a completed sign-in clears the account's count.
+async fn throttled_passkey_step<T>(
+    state: &AppState,
+    peer: SignInPeer,
+    username: &str,
+    completes_sign_in: bool,
+    step: impl std::future::Future<Output = Result<T, ApiError>>,
+) -> Result<T, axum::response::Response> {
+    let address = sign_in_address(peer);
+    let throttle = state.sign_in_throttle();
+    throttle
+        .admit(std::time::Instant::now(), username, &address)
+        .map_err(auth_throttle::too_many_attempts)?;
+    match step.await {
+        Ok(value) => {
+            if completes_sign_in {
+                throttle.succeed(username, &address);
+            } else {
+                throttle.refund(username, &address);
+            }
+            Ok(value)
+        }
+        Err(error) => {
+            if error.status == StatusCode::INTERNAL_SERVER_ERROR {
+                throttle.refund(username, &address);
+            }
+            Err(error.into_response())
+        }
+    }
+}
+
 async fn passkey_auth_begin(
     State(state): State<AppState>,
+    peer: SignInPeer,
     Json(input): Json<PasskeyAuthBeginInput>,
-) -> Result<Json<Value>, ApiError> {
-    let username = input.username.trim();
+) -> Result<Json<Value>, axum::response::Response> {
+    let username = input.username.trim().to_string();
     if username.is_empty() {
-        return Err(ApiError::bad_request("Username is required"));
+        return Err(ApiError::bad_request("Username is required").into_response());
     }
-    let user = state
-        .get_passkey_user_by_identifier(username)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(|| ApiError::bad_request("User not found"))?;
-    auth::validate_allowed_username(state.config().allowed_username.as_deref(), &user.username)
-        .map_err(|message| ApiError {
-            status: StatusCode::UNAUTHORIZED,
-            message,
-        })?;
-    let passkeys = {
-        let conn = state.lock_db().map_err(ApiError::internal)?;
-        passkey::db::list_passkeys(&conn, &user.id).map_err(ApiError::internal)?
-    };
-    if passkeys.is_empty() {
-        return Err(ApiError::bad_request(
-            "No compatible passkeys registered for this user. Sign in with your password and register a new passkey.",
-        ));
-    }
-    let options = state
-        .passkey_service()
-        .begin_authentication(
-            &user.id,
-            &passkeys
-                .iter()
-                .map(|entry| entry.passkey.clone())
-                .collect::<Vec<_>>(),
-        )
-        .await
-        .map_err(ApiError::bad_request)?;
-    Ok(Json(
-        serde_json::to_value(options).map_err(|error| ApiError::internal(error.to_string()))?,
-    ))
+    let unavailable = || ApiError::bad_request(PASSKEY_SIGN_IN_UNAVAILABLE);
+    throttled_passkey_step(&state, peer, &username, false, async {
+        let user = state
+            .get_passkey_user_by_identifier(&username)
+            .await
+            .map_err(ApiError::internal)?
+            .ok_or_else(unavailable)?;
+        auth::validate_allowed_username(state.config().allowed_username.as_deref(), &user.username)
+            .map_err(|_| unavailable())?;
+        let passkeys = {
+            let conn = state.lock_db().map_err(ApiError::internal)?;
+            passkey::db::list_passkeys(&conn, &user.id).map_err(ApiError::internal)?
+        };
+        if passkeys.is_empty() {
+            return Err(unavailable());
+        }
+        let options = state
+            .passkey_service()
+            .begin_authentication(
+                &user.id,
+                &passkeys
+                    .iter()
+                    .map(|entry| entry.passkey.clone())
+                    .collect::<Vec<_>>(),
+            )
+            .await
+            .map_err(ApiError::bad_request)?;
+        Ok(Json(
+            serde_json::to_value(options).map_err(|error| ApiError::internal(error.to_string()))?,
+        ))
+    })
+    .await
 }
 
 async fn passkey_auth_complete(
     State(state): State<AppState>,
+    peer: SignInPeer,
     Json(input): Json<PasskeyAuthCompleteInput>,
-) -> Result<Json<terminal_v4_core::AuthResult>, ApiError> {
-    let username = input.username.trim();
+) -> Result<Json<terminal_v4_core::AuthResult>, axum::response::Response> {
+    let username = input.username.trim().to_string();
     if username.is_empty() {
-        return Err(ApiError::bad_request("Username is required"));
+        return Err(ApiError::bad_request("Username is required").into_response());
     }
-    let user = state
-        .get_passkey_user_by_identifier(username)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(|| ApiError {
-            status: StatusCode::UNAUTHORIZED,
-            message: "User not found".to_string(),
-        })?;
-    auth::validate_allowed_username(state.config().allowed_username.as_deref(), &user.username)
-        .map_err(|message| ApiError {
-            status: StatusCode::UNAUTHORIZED,
-            message,
-        })?;
-    let credential: PublicKeyCredential = serde_json::from_value(input.credential)
-        .map_err(|_| ApiError::bad_request("Invalid credential payload"))?;
-    let auth_result = state
-        .passkey_service()
-        .complete_authentication(&user.id, credential)
-        .await
-        .map_err(|message| ApiError {
-            status: StatusCode::UNAUTHORIZED,
-            message,
-        })?;
-    let credential_id =
-        passkey::db::lookup_credential_id(auth_result.cred_id()).map_err(ApiError::internal)?;
-    let conn = state.lock_db().map_err(ApiError::internal)?;
-    let mut stored = passkey::db::get_passkey_by_credential_id(&conn, &credential_id)
-        .map_err(ApiError::internal)?
-        .ok_or_else(|| ApiError {
-            status: StatusCode::UNAUTHORIZED,
-            message: "Credential not found".to_string(),
-        })?;
-    let _ = stored.passkey.update_credential(&auth_result);
-    passkey::db::update_credential_after_authentication(
-        &conn,
-        &stored.record.id,
-        &stored.passkey,
-        &iso_timestamp(),
-    )
-    .map_err(ApiError::internal)?;
-    drop(conn);
-    let auth_result = state
-        .issue_auth_result_for_public_user(user)
+    let refused = || ApiError {
+        status: StatusCode::UNAUTHORIZED,
+        message: PASSKEY_CHALLENGE_MISSING.to_string(),
+    };
+    throttled_passkey_step(&state, peer, &username, true, async {
+        let user = state
+            .get_passkey_user_by_identifier(&username)
+            .await
+            .map_err(ApiError::internal)?
+            .ok_or_else(refused)?;
+        auth::validate_allowed_username(state.config().allowed_username.as_deref(), &user.username)
+            .map_err(|_| refused())?;
+        let credential: PublicKeyCredential = serde_json::from_value(input.credential)
+            .map_err(|_| ApiError::bad_request("Invalid credential payload"))?;
+        let auth_result = state
+            .passkey_service()
+            .complete_authentication(&user.id, credential)
+            .await
+            .map_err(|message| ApiError {
+                status: StatusCode::UNAUTHORIZED,
+                message,
+            })?;
+        let credential_id =
+            passkey::db::lookup_credential_id(auth_result.cred_id()).map_err(ApiError::internal)?;
+        let conn = state.lock_db().map_err(ApiError::internal)?;
+        let mut stored = passkey::db::get_passkey_by_credential_id(&conn, &credential_id)
+            .map_err(ApiError::internal)?
+            .ok_or_else(|| ApiError {
+                status: StatusCode::UNAUTHORIZED,
+                message: "Credential not found".to_string(),
+            })?;
+        let _ = stored.passkey.update_credential(&auth_result);
+        passkey::db::update_credential_after_authentication(
+            &conn,
+            &stored.record.id,
+            &stored.passkey,
+            &iso_timestamp(),
+        )
         .map_err(ApiError::internal)?;
-    Ok(Json(auth_result))
+        drop(conn);
+        let auth_result = state
+            .issue_auth_result_for_public_user(user)
+            .map_err(ApiError::internal)?;
+        Ok(Json(auth_result))
+    })
+    .await
 }
 
 async fn passkey_list_credentials(
@@ -4428,6 +4514,12 @@ async fn get_preview_file(
             ApiError { status, message }
         })?;
 
+    file_access::FileDenyRules::current()
+        .check(
+            &FsPath::new(&query.path).join(&file.relative_file),
+            file_access::FileAccess::Read,
+        )
+        .map_err(file_api_error)?;
     let token = resource.as_deref().map(|token| ("previewToken", token));
     let bytes = preview::static_rewrite::rewrite_static_content(
         file.content_type,
@@ -6527,9 +6619,23 @@ async fn connect_latency_ws(
     ws: WebSocketUpgrade,
     headers: HeaderMap,
     State(state): State<AppState>,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     Query(query): Query<LatencyWsQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
-    authenticate_runtime_websocket(&state, &headers, query.token.as_deref(), "/api/latency/ws")?;
+    let ticketed = uri
+        .path_and_query()
+        .and_then(|target| download_tickets::split_ticket(target.as_str()))
+        .and_then(|(target, ticket)| {
+            download_tickets::redeem(ticket, target, std::time::Instant::now())
+        });
+    if ticketed.is_none() {
+        authenticate_runtime_websocket(
+            &state,
+            &headers,
+            query.token.as_deref(),
+            "/api/latency/ws",
+        )?;
+    }
     Ok(ws.on_upgrade(handle_latency_ws))
 }
 
@@ -10132,6 +10238,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn file_routes_refuse_server_data_and_omit_it_from_listings() {
+        let cwd = std::env::current_dir().unwrap();
+        let workspace = tempfile::Builder::new()
+            .prefix(".file-deny-test-")
+            .tempdir_in(&cwd)
+            .unwrap();
+        let data_dir = workspace.path().join("server-data");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::write(data_dir.join("jwt-secret.key"), "secret").unwrap();
+        fs::write(workspace.path().join("ok.txt"), "fine").unwrap();
+        let state = test_state_with_data_dir(data_dir.clone());
+        let token = issue_access_token(&state.config().jwt_secret, "file-deny-owner", "owner");
+        let call = |method: &'static str, uri: String, body: Option<Value>| {
+            let token = token.clone();
+            let router = app(state.clone());
+            async move {
+                let mut request = Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("authorization", format!("Bearer {token}"));
+                let body = match body {
+                    Some(body) => {
+                        request = request.header("content-type", "application/json");
+                        Body::from(body.to_string())
+                    }
+                    None => Body::empty(),
+                };
+                let response = router.oneshot(request.body(body).unwrap()).await.unwrap();
+                let status = response.status();
+                let bytes = response.into_body().collect().await.unwrap().to_bytes();
+                (status, String::from_utf8_lossy(&bytes).to_string())
+            }
+        };
+        let encoded = |path: &std::path::Path| {
+            url::form_urlencoded::byte_serialize(path.to_str().unwrap().as_bytes())
+                .collect::<String>()
+        };
+
+        let (download_status, _) = call(
+            "GET",
+            format!(
+                "/api/files/download?path={}",
+                encoded(&data_dir.join("jwt-secret.key"))
+            ),
+            None,
+        )
+        .await;
+        let (mkdir_status, mkdir_body) = call(
+            "POST",
+            "/api/files/mkdir".to_string(),
+            Some(json!({ "path": data_dir.join("planted").to_str().unwrap() })),
+        )
+        .await;
+        let (list_status, list_body) = call(
+            "GET",
+            format!("/api/files/list?path={}", encoded(workspace.path())),
+            None,
+        )
+        .await;
+        let (folders_status, folders_body) = call(
+            "GET",
+            format!("/api/fs/list?path={}", encoded(workspace.path())),
+            None,
+        )
+        .await;
+
+        assert_eq!(
+            (download_status, mkdir_status, list_status, folders_status),
+            (
+                StatusCode::FORBIDDEN,
+                StatusCode::FORBIDDEN,
+                StatusCode::OK,
+                StatusCode::OK
+            )
+        );
+        assert!(mkdir_body.contains("Access denied"), "{mkdir_body}");
+        assert!(!data_dir.join("planted").exists());
+        assert!(list_body.contains("ok.txt"), "{list_body}");
+        assert!(!list_body.contains("server-data"), "{list_body}");
+        assert!(!folders_body.contains("server-data"), "{folders_body}");
+    }
+
+    #[tokio::test]
     async fn preview_route_family_supports_file_serving_storage_and_proxy_logs() {
         let state = test_state();
         let token = issue_access_token(&state.config().jwt_secret, "user-preview", "conor");
@@ -10704,6 +10893,49 @@ exit 1
         assert_eq!(pong.into_text().expect("pong should be text"), "pong");
 
         let _ = socket.close(None).await;
+        app_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn latency_websocket_accepts_a_single_use_ticket_in_place_of_the_token() {
+        let state = test_state();
+        let token = issue_access_token(&state.config().jwt_secret, "user-latency", "conor");
+        let router = app(state);
+        let minted = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/download-tickets")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "path": "/api/latency/ws" }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let minted: Value =
+            serde_json::from_slice(&minted.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        let ticket = minted["ticket"].as_str().unwrap().to_string();
+        let (app_port, app_handle) = spawn_router(router).await;
+        let url = format!("ws://127.0.0.1:{app_port}/api/latency/ws?ticket={ticket}");
+
+        let (mut socket, _) = tokio_tungstenite::connect_async(&url)
+            .await
+            .expect("a ticket should open the latency socket");
+        socket
+            .send(tungstenite::Message::Text("ping".into()))
+            .await
+            .unwrap();
+        let pong = socket.next().await.unwrap().unwrap();
+        let _ = socket.close(None).await;
+        let replay = tokio_tungstenite::connect_async(&url).await;
+
+        assert_eq!(
+            (pong.into_text().unwrap().to_string(), replay.is_err()),
+            ("pong".to_string(), true)
+        );
         app_handle.abort();
     }
 

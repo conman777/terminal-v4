@@ -1,5 +1,5 @@
 import { FileTransferPanel } from './FileTransferPanel';
-import { resolveApiUrl } from '../utils/apiBase';
+import { createTicketedUrl, startDownload } from '../utils/downloadTickets';
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { apiGet, apiFetch } from '../utils/api';
@@ -631,8 +631,12 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
 
   const handleDownload = useCallback(async (item) => {
     const fullPath = buildItemPath(item.name);
-    const token = getAccessToken();
-    window.open(resolveApiUrl(`/api/files/download?path=${encodeURIComponent(fullPath)}&token=${encodeURIComponent(token)}`), '_blank');
+    setOperationError(null);
+    try {
+      startDownload(await createTicketedUrl(`/api/files/download?path=${encodeURIComponent(fullPath)}`));
+    } catch (err) {
+      setOperationError(err.message || 'Failed to download');
+    }
   }, [buildItemPath]);
 
   const handleUnzip = useCallback(async (item) => {
@@ -658,11 +662,15 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
     return ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp'].includes(ext);
   }, []);
 
-  const handlePreviewImage = useCallback((item) => {
+  const handlePreviewImage = useCallback(async (item) => {
     const fullPath = buildItemPath(item.name);
-    const token = getAccessToken();
-    const imageUrl = resolveApiUrl(`/api/files/download?path=${encodeURIComponent(fullPath)}&token=${encodeURIComponent(token)}`);
-    setPreviewImage({ name: item.name, url: imageUrl });
+    setOperationError(null);
+    try {
+      const imageUrl = await createTicketedUrl(`/api/files/download?path=${encodeURIComponent(fullPath)}`);
+      setPreviewImage({ name: item.name, url: imageUrl });
+    } catch (err) {
+      setOperationError(err.message || 'Failed to preview image');
+    }
   }, [buildItemPath]);
 
   const formatSize = (bytes) => {
