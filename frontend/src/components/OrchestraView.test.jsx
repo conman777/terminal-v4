@@ -283,7 +283,7 @@ describe('OrchestraView team runs', () => {
   const started = [...proposed, { role: 'user', content: TEAM_START_TEXT, messageId: 'u1' }];
   const taskNames = view => within(view).getAllByText(/^(Add filters|Add editing|Check it all)$/).map(node => {
     const lane = node.closest('.orc-tree-task');
-    return [node.textContent, lane.querySelector('.orc-agent')?.textContent, lane.querySelector('.orc-build-icon').getAttribute('aria-label'), lane.querySelector('.orc-build-live, .orc-build-note')?.textContent ?? ''];
+    return [node.textContent, lane.querySelector('.orc-agent')?.textContent, lane.querySelector('.orc-task-state').getAttribute('aria-label'), lane.querySelector('.orc-build-live, .orc-build-note')?.textContent ?? ''];
   });
 
   it('shows who gets each task and starts the plan for the team', async () => {
@@ -336,6 +336,66 @@ describe('OrchestraView team runs', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Open thread' })[0]);
     expect(onOpenWorker).toHaveBeenCalledWith('ss-a');
     expect(screen.getByText("Sent every agent's results to the lead")).toBeInTheDocument();
+  });
+});
+
+describe('OrchestraView task panels', () => {
+  const card = value => `\`\`\`orchestra\n${JSON.stringify(value)}\n\`\`\``;
+  const team = normalizeTeam({ members: [
+    { role: 'builder', agentId: 'codex', model: 'gpt-6-astra', label: 'Codex · gpt-6-astra' },
+    { role: 'builder', agentId: 'claude', model: 'sonnet', label: 'Claude · Sonnet' },
+    { role: 'reviewer', agentId: 'claude', model: 'sonnet', label: 'Claude · Sonnet' },
+  ] });
+  const plan = card({ type: 'plan', tasks: [{ title: 'Add filters', agent: 'builder-1' }, { title: 'Add editing', agent: 'builder-2' }, { title: 'Check it all', agent: 'reviewer' }] });
+  const proposed = [{ role: 'user', content: 'Build it', messageId: 'u0' }, { role: 'assistant', content: plan, messageId: 'p1' }];
+  const started = [...proposed, { role: 'user', content: TEAM_START_TEXT, messageId: 'u1' }];
+  const panels = root => [...root.querySelectorAll('.orc-tree-task')].map(panel => ({
+    role: panel.querySelector('.orc-task-role').textContent,
+    state: panel.querySelector('.orc-task-state').textContent,
+    segments: [...panel.querySelectorAll('.orc-seg i')].map(item => item.className.replace('is-', '')).join(','),
+    segmentsHidden: panel.querySelector('.orc-seg').getAttribute('aria-hidden'),
+  }));
+  const teamView = (states, snapshots = {}, failures = {}) => ({ members: team.members, workers: { 0: { sessionId: 'ss-a' }, 1: { sessionId: 'ss-b' } }, snapshots, states, failures,
+    onApproveWorker: vi.fn(), onOpenWorker: vi.fn(), onRetryWorker: vi.fn() });
+
+  it('shows each agent\'s role and state, and fills segments only for steps it finished', () => {
+    const { container } = renderView({ messages: started }, { team: teamView({ 0: 'done', 1: 'working' }, {
+      'ss-a': { state: 'done', activity: 'Added the filter buttons.', reply: 'Added the filter buttons.' },
+      'ss-b': { state: 'working', activity: 'Reading app.js', reply: '', steps: 2 },
+    }), isStreaming: true });
+    expect(panels(container)).toEqual([
+      { role: 'Builder', state: '✓ Done', segments: 'on,on,on,on,on,on', segmentsHidden: 'true' },
+      { role: 'Builder', state: 'Working', segments: 'on,on,now,,,', segmentsHidden: 'true' },
+      { role: 'Reviewer', state: 'Up next', segments: ',,,,,', segmentsHidden: 'true' },
+    ]);
+  });
+
+  it('tells apart a task that needs you, one that failed and one that was skipped', () => {
+    const { container } = renderView({ messages: started }, { team: teamView({ 0: 'needs', 1: 'failed', 2: 'failed' }, {}, { 2: 'Not started: an earlier task needs attention first.' }) });
+    expect(panels(container).map(panel => panel.state)).toEqual(['Needs you', 'Failed', 'Skipped']);
+  });
+
+  it('colours a task by its model and shows the initial in the square', () => {
+    const { container } = renderView({ messages: proposed }, { team: { members: team.members } });
+    expect([...container.querySelectorAll('.orc-tree-task')].map(panel => [panel.querySelector('.orc-sq').textContent, panel.style.getPropertyValue('--orc-model')]))
+      .toEqual([['G', '#3fb97a'], ['S', '#d97757'], ['S', '#d97757']]);
+  });
+
+  it('keeps proposed tasks dashed and leaves them dashed-free once the plan runs', () => {
+    const { container, rerender } = renderView({ messages: proposed });
+    const before = [...container.querySelectorAll('.orc-tree-task')].map(panel => panel.classList.contains('is-proposed'));
+    const { steps } = buildOrchestraGraph({ messages: started });
+    rerender(<OrchestraView steps={steps} />);
+    expect([before, [...container.querySelectorAll('.orc-tree-task')].map(panel => panel.classList.contains('is-proposed'))]).toEqual([[true, true, true], [false, false, false]]);
+  });
+
+  it('names the lead above its line and falls back to the Orchestra mark without a model', () => {
+    const withModel = renderView({ messages: proposed }, { model: 'claude-sonnet' });
+    const named = withModel.container.querySelector('.orc-lead').textContent;
+    const role = withModel.container.querySelector('.orc-tree-task .orc-task-role').textContent;
+    withModel.unmount();
+    const bare = renderView({ messages: proposed }, { model: '' });
+    expect([named, role, bare.container.querySelector('.orc-lead').textContent, Boolean(bare.container.querySelector('.orc-lead .orc-mark'))]).toEqual(['Sclaude-sonnetLead', 'Lead', 'Orchestra', true]);
   });
 });
 

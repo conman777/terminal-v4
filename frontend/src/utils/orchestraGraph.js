@@ -409,8 +409,9 @@ function workerHelpers({ turn, toolCalls, pendingApproval }) {
   return helpers;
 }
 
-// What an Orchestra worker thread is doing now: its state, one line of activity, its last reply
-// and any helpers it delegated to. Helpers are left out when there are none.
+// What an Orchestra worker thread is doing now: its state, one line of activity, its last reply,
+// how many tool steps it finished this turn and any helpers it delegated to. Steps and helpers are left
+// out when there are none.
 export function workerSnapshot({ messages = [], toolCalls = [], pendingApproval = null, isStreaming = false, status } = {}) {
   const lastUser = messages.map(message => message?.role).lastIndexOf('user');
   if (lastUser < 0) return { state: 'working', activity: 'Starting…', reply: '' };
@@ -418,7 +419,8 @@ export function workerSnapshot({ messages = [], toolCalls = [], pendingApproval 
   const isDelivery = message => message?.role === 'user' && typeof message.content === 'string' && DELIVERY_PATTERN.test(message.content);
   const lastPrompt = messages.map(message => message?.role === 'user' && !isDelivery(message)).lastIndexOf(true);
   const helpers = workerHelpers({ turn: messages.slice(lastPrompt + 1), toolCalls, pendingApproval });
-  const withHelpers = snapshot => (helpers.length ? { ...snapshot, helpers } : snapshot);
+  const steps = messages.slice(lastPrompt + 1).filter(message => message?.role === 'tool').length;
+  const withHelpers = snapshot => ({ ...snapshot, ...(steps ? { steps } : {}), ...(helpers.length ? { helpers } : {}) });
   const answer = turn.filter(message => message?.role === 'assistant' && typeof message.content === 'string' && message.content.trim()).at(-1);
   const reply = answer && !answer.streaming ? answer.content : '';
   if (pendingApproval) {

@@ -132,7 +132,7 @@ export function useOrchestraTeam({ lead, messages, steps, sessions }) {
     let settled = false;
     setSnapshots(current => {
       const previous = current[sessionId];
-      if (previous && ['state', 'activity', 'reply', 'approval', 'isApproving', 'approvalError', 'isStreaming'].every(key => previous[key] === snapshot[key])
+      if (previous && ['state', 'activity', 'reply', 'steps', 'approval', 'isApproving', 'approvalError', 'isStreaming'].every(key => previous[key] === snapshot[key])
         && JSON.stringify(previous.helpers || []) === JSON.stringify(snapshot.helpers || [])) return current;
       settled = previous?.state !== snapshot.state && ['done', 'failed'].includes(snapshot.state);
       return { ...current, [sessionId]: snapshot };

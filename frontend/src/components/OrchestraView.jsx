@@ -1,9 +1,10 @@
-import { Fragment, memo, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LightweightMarkdown } from './LightweightMarkdown';
 import { OrchestraMark } from './OrchestraMark';
 import { orchestraAnswerText } from '../utils/orchestraCards';
 import { PLAN_ACCEPTED_TEXT, PLAN_CHANGE_PREFIX, RESULT_REVISE_PREFIX, planTasks, withPlanEdits } from '../utils/orchestraGraph';
 import { TEAM_START_TEXT, memberFor } from '../utils/orchestraTeam';
+import { modelAppearance, taskSegments } from '../utils/orchestraAppearance';
 import { useConversationScroll } from '../hooks/useConversationScroll';
 import { AgentQuestionCard } from './AgentQuestionCard';
 import { PrivateOutputReview } from './PrivateOutputReview';
@@ -21,14 +22,68 @@ function firstLine(text) {
   return String(text || '').replace(/[*`_#>]/g, '').trim().split('\n')[0] || '';
 }
 
-function Branches({ count, merge = false, state = '' }) {
-  const paths = Array.from({ length: count }, (_, index) => {
-    const x = ((index + 0.5) / count) * 100;
-    return merge ? `M${x},0 C${x},18 50,18 50,36` : `M50,0 C50,18 ${x},18 ${x},36`;
-  }).join(' ');
+const FORK_HEIGHT = 36;
+const STACKED_HEIGHT = 20;
+const FORK_CORNER = 6;
+const TREE_GAP = 14;
+
+// Where a branch's vertical line sits over a row of `count` equal columns separated by `gap`.
+function branchCenters(count, width, gap) {
+  const column = (width - gap * (count - 1)) / count;
+  return Array.from({ length: count }, (_, index) => index * (column + gap) + column / 2);
+}
+
+// One connector between the single line at `middle` and a column at `x`: down, a short horizontal run,
+// down again, with rounded corners. Merges draw the same path upside down.
+function branchPath(x, middle, merge) {
+  const bend = FORK_HEIGHT / 2;
+  const [from, to] = merge ? [x, middle] : [middle, x];
+  const run = Math.abs(to - from);
+  if (run < 1) return `M${from},0 V${FORK_HEIGHT}`;
+  const radius = Math.min(FORK_CORNER, run / 2);
+  const direction = to > from ? 1 : -1;
+  return `M${from},0 V${bend - radius} Q${from},${bend} ${from + direction * radius},${bend} H${to - direction * radius} Q${to},${bend} ${to},${bend + radius} V${FORK_HEIGHT}`;
+}
+
+function useElementWidth(ref) {
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return undefined;
+    setWidth(node.getBoundingClientRect().width);
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [ref]);
+  return width;
+}
+
+// The rows stack into one column on a phone (see the max-width rules in OrchestraView.css), where a
+// fork would point at nothing, so the connector becomes a straight line.
+function useStacked(count) {
+  const query = count > 2 ? '(max-width: 640px)' : '(max-width: 480px)';
+  const [stacked, setStacked] = useState(() => typeof window !== 'undefined' && Boolean(window.matchMedia?.(query).matches));
+  useLayoutEffect(() => {
+    const media = window.matchMedia?.(query);
+    if (!media) return undefined;
+    const update = () => setStacked(media.matches);
+    update();
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, [query]);
+  return stacked;
+}
+
+function Branches({ count, merge = false, state = '', gap = TREE_GAP }) {
+  const ref = useRef(null);
+  const width = useElementWidth(ref) || 100;
+  const stacked = useStacked(count);
+  const height = stacked ? STACKED_HEIGHT : FORK_HEIGHT;
+  const paths = stacked ? `M${width / 2},0 V${height}` : branchCenters(count, width, gap).map(x => branchPath(x, width / 2, merge)).join(' ');
   return (
-    <svg className={`orc-fork${state ? ` is-${state}` : ''}`} viewBox="0 0 100 36" preserveAspectRatio="none" aria-hidden="true">
-      <path d={paths} vectorEffect="non-scaling-stroke" />
+    <svg ref={ref} className={`orc-fork${state ? ` is-${state}` : ''}`} viewBox={`0 0 ${width} ${height}`} style={stacked ? { height } : undefined} aria-hidden="true">
+      <path d={paths} />
     </svg>
   );
 }
@@ -41,16 +96,18 @@ function TaskCard({ task, number, source, model, selected, onSelect }) {
       <button type="button" className="orc-hit" aria-pressed={selected} aria-label={`Select task ${number}: ${task.title}`}
         onClick={() => onSelect?.(selected ? null : { key: task.key, label })} />
       <div className="orc-node-head"><span className="orc-num">{number}</span><span>{source === 'background' ? 'Background task' : source === 'subagent' ? 'Sub-agent' : 'Read-only task'}</span>{model && <span className="orc-meta">{model}</span>}</div>
-      <div className="orc-task-title">{task.title}</div>
-      <div className="orc-status"><span className={`orc-dot is-${task.status}`} /><span className="orc-status-label">{TASK_STATUS[task.status]}</span>{preview && <span className="orc-status-text">{preview}</span>}</div>
-      {selected && <div className="orc-details">
-        <div className="orc-details-label">Brief</div>
-        <p className="orc-brief">{task.prompt}</p>
-        {(task.result || task.error) && <>
-          <div className="orc-details-label">{task.error ? 'Error' : 'Result'}</div>
-          <div className="orc-result" tabIndex={0} data-conversation-scroll-region>{task.error || task.result}</div>
-        </>}
-      </div>}
+      <div className="orc-task-body">
+        <div className="orc-task-title">{task.title}</div>
+        <div className="orc-status"><span className={`orc-dot is-${task.status}`} /><span className="orc-status-label">{TASK_STATUS[task.status]}</span>{preview && <span className="orc-status-text">{preview}</span>}</div>
+        {selected && <div className="orc-details">
+          <div className="orc-details-label">Brief</div>
+          <p className="orc-brief">{task.prompt}</p>
+          {(task.result || task.error) && <>
+            <div className="orc-details-label">{task.error ? 'Error' : 'Result'}</div>
+            <div className="orc-result" tabIndex={0} data-conversation-scroll-region>{task.error || task.result}</div>
+          </>}
+        </div>}
+      </div>
     </div>
   );
 }
@@ -205,10 +262,6 @@ function ApprovalButtons({ approval, approveLabel, rejectLabel, onApprove, isApp
   );
 }
 
-const TASK_ICONS = {
-  done: <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7" /></svg>,
-  blocked: <span aria-hidden="true">!</span>,
-};
 const TASK_STATE_LABELS = { done: 'Done', working: 'Working', blocked: 'Blocked', waiting: 'Not started' };
 
 // Consecutive parallel tasks share a row of the canvas; every other task gets a row of its own.
@@ -262,26 +315,55 @@ function HelperCard({ helper }) {
   );
 }
 
-function TreeTask({ task, current, live, finished, selected, onSelect, renderInline, agent = '', details = null, children }) {
-  const icon = task.status === 'working' ? (current && live ? 'is-live' : 'is-paused') : `is-${task.status}`;
+const ROLE_LABEL = { builder: 'Builder', reviewer: 'Reviewer' };
+
+function ModelSquare({ look }) {
+  return <span className="orc-sq" style={{ '--orc-model': look.color }} aria-hidden="true">{look.initial}</span>;
+}
+
+// The state shown at the right of a task's header. A task the team could not finish says whether it
+// failed, was skipped, or is waiting on the user.
+function taskState(task) {
+  if (task.status === 'done') return { text: '✓ Done', tone: 'done' };
+  if (task.status === 'working') return { text: 'Working', tone: 'working' };
+  if (task.status === 'blocked') {
+    if (task.outcome === 'failed') return { text: 'Failed', tone: 'failed' };
+    return { text: task.outcome === 'skipped' ? 'Skipped' : 'Needs you', tone: 'blocked' };
+  }
+  return { text: 'Up next', tone: 'waiting' };
+}
+
+function TreeTask({ task, current, live, finished, selected, onSelect, renderInline, agent = '', member = null, leadModel = '', proposed = false, details = null, children }) {
+  const blinking = task.status === 'working' && current && live;
   const note = !finished && task.note;
+  const look = modelAppearance(member || { model: leadModel });
+  const state = taskState(task);
+  const segments = taskSegments({ status: task.status, completed: Math.max(task.activity?.length || 0, task.steps || 0), live: blinking });
   return (
     <div className="orc-tree-cell">
-      <div className={`orc-node orc-tree-task is-${task.status}${finished ? ' is-settled' : ''}${current ? ' is-current' : ''}${selected ? ' is-selected' : ''}`}>
+      <div className={`orc-node orc-tree-task is-${task.status}${finished ? ' is-settled' : ''}${proposed ? ' is-proposed' : ''}${current ? ' is-current' : ''}${selected ? ' is-selected' : ''}`}
+        style={{ '--orc-model': look.color }}>
         {onSelect && <button type="button" className="orc-hit" aria-pressed={selected} aria-label={`Select task ${task.index + 1}: ${task.title}`}
           onClick={() => onSelect(selected ? null : { key: task.key, label: `Task ${task.index + 1} · ${task.title}` })} />}
-        <div className="orc-tree-head">
-          <span className={`orc-build-icon ${icon}`} aria-label={TASK_STATE_LABELS[task.status]}>{TASK_ICONS[task.status] || (task.status === 'working' ? null : task.index + 1)}</span>
-          <span className="orc-tree-title">{task.title}</span>
+        <div className="orc-task-head">
+          <div className="orc-tree-agent">
+            <ModelSquare look={look} />
+            <span className="orc-agent">{agent || leadModel || 'Orchestra'}</span>
+            <span className="orc-task-role">{member ? ROLE_LABEL[member.role] || 'Builder' : 'Lead'}</span>
+          </div>
+          <span className={`orc-task-state is-${state.tone}`} aria-label={TASK_STATE_LABELS[task.status]}>{state.text}</span>
         </div>
-        {agent && <div className="orc-tree-agent"><span className="orc-agent">{agent}</span></div>}
-        {note && <div className={task.status === 'working' ? 'orc-build-live' : task.status === 'blocked' ? 'orc-build-note is-blocked' : 'orc-build-note'}>{note}{task.status === 'working' && current && live && !note.endsWith('…') ? '…' : ''}</div>}
-        {selected && <div className="orc-details">
-          {details || (task.activity.length
-            ? <ol className="orc-activity-list">{task.activity.map(item => <li key={item.key}>{item.text}</li>)}</ol>
-            : <p className="orc-brief">Nothing yet. Your next message goes to this task.</p>)}
-        </div>}
-        {children}
+        <div className="orc-task-body">
+          <div className="orc-tree-title">{task.title}</div>
+          {note && <div className={task.status === 'working' ? 'orc-build-live' : task.status === 'blocked' ? 'orc-build-note is-blocked' : 'orc-build-note'}>{note}{task.status === 'working' && current && live && !note.endsWith('…') ? '…' : ''}</div>}
+          <div className="orc-seg" aria-hidden="true">{segments.map((segment, index) => <i key={index} className={segment ? `is-${segment}` : undefined} />)}</div>
+          {selected && <div className="orc-details">
+            {details || (task.activity.length
+              ? <ol className="orc-activity-list">{task.activity.map(item => <li key={item.key}>{item.text}</li>)}</ol>
+              : <p className="orc-brief">Nothing yet. Your next message goes to this task.</p>)}
+          </div>}
+          {children}
+        </div>
       </div>
       {task.branches.map(branch => <Fragment key={branch.key}><div className="orc-link" />{renderInline(branch)}</Fragment>)}
       {task.helpers?.map(helper => <Fragment key={helper.key}><div className="orc-link" /><HelperCard helper={helper} /></Fragment>)}
@@ -291,7 +373,7 @@ function TreeTask({ task, current, live, finished, selected, onSelect, renderInl
 
 // The plan drawn as a canvas: tasks that run at the same time sit side by side, and the lines show
 // what each task waits for. What needs the user attaches to the task it belongs to.
-function TaskTree({ tasks, current = -1, live = false, finished = false, selectedKey, onSelect, attach = null, renderInline, lane = null }) {
+function TaskTree({ tasks, current = -1, live = false, finished = false, selectedKey, onSelect, attach = null, renderInline, lane = null, leadModel = '', proposed = false }) {
   const rows = taskRows(tasks);
   return (
     <div className="orc-tree">
@@ -303,7 +385,8 @@ function TaskTree({ tasks, current = -1, live = false, finished = false, selecte
               const extra = lane?.(task) || {};
               return (
                 <TreeTask key={task.key} task={task} current={lane ? task.status === 'working' : task.index === current} live={lane ? true : live} finished={finished}
-                  selected={selectedKey === task.key} onSelect={onSelect} renderInline={renderInline} agent={extra.agent} details={extra.details}>
+                  selected={selectedKey === task.key} onSelect={onSelect} renderInline={renderInline} agent={extra.agent} member={extra.member}
+                  leadModel={leadModel} proposed={proposed} details={extra.details}>
                   {task.index === current && attach}
                   {extra.children}
                 </TreeTask>
@@ -396,16 +479,21 @@ function teamTasks(step, team) {
     const status = TEAM_STATUS[team.states[task.index]] || 'waiting';
     const note = failure ? (failure.startsWith('Not started') ? failure : `Couldn't start: ${failure}`) : snapshot?.approval ? 'Waiting for your OK'
       : snapshot?.activity || (worker || status === 'working' ? 'Starting…' : '');
-    return { ...task, status, note, reply: snapshot?.reply || '', helpers: snapshot?.helpers || [] };
+    const outcome = status !== 'blocked' ? '' : failure?.startsWith('Not started') ? 'skipped' : failure || team.states[task.index] === 'failed' ? 'failed' : '';
+    return { ...task, status, outcome, note, steps: snapshot?.steps || 0, reply: snapshot?.reply || '', helpers: snapshot?.helpers || [] };
   });
 }
 
 function teamLane(team) {
-  return task => ({
-    agent: memberFor(team, task, task.index).label,
-    details: task.reply ? <div className="orc-reply"><LightweightMarkdown content={task.reply} /></div> : null,
-    children: team.workers ? <TeamLane team={team} task={task} /> : null,
-  });
+  return task => {
+    const member = memberFor(team, task, task.index);
+    return {
+      agent: member.label,
+      member,
+      details: task.reply ? <div className="orc-reply"><LightweightMarkdown content={task.reply} /></div> : null,
+      children: team.workers ? <TeamLane team={team} task={task} /> : null,
+    };
+  };
 }
 
 // A finished build draws the merge into its result itself when nothing but the team's hand-off
@@ -414,7 +502,21 @@ function mergesInline(build) {
   return Boolean(build.finished && build.events.every(event => event.kind === 'results'));
 }
 
-function BuildCanvas({ step, isStreaming, selectedKey, onSelect, onSend, renderInline, team = null, merge = 0 }) {
+// The lead's line above a plan or build: who is speaking, then what it said.
+function LeadSay({ model, children }) {
+  return (
+    <div className="orc-say">
+      <div className="orc-lead">
+        {model
+          ? <><ModelSquare look={modelAppearance({ model })} /><span className="orc-lead-name">{model}</span><span className="orc-lead-role">Lead</span></>
+          : <><OrchestraMark /><span className="orc-lead-name">Orchestra</span></>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function BuildCanvas({ step, isStreaming, selectedKey, onSelect, onSend, renderInline, team = null, merge = 0, model = '' }) {
   const live = isStreaming && step.working;
   const tasks = team ? teamTasks(step, team) : step.tasks;
   const reviewing = team && step.events.some(event => event.kind === 'results');
@@ -423,9 +525,9 @@ function BuildCanvas({ step, isStreaming, selectedKey, onSelect, onSend, renderI
   const attached = step.current >= 0;
   return (
     <div className="orc-build" role="group" aria-label="Plan progress">
-      {step.text && <div className="orc-say"><OrchestraMark /><span>{firstLine(step.text)}</span></div>}
+      {step.text && <LeadSay model={model}><span className="orc-say-text">{firstLine(step.text)}</span></LeadSay>}
       <TaskTree tasks={tasks} current={step.current} live={live} finished={step.finished} selectedKey={selectedKey} onSelect={onSelect}
-        attach={attached ? asks : null} renderInline={renderInline} lane={team ? teamLane(team) : null} />
+        attach={attached ? asks : null} renderInline={renderInline} lane={team ? teamLane(team) : null} leadModel={model} />
       {team?.notice && !step.finished && <><div className="orc-link" /><div className="orc-needs" role="status"><span className="orc-needs-label">Team</span>{team.notice}</div></>}
       {!step.tracked && !step.finished && (!team || reviewing) && (step.latest || step.hasWork || live) && <><div className="orc-link" />
         <div className="orc-build-latest">
@@ -487,7 +589,7 @@ function PlanTaskEditor({ number, item, team, open, canRemove, onChange, onToggl
   );
 }
 
-function PlanProposal({ step, active, onSend, selectedKey, onSelect, workspacePath, onFileClick, team = null }) {
+function PlanProposal({ step, active, onSend, selectedKey, onSelect, workspacePath, onFileClick, team = null, model = '' }) {
   const original = useMemo(() => proposedDraft(step, team), [step, team]);
   const [draft, setDraft] = useState(original);
   const [open, setOpen] = useState(() => new Set());
@@ -523,22 +625,24 @@ function PlanProposal({ step, active, onSend, selectedKey, onSelect, workspacePa
   const lane = editable
     ? task => {
       const item = draft[task.index];
+      const member = team ? memberFor(team, task, task.index) : null;
       return {
-        agent: team ? memberFor(team, task, task.index)?.label || '' : '',
+        agent: member?.label || '',
+        member,
         children: item && <PlanTaskEditor number={task.index + 1} item={item} team={team} open={open.has(item.id)} canRemove={draft.length > 1}
           onChange={patch => update(item.id, patch)} onToggle={() => toggle(item.id)} onRemove={() => removeTask(item.id)} />,
       };
     }
-    : team ? task => ({ agent: memberFor(team, task, task.index).label }) : null;
+    : team ? task => { const member = memberFor(team, task, task.index); return { agent: member.label, member }; } : null;
   return (
     <div className="orc-build" role="group" aria-label="Proposed plan">
-      <div className="orc-say"><OrchestraMark />
+      <LeadSay model={model}>
         {step.text
-          ? <div className="orc-reply"><LightweightMarkdown content={step.text} workspacePath={workspacePath} onFileClick={onFileClick} /></div>
-          : <span>{tasks.length === 1 ? 'One task' : `${tasks.length} tasks`}</span>}
-      </div>
+          ? <div className="orc-reply orc-say-text"><LightweightMarkdown content={step.text} workspacePath={workspacePath} onFileClick={onFileClick} /></div>
+          : <span className="orc-say-text">{tasks.length === 1 ? 'One task' : `${tasks.length} tasks`}</span>}
+      </LeadSay>
       {active && <PlanActions onSend={onSend} startText={startText} buildStart={buildStart} />}
-      <TaskTree tasks={tasks} selectedKey={selectedKey} onSelect={onSelect} renderInline={() => null} lane={lane} />
+      <TaskTree tasks={tasks} selectedKey={selectedKey} onSelect={onSelect} renderInline={() => null} lane={lane} leadModel={model} proposed />
       {editable && draft.length < MAX_PLAN_TASKS && <button type="button" className="orc-btn orc-add-task" onClick={addTask}>+ Add task</button>}
     </div>
   );
@@ -591,7 +695,7 @@ export const OrchestraView = memo(function OrchestraView({
       const open = latest || awaiting || expanded.has(step.key);
       if (step.card?.type === 'plan' && open) {
         return <PlanProposal step={step} active={awaiting && Boolean(onSend)} onSend={onSend} selectedKey={selectedKey} onSelect={onSelect}
-          workspacePath={workspacePath} onFileClick={onFileClick} team={team} />;
+          workspacePath={workspacePath} onFileClick={onFileClick} team={team} model={model} />;
       }
       const Card = step.card ? CARDS[step.card.type] : null;
       const needs = step.cards?.filter(card => card.type === 'needs').at(-1);
@@ -617,7 +721,7 @@ export const OrchestraView = memo(function OrchestraView({
     }
     if (step.kind === 'build') {
       return <BuildCanvas step={step} isStreaming={isStreaming} selectedKey={selectedKey} onSelect={onSelect} onSend={onSend}
-        renderInline={inner => renderStep(inner, -1)} team={team} merge={index >= 0 && visibleSteps[index + 1] ? mergeCount(step, visibleSteps[index + 1]) : 0} />;
+        renderInline={inner => renderStep(inner, -1)} team={team} model={model} merge={index >= 0 && visibleSteps[index + 1] ? mergeCount(step, visibleSteps[index + 1]) : 0} />;
     }
     if (step.kind === 'work') {
       return (
@@ -647,7 +751,7 @@ export const OrchestraView = memo(function OrchestraView({
     const forkState = step.needsApproval ? 'proposed' : settled ? '' : 'live';
     return (
       <div className="orc-branch">
-        <Branches count={count} state={forkState} />
+        <Branches count={count} state={forkState} gap={16} />
         <div className="orc-cols" style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}>
           {step.tasks.map((task, taskIndex) => (
             <div className="orc-col" key={task.key}>
@@ -664,7 +768,7 @@ export const OrchestraView = memo(function OrchestraView({
             <ApprovalButtons approval={step.approval} approveLabel={count === 1 ? 'Run task' : `Run ${count} tasks`} rejectLabel="Not now" onApprove={onApprove} isApproving={isApproving} />
           </div>
         )}
-        {settled && index >= 0 && index < visibleSteps.length - 1 && <Branches count={count} merge />}
+        {settled && index >= 0 && index < visibleSteps.length - 1 && <Branches count={count} merge gap={16} />}
       </div>
     );
   };

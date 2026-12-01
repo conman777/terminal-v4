@@ -160,4 +160,12 @@ describe('useOrchestraTeam', () => {
     act(() => hook.result.current.reportWorker('ss-x', { ...base, helpers: [{ ...working, status: 'done', note: 'Found 3.', result: 'Found 3.' }] }));
     expect(hook.result.current.snapshots['ss-x'].helpers).toEqual([{ ...working, status: 'done', note: 'Found 3.', result: 'Found 3.' }]);
   });
+
+  it('publishes a worker snapshot again when only its finished step count grows', () => {
+    const { hook } = setup({ messageList: messages.slice(0, 2) });
+    const base = { state: 'working', activity: 'Editing app.js', reply: '' };
+    act(() => hook.result.current.reportWorker('ss-y', { ...base, steps: 1 }));
+    act(() => hook.result.current.reportWorker('ss-y', { ...base, steps: 2 }));
+    expect(hook.result.current.snapshots['ss-y'].steps).toBe(2);
+  });
 });
