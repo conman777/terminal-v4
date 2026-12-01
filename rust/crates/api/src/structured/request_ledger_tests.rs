@@ -248,7 +248,11 @@ async fn manager_whose_history_was_replaced_fails_closed_and_the_intent_reconcil
     let first = manager(data.path(), &starts);
     let id = claude_session(&first, workspace.path()).await;
     let second = manager(data.path(), &starts);
-    second.get_session("owner", &id).await.unwrap().unwrap();
+    second
+        .rename_session("owner", &id, "Renamed by the newer manager")
+        .await
+        .unwrap()
+        .unwrap();
     let request = Uuid::new_v4().to_string();
     let failed = first
         .submit("owner", &id, "hello", Some(&request))

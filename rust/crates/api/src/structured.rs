@@ -1,9 +1,9 @@
 #[cfg(unix)]
 mod actor_admission;
-#[cfg(test)]
-mod approval_scope_tests;
 #[cfg(unix)]
 pub(crate) mod agent_processes;
+#[cfg(test)]
+mod approval_scope_tests;
 #[cfg(all(test, unix))]
 mod auth_integration_tests;
 #[cfg(all(test, unix))]
@@ -21,6 +21,9 @@ mod codex;
 mod codex_queue_prerequisites;
 pub(crate) mod context;
 pub(crate) mod guest_share;
+mod history_load;
+#[cfg(test)]
+mod history_load_tests;
 mod images;
 #[cfg(unix)]
 #[path = "structured/ownership/live.rs"]
@@ -83,6 +86,8 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
 use uuid::Uuid;
 
+use history_load::{HistoryNotice, LoadError};
+
 #[derive(Clone)]
 pub struct StructuredSessionManager {
     inner: Arc<StructuredSessionManagerInner>,
@@ -93,6 +98,7 @@ struct StructuredSessionManagerInner {
     providers: HashMap<String, Arc<dyn StructuredProvider>>,
     sessions: Mutex<HashMap<String, Arc<StructuredLiveSession>>>,
     loaded_owners: Mutex<std::collections::HashSet<String>>,
+    history_notices: std::sync::Mutex<HashMap<String, HistoryNotice>>,
     #[cfg(unix)]
     live_ownership: std::sync::OnceLock<actor_admission::Ownership>,
     #[cfg(unix)]
@@ -823,6 +829,7 @@ impl StructuredSessionManager {
                     .collect(),
                 sessions: Mutex::new(HashMap::new()),
                 loaded_owners: Mutex::new(std::collections::HashSet::new()),
+                history_notices: std::sync::Mutex::new(HashMap::new()),
                 #[cfg(unix)]
                 live_ownership: std::sync::OnceLock::new(),
                 #[cfg(unix)]
@@ -1853,6 +1860,7 @@ impl StructuredSessionManager {
         }
         #[cfg(unix)]
         self.schedule_auto_settle(user_id);
+        let history_notice = self.history_notice(user_id);
         let sessions: Vec<_> = self
             .inner
             .sessions
@@ -1957,6 +1965,7 @@ impl StructuredSessionManager {
                 latest_seq: seq,
                 status_seq: seq,
                 thread_lifecycle: lifecycle,
+                history_notice,
             };
             drop(state);
             read.push((session, item));
@@ -2008,6 +2017,16 @@ impl StructuredSessionManager {
     }
 
     /// Drops reads of sessions deleted while the read waited on their state.
+    fn history_notice(&self, user_id: &str) -> Option<HistoryNotice> {
+        self.inner
+            .history_notices
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(user_id)
+            .copied()
+            .filter(|notice| !notice.is_empty())
+    }
+
     async fn retain_registered<T>(&self, read: Vec<(Arc<StructuredLiveSession>, T)>) -> Vec<T> {
         let sessions = self.inner.sessions.lock().await;
         let live: std::collections::HashSet<*const StructuredLiveSession> =
@@ -7199,7 +7218,8 @@ impl StructuredSessionManager {
         }
         let directory = structured_user_dir(&self.inner.config, user_id);
         let legacy = legacy_structured_user_dir(&self.inner.config, user_id);
-        let mut files = Vec::new();
+        let mut found = Vec::new();
+        let mut scanned = 0usize;
         for (folder, is_legacy) in [(&directory, false), (&legacy, true)] {
             if !folder.exists() {
                 continue;
@@ -7216,127 +7236,102 @@ impl StructuredSessionManager {
             }
             for entry in fs::read_dir(folder)
                 .map_err(|error| error.to_string())?
-                .take(2001)
+                .take(history_load::MAX_SCANNED_ENTRIES.saturating_sub(scanned))
             {
                 let entry = entry.map_err(|error| error.to_string())?;
+                scanned += 1;
                 if entry.path().extension().and_then(|value| value.to_str()) == Some("json") {
-                    files.push((entry.path(), is_legacy));
+                    found.push(history_load::Candidate::new(entry.path(), is_legacy));
                 }
             }
         }
-        if files.len() > 2000 {
-            return Err("Structured history contains too many files".into());
-        }
+        let (files, archived) =
+            history_load::newest_first(found, history_load::MAX_LOADED_SESSION_FILES);
+        let mut notice = HistoryNotice {
+            archived,
+            ..HistoryNotice::default()
+        };
         let mut snapshots = HashMap::new();
         let mut pending = Vec::new();
-        for (path, is_legacy) in files {
-            let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
-            if !metadata.is_file()
-                || metadata.file_type().is_symlink()
-                || metadata.len() > MAX_STRUCTURED_FILE_BYTES as u64
+        let mut set_aside = Vec::new();
+        let mut loaded_names = std::collections::HashSet::new();
+        for history_load::Candidate {
+            path, is_legacy, ..
+        } in files
+        {
+            let name = path.file_name().map(ToOwned::to_owned);
+            // A legacy copy must never replace or remove a current-folder file that was left unloaded.
+            if is_legacy
+                && name.as_ref().is_some_and(|name| {
+                    fs::symlink_metadata(directory.join(name)).is_ok()
+                        && !loaded_names.contains(name)
+                })
             {
-                return Err("Invalid structured history file or size".into());
-            }
-            let bytes = fs::read(&path).map_err(|error| error.to_string())?;
-            let (mut snapshot, session_incarnation) = if is_legacy {
-                (
-                    serde_json::from_slice::<StructuredSessionSnapshot>(&bytes)
-                        .map_err(|error| error.to_string())?,
-                    None,
-                )
-            } else {
-                let stored = storage::decode(&bytes)?;
-                if stored.owner_id != user_id {
-                    return Err("Structured history owner binding is invalid".into());
-                }
-                (stored.snapshot, stored.session_incarnation)
-            };
-            engine_session_id(&snapshot.id)?;
-            if path.file_stem().and_then(|name| name.to_str()) != Some(snapshot.id.as_str()) {
-                return Err("Structured history filename binding is invalid".into());
-            }
-            if is_legacy && snapshots.contains_key(&snapshot.id) {
-                pending.push((path, true, None));
+                notice.archived += 1;
                 continue;
             }
-            if snapshot.events.len() > MAX_STRUCTURED_EVENTS {
-                return Err("Structured history exceeds its event limit".into());
-            }
-            if snapshot.title.trim().is_empty() {
-                snapshot.title = default_structured_title(&snapshot.provider);
-            }
-            if snapshot.thread.is_none() {
-                snapshot.thread = Some(default_structured_thread(
-                    Some(snapshot.cwd.clone()),
-                    &snapshot.updated_at,
-                ));
-            }
-            if crate::v4_agent::supports(&snapshot.provider) || snapshot.provider == "codex" {
-                snapshot.runtime = Some(
-                    if snapshot.provider == "codex" {
-                        "codex"
-                    } else {
-                        "v4"
+            match self.read_history_file(user_id, &path, is_legacy, &snapshots) {
+                Ok(history_load::FileRead::Duplicate) => pending.push(history_load::Pending {
+                    path,
+                    is_legacy: true,
+                    id: None,
+                    cursor: None,
+                }),
+                Ok(history_load::FileRead::Loaded(file)) => {
+                    if let (false, Some(name)) = (is_legacy, name) {
+                        loaded_names.insert(name);
                     }
-                    .into(),
-                );
-                let accepted: Vec<_> = snapshot
-                    .events
-                    .iter()
-                    .filter_map(|event| match event {
-                        StructuredSessionEvent::UserMessageAccepted { turn_id, .. }
-                        | StructuredSessionEvent::CommandAccepted { turn_id, .. } => {
-                            Some(turn_id.clone())
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                for turn_id in accepted {
-                    if !snapshot.events.iter().any(|event|matches!(event,StructuredSessionEvent::TurnCompleted{turn_id:id,..} if id==&turn_id)){let seq=next_session_seq(&snapshot.events)?;                        let committed=snapshot.events.iter().find_map(|event|match event {
-                            StructuredSessionEvent::CommandAccepted {turn_id:id,command,input,..} if id==&turn_id && command=="compact"=>input["sourceRevision"].as_str(),_=>None,
-                        }).map(|revision|crate::v4_agent::committed_compaction(&self.inner.config.data_dir,user_id,Path::new(&snapshot.cwd),&engine_session_id(&snapshot.id)?,revision)).transpose()?.flatten();
-                        let status=if let Some(receipt)=committed {
-                            snapshot.events.push(StructuredSessionEvent::Compaction {ts:now_ts(),seq,turn_id:turn_id.clone(),status:"completed".into(),receipt:Some(receipt),message:None});
-                            "completed"
-                        }else{"interrupted"};
-                        snapshot.events.push(StructuredSessionEvent::TurnCompleted {ts:now_ts(),seq:next_session_seq(&snapshot.events)?,turn_id,status:status.into()});}
+                    let history_load::LoadedFile {
+                        snapshot,
+                        incarnation,
+                        cursor,
+                    } = *file;
+                    let id = snapshot.id.clone();
+                    pending.push(history_load::Pending {
+                        path,
+                        is_legacy,
+                        id: Some(id.clone()),
+                        cursor,
+                    });
+                    snapshots.insert(id, (snapshot, incarnation));
                 }
-                let pending: Vec<_> = snapshot
-                    .events
-                    .iter()
-                    .filter_map(|event| match event {
-                        StructuredSessionEvent::ApprovalRequired {
-                            approval_id: Some(approval_id),
-                            turn_id: Some(turn_id),
-                            ..
-                        } => Some((approval_id.clone(), turn_id.clone())),
-                        _ => None,
-                    })
-                    .collect();
-                for (approval_id, turn_id) in pending {
-                    let uncertain_code = format!("codex_approval_uncertain:{approval_id}");
-                    let uncertain = snapshot.events.iter().any(|event| matches!(event, StructuredSessionEvent::Error { code: Some(code), .. } if code == &uncertain_code)
-                        || matches!(event, StructuredSessionEvent::ApprovalDecisionReserved { approval_id: id, .. } | StructuredSessionEvent::ApprovalDecisionStarted { approval_id: id, .. } | StructuredSessionEvent::ApprovalDecisionReviewed { approval_id: id, .. } if id == &approval_id));
-                    if !uncertain && !snapshot.events.iter().any(|event|matches!(event,StructuredSessionEvent::ApprovalResolved{approval_id:id,..} if id==&approval_id)){let seq=next_session_seq(&snapshot.events)?;snapshot.events.push(StructuredSessionEvent::ApprovalResolved {ts:now_ts(),seq,approval_id,turn_id,approved:false,reason:Some("Session restarted".into())});}
+                Err(LoadError::Invalid(reason)) => {
+                    tracing::warn!(path = %path.display(), %reason, "Structured history file cannot be loaded and will be set aside");
+                    set_aside.push(path);
                 }
-            } else if snapshot.provider == "claude" {
-                recover_interrupted_claude_turn(&mut snapshot.events)?;
+                Err(LoadError::Unsupported(reason)) => {
+                    tracing::warn!(path = %path.display(), %reason, "Structured history file was written by a newer version and is left in place");
+                    notice.unreadable += 1;
+                }
+                Err(LoadError::Fatal(message)) => return Err(message.into()),
             }
-            snapshot.status = Some(status_from_events(&snapshot.events));
-            storage::encode_checkpoint(user_id, &snapshot, session_incarnation)?;
-            pending.push((path, is_legacy, Some(snapshot.id.clone())));
-            snapshots.insert(snapshot.id.clone(), (snapshot, session_incarnation));
         }
-        for (path, is_legacy, id) in pending {
+        for item in pending {
             #[cfg(test)]
             if let Some(hook) = self.inner.read_recovery_hook.lock().unwrap().as_mut() {
                 hook();
             }
-            if let Some(id) = id {
+            if let Some(id) = item.id {
                 let (snapshot, incarnation) = snapshots
                     .get(&id)
                     .ok_or("Structured history recovery plan is invalid")?;
-                if let Some(admission) = admission {
+                if let Some(cursor) = item.cursor {
+                    // The file is already exactly what recovery produced: keep it, and only
+                    // register how to append to it.
+                    let path = structured_session_path(&self.inner.config, user_id, &snapshot.id);
+                    let register = |check: &dyn Fn() -> Result<(), String>| -> Result<(), String> {
+                        check()?;
+                        #[cfg(unix)]
+                        self.validate_live_owner(user_id)?;
+                        self.storage_cursors().insert(path.clone(), cursor.clone());
+                        Ok(())
+                    };
+                    if let Some(admission) = admission {
+                        admission.run(user_id, register)?;
+                    } else {
+                        register(&|| Ok(()))?;
+                    }
+                } else if let Some(admission) = admission {
                     admission.run(user_id, |check| {
                         self.persist_snapshot_with_mode(
                             user_id,
@@ -7352,15 +7347,39 @@ impl StructuredSessionManager {
                     self.persist_snapshot(user_id, snapshot, *incarnation)?;
                 }
             }
-            if is_legacy {
+            if item.is_legacy {
                 if let Some(admission) = admission {
                     admission.run(user_id, |check| {
                         check()?;
-                        fs::remove_file(&path).map_err(|error| error.to_string())
+                        fs::remove_file(&item.path).map_err(|error| error.to_string())
                     })?;
                 } else {
-                    fs::remove_file(&path).map_err(|error| error.to_string())?;
+                    fs::remove_file(&item.path).map_err(|error| error.to_string())?;
                 }
+            }
+        }
+        for path in set_aside {
+            let mut moved = None;
+            let mut set = |check: &dyn Fn() -> Result<(), String>| -> Result<(), String> {
+                check()?;
+                moved = Some(history_load::quarantine(&path));
+                Ok(())
+            };
+            if let Some(admission) = admission {
+                admission.run(user_id, &mut set)?;
+            } else {
+                set(&|| Ok(()))?;
+            }
+            match moved {
+                Some(Ok(target)) => {
+                    tracing::warn!(from = %path.display(), to = %target.display(), "Moved an unreadable structured history file to quarantine");
+                    notice.quarantined += 1;
+                }
+                Some(Err(error)) => {
+                    tracing::error!(path = %path.display(), %error, "Could not set aside an unreadable structured history file; it stays where it is");
+                    notice.unreadable += 1;
+                }
+                None => {}
             }
         }
         let mut sessions = self.inner.sessions.lock().await;
@@ -7400,6 +7419,11 @@ impl StructuredSessionManager {
                     })
                 });
             }
+            self.inner
+                .history_notices
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(user_id.to_owned(), notice);
             loaded_owners.insert(user_id.into());
             Ok(())
         };
@@ -7409,6 +7433,151 @@ impl StructuredSessionManager {
             publish(&|| Ok(()))?;
         }
         Ok(())
+    }
+
+    /// Reads and recovers one saved conversation. A file whose content is invalid is an
+    /// `Invalid` error so the caller can set it aside; disk failures stay `Fatal`.
+    fn read_history_file(
+        &self,
+        user_id: &str,
+        path: &Path,
+        is_legacy: bool,
+        loaded: &HashMap<String, (StructuredSessionSnapshot, Option<SessionIncarnation>)>,
+    ) -> Result<history_load::FileRead, LoadError> {
+        let metadata =
+            fs::symlink_metadata(path).map_err(|error| LoadError::Fatal(error.to_string()))?;
+        if !metadata.is_file()
+            || metadata.file_type().is_symlink()
+            || metadata.len() > MAX_STRUCTURED_FILE_BYTES as u64
+        {
+            return Err("Invalid structured history file or size".into());
+        }
+        let (bytes, file_metadata) = history_load::read_regular_file(path)?;
+        #[cfg(unix)]
+        let private = {
+            use std::os::unix::fs::PermissionsExt;
+            file_metadata.permissions().mode() & 0o077 == 0
+        };
+        #[cfg(not(unix))]
+        let private = true;
+        let (mut snapshot, session_incarnation, current_format) = if is_legacy {
+            (
+                serde_json::from_slice::<StructuredSessionSnapshot>(&bytes)
+                    .map_err(|error| error.to_string())?,
+                None,
+                false,
+            )
+        } else {
+            let stored = storage::decode(&bytes).map_err(|error| {
+                if error == storage::UNSUPPORTED_VERSION {
+                    LoadError::Unsupported(error)
+                } else {
+                    LoadError::Invalid(error)
+                }
+            })?;
+            if stored.owner_id != user_id {
+                return Err("Structured history owner binding is invalid".into());
+            }
+            (
+                stored.snapshot,
+                stored.session_incarnation,
+                stored.version == 2 && bytes.last() == Some(&b'\n'),
+            )
+        };
+        engine_session_id(&snapshot.id)?;
+        if path.file_stem().and_then(|name| name.to_str()) != Some(snapshot.id.as_str()) {
+            return Err("Structured history filename binding is invalid".into());
+        }
+        if is_legacy && loaded.contains_key(&snapshot.id) {
+            return Ok(history_load::FileRead::Duplicate);
+        }
+        let stored_status = snapshot.status.clone();
+        let stored_runtime = snapshot.runtime.clone();
+        let stored_events = snapshot.events.len();
+        let needs_defaults = snapshot.title.trim().is_empty() || snapshot.thread.is_none();
+        if snapshot.events.len() > MAX_STRUCTURED_EVENTS {
+            return Err("Structured history exceeds its event limit".into());
+        }
+        if snapshot.title.trim().is_empty() {
+            snapshot.title = default_structured_title(&snapshot.provider);
+        }
+        if snapshot.thread.is_none() {
+            snapshot.thread = Some(default_structured_thread(
+                Some(snapshot.cwd.clone()),
+                &snapshot.updated_at,
+            ));
+        }
+        if crate::v4_agent::supports(&snapshot.provider) || snapshot.provider == "codex" {
+            snapshot.runtime = Some(
+                if snapshot.provider == "codex" {
+                    "codex"
+                } else {
+                    "v4"
+                }
+                .into(),
+            );
+            let accepted: Vec<_> = snapshot
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    StructuredSessionEvent::UserMessageAccepted { turn_id, .. }
+                    | StructuredSessionEvent::CommandAccepted { turn_id, .. } => {
+                        Some(turn_id.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            for turn_id in accepted {
+                if !snapshot.events.iter().any(|event|matches!(event,StructuredSessionEvent::TurnCompleted{turn_id:id,..} if id==&turn_id)){let seq=next_session_seq(&snapshot.events)?;                        let committed=snapshot.events.iter().find_map(|event|match event {
+                        StructuredSessionEvent::CommandAccepted {turn_id:id,command,input,..} if id==&turn_id && command=="compact"=>input["sourceRevision"].as_str(),_=>None,
+                    }).map(|revision|crate::v4_agent::committed_compaction(&self.inner.config.data_dir,user_id,Path::new(&snapshot.cwd),&engine_session_id(&snapshot.id)?,revision)).transpose()?.flatten();
+                    let status=if let Some(receipt)=committed {
+                        snapshot.events.push(StructuredSessionEvent::Compaction {ts:now_ts(),seq,turn_id:turn_id.clone(),status:"completed".into(),receipt:Some(receipt),message:None});
+                        "completed"
+                    }else{"interrupted"};
+                    snapshot.events.push(StructuredSessionEvent::TurnCompleted {ts:now_ts(),seq:next_session_seq(&snapshot.events)?,turn_id,status:status.into()});}
+            }
+            let pending: Vec<_> = snapshot
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    StructuredSessionEvent::ApprovalRequired {
+                        approval_id: Some(approval_id),
+                        turn_id: Some(turn_id),
+                        ..
+                    } => Some((approval_id.clone(), turn_id.clone())),
+                    _ => None,
+                })
+                .collect();
+            for (approval_id, turn_id) in pending {
+                let uncertain_code = format!("codex_approval_uncertain:{approval_id}");
+                let uncertain = snapshot.events.iter().any(|event| matches!(event, StructuredSessionEvent::Error { code: Some(code), .. } if code == &uncertain_code)
+                    || matches!(event, StructuredSessionEvent::ApprovalDecisionReserved { approval_id: id, .. } | StructuredSessionEvent::ApprovalDecisionStarted { approval_id: id, .. } | StructuredSessionEvent::ApprovalDecisionReviewed { approval_id: id, .. } if id == &approval_id));
+                if !uncertain && !snapshot.events.iter().any(|event|matches!(event,StructuredSessionEvent::ApprovalResolved{approval_id:id,..} if id==&approval_id)){let seq=next_session_seq(&snapshot.events)?;snapshot.events.push(StructuredSessionEvent::ApprovalResolved {ts:now_ts(),seq,approval_id,turn_id,approved:false,reason:Some("Session restarted".into())});}
+            }
+        } else if snapshot.provider == "claude" {
+            recover_interrupted_claude_turn(&mut snapshot.events)?;
+        }
+        snapshot.status = Some(status_from_events(&snapshot.events));
+        storage::encode_checkpoint(user_id, &snapshot, session_incarnation)?;
+        let unchanged = current_format
+            && private
+            && !needs_defaults
+            && snapshot.status == stored_status
+            && snapshot.runtime == stored_runtime
+            && snapshot.events.len() == stored_events;
+        let cursor = if unchanged {
+            Some(storage::Cursor::loaded(&file_metadata, &snapshot, &bytes)?)
+        } else {
+            None
+        };
+        Ok(history_load::FileRead::Loaded(Box::new(
+            history_load::LoadedFile {
+                snapshot,
+                incarnation: session_incarnation,
+                cursor,
+            },
+        )))
     }
 
     fn persist_new_snapshot(
@@ -7812,6 +7981,8 @@ pub struct StructuredSessionInventory {
     latest_seq: i64,
     status_seq: i64,
     thread_lifecycle: thread_lifecycle::ThreadLifecycle,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    history_notice: Option<HistoryNotice>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -10594,7 +10765,7 @@ mod owned_controller_regressions {
             .unwrap()
     }
     #[tokio::test]
-    async fn invalid_later_history_does_not_rewrite_an_earlier_history() {
+    async fn invalid_later_history_is_set_aside_and_the_earlier_one_still_loads() {
         let data = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
         let first = manager(data.path());
@@ -10616,11 +10787,20 @@ mod owned_controller_regressions {
         drop(first);
 
         let reopened = manager(data.path());
-        assert!(reopened.list_sessions("owner").await.is_err());
-        assert_eq!(fs::read(&paths[0]).unwrap(), original);
+        let listed = reopened.list_sessions("owner").await.unwrap();
+        let recovered = storage::decode(&fs::read(&paths[0]).unwrap()).unwrap();
+        assert_eq!(
+            (
+                listed.len(),
+                recovered.snapshot.status,
+                paths[1].exists(),
+                directory.join("quarantine").read_dir().unwrap().count(),
+            ),
+            (1, Some("idle".into()), false, 1)
+        );
     }
     #[tokio::test]
-    async fn oversized_recovery_does_not_rewrite_an_earlier_history() {
+    async fn oversized_recovery_is_set_aside_and_the_earlier_one_still_loads() {
         let data = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
         let first = manager(data.path());
@@ -10668,8 +10848,17 @@ mod owned_controller_regressions {
         drop(first);
 
         let reopened = manager(data.path());
-        assert!(reopened.list_sessions("owner").await.is_err());
-        assert_eq!(fs::read(&paths[0]).unwrap(), original);
+        let listed = reopened.list_sessions("owner").await.unwrap();
+        let recovered = storage::decode(&fs::read(&paths[0]).unwrap()).unwrap();
+        assert_eq!(
+            (
+                listed.len(),
+                recovered.snapshot.status,
+                paths[1].exists(),
+                directory.join("quarantine").read_dir().unwrap().count(),
+            ),
+            (1, Some("idle".into()), false, 1)
+        );
     }
     async fn wait_ended(
         manager: &StructuredSessionManager,
@@ -10914,7 +11103,9 @@ mod owned_controller_regressions {
             target.join(format!("{}.json", snapshot.id)),
         )
         .unwrap();
-        assert!(manager(data.path()).list_sessions("ownera").await.is_err());
+        let other = manager(data.path());
+        assert_eq!(other.list_sessions("ownera").await.unwrap().len(), 0);
+        assert!(!target.join(format!("{}.json", snapshot.id)).exists());
     }
     fn legacy_fixture(data: &Path, owner: &str, snapshot: &StructuredSessionSnapshot) {
         let config = AppConfig {

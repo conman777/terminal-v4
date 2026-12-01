@@ -62,7 +62,27 @@ impl Cursor {
             inode: metadata.ino(),
         })
     }
+
+    /// A cursor for a version-2 file that is already on disk exactly as read, so it can take
+    /// appends without being rewritten. `bytes` must be the whole file, ending in a newline.
+    pub fn loaded(
+        metadata: &fs::Metadata,
+        snapshot: &StructuredSessionSnapshot,
+        bytes: &[u8],
+    ) -> Result<Self, String> {
+        let boundary = bytes
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .ok_or("Structured history checkpoint is incomplete")?;
+        let tail = &bytes[boundary + 1..];
+        let mut cursor = Self::checkpoint(metadata, snapshot, bytes)?;
+        cursor.tail_records = tail.iter().filter(|byte| **byte == b'\n').count();
+        cursor.tail_bytes = tail.len();
+        Ok(cursor)
+    }
 }
+
+pub(super) const UNSUPPORTED_VERSION: &str = "Structured history version is unsupported";
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -116,10 +136,20 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<StoredStructuredSession, String> {
         .iter()
         .position(|byte| *byte == b'\n')
         .ok_or("Structured history checkpoint is incomplete")?;
+    #[derive(serde::Deserialize)]
+    struct VersionOnly {
+        version: u8,
+    }
+    // A header from a newer release may not parse as ours; say so rather than calling it corrupt.
+    if serde_json::from_slice::<VersionOnly>(&bytes[..boundary])
+        .is_ok_and(|header| header.version > 2)
+    {
+        return Err(UNSUPPORTED_VERSION.into());
+    }
     let mut stored: StoredStructuredSession = serde_json::from_slice(&bytes[..boundary])
         .map_err(|_| "Structured history checkpoint is invalid")?;
     if stored.version != 2 {
-        return Err("Structured history version is unsupported".into());
+        return Err(UNSUPPORTED_VERSION.into());
     }
     let tail = &bytes[boundary + 1..];
     // A record is committed only with its newline. A torn final append is never replayed.
