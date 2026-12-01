@@ -55,6 +55,8 @@ mod session_read_auth_tests;
 mod start;
 pub(crate) mod start_requests;
 pub(crate) mod storage;
+#[cfg(test)]
+mod stream_coalescing_tests;
 mod thread_lifecycle;
 #[cfg(all(test, unix))]
 mod thread_patch_auth_tests;
@@ -99,6 +101,7 @@ struct StructuredSessionManagerInner {
     sessions: Mutex<HashMap<String, Arc<StructuredLiveSession>>>,
     loaded_owners: Mutex<std::collections::HashSet<String>>,
     history_notices: std::sync::Mutex<HashMap<String, HistoryNotice>>,
+    stream_flush_window_ms: std::sync::atomic::AtomicU64,
     #[cfg(unix)]
     live_ownership: std::sync::OnceLock<actor_admission::Ownership>,
     #[cfg(unix)]
@@ -320,7 +323,27 @@ struct StructuredSessionState {
     events: Vec<StructuredSessionEvent>,
     active_cli_session_id: Option<String>,
     process: Option<Arc<dyn StructuredProcessController>>,
+    streaming: StreamingText,
 }
+
+/// Streamed text waiting for its next flush. While it holds anything, no other event may be
+/// recorded for the session: every writer flushes first so the journal stays in order.
+#[derive(Default)]
+struct StreamingText {
+    pending: Option<PendingDelta>,
+    epoch: u64,
+    failure: Option<String>,
+}
+
+struct PendingDelta {
+    event: StructuredSessionEvent,
+    epoch: u64,
+    timer: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// Streamed text is written at most this often, or once this much is waiting.
+const STREAM_FLUSH_WINDOW_MS: u64 = 150;
+const STREAM_FLUSH_BYTES: usize = 2048;
 
 #[derive(Debug, Clone, Default)]
 pub struct StructuredThreadUpdate {
@@ -830,6 +853,7 @@ impl StructuredSessionManager {
                 sessions: Mutex::new(HashMap::new()),
                 loaded_owners: Mutex::new(std::collections::HashSet::new()),
                 history_notices: std::sync::Mutex::new(HashMap::new()),
+                stream_flush_window_ms: std::sync::atomic::AtomicU64::new(STREAM_FLUSH_WINDOW_MS),
                 #[cfg(unix)]
                 live_ownership: std::sync::OnceLock::new(),
                 #[cfg(unix)]
@@ -1714,6 +1738,7 @@ impl StructuredSessionManager {
             events: Vec::new(),
             active_cli_session_id: None,
             process: None,
+            streaming: StreamingText::default(),
             generation: 0,
             deleting: false,
             retiring: false,
@@ -3386,6 +3411,7 @@ impl StructuredSessionManager {
         if let Some(intent) = &intent {
             request_ledger::record_intent(&self.inner.config, user_id, id, intent)?;
         }
+        self.flush_streaming(&session, &mut state)?;
         let accepted = StructuredSessionEvent::MessageCompleted {
             ts: now_ts(),
             seq: next_session_seq(&state.events)?,
@@ -3627,6 +3653,8 @@ impl StructuredSessionManager {
             .checked_add(1)
             .ok_or_else(|| StructuredControlError::conflict("Session generation exhausted"))?;
         let turn_id = Uuid::new_v4().to_string();
+        self.flush_streaming(&session, &mut state)
+            .map_err(StructuredControlError::internal)?;
         let event = StructuredSessionEvent::UserMessageAccepted {
             ts: now_ts(),
             seq: next_session_seq(&state.events).map_err(StructuredControlError::internal)?,
@@ -5135,6 +5163,8 @@ impl StructuredSessionManager {
             .ok_or_else(|| StructuredControlError::conflict("Session generation exhausted"))?;
         let turn_id = Uuid::new_v4().to_string();
         let message_id = Uuid::new_v4().to_string();
+        self.flush_streaming(&session, &mut state)
+            .map_err(StructuredControlError::internal)?;
         let event = StructuredSessionEvent::UserMessageAccepted {
             ts: now_ts(),
             seq: next_session_seq(&state.events).map_err(StructuredControlError::internal)?,
@@ -5472,6 +5502,8 @@ impl StructuredSessionManager {
             .generation
             .checked_add(1)
             .ok_or_else(|| StructuredControlError::conflict("Session generation exhausted"))?;
+        self.flush_streaming(&session, &mut state)
+            .map_err(StructuredControlError::internal)?;
         let event = StructuredSessionEvent::CommandAccepted {
             ts: now_ts(),
             seq: next_session_seq(&state.events).map_err(StructuredControlError::internal)?,
@@ -5861,6 +5893,7 @@ impl StructuredSessionManager {
         if state.generation != target {
             return Err("Session generation changed during cleanup".into());
         }
+        self.flush_streaming(&session, &mut state)?;
         if state.provider == "codex" {
             let outstanding: Vec<_> = state.events.iter().filter_map(|event| match event {
                 StructuredSessionEvent::UserMessageAccepted {turn_id,..} if !state.events.iter().any(|event|matches!(event,StructuredSessionEvent::TurnCompleted {turn_id:id,..} if id==turn_id)) => Some(turn_id.clone()),
@@ -6035,6 +6068,8 @@ impl StructuredSessionManager {
             ));
         }
         let turn_id = latest.1;
+        self.flush_streaming(session, state)
+            .map_err(StructuredControlError::internal)?;
         let event = StructuredSessionEvent::ApprovalDecisionStarted {
             ts: now_ts(),
             seq: next_session_seq(&state.events).map_err(StructuredControlError::internal)?,
@@ -6235,6 +6270,9 @@ impl StructuredSessionManager {
                 let turn_id = latest.1;
                 let reservation_id = Uuid::new_v4().to_string();
                 let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+                manager
+                    .flush_streaming(&session, &mut current)
+                    .map_err(StructuredControlError::internal)?;
                 let event = StructuredSessionEvent::ApprovalDecisionReserved {
                     ts: now_ts(),
                     seq: next_session_seq(&current.events)
@@ -6328,6 +6366,7 @@ impl StructuredSessionManager {
             if current.deleting || current.retiring || current.process.is_some() {
                 return Err(StructuredControlError::conflict("Stop the active provider and check the conversation before reviewing"));
             }
+            manager.flush_streaming(&session, &mut current).map_err(StructuredControlError::internal)?;
             let event = StructuredSessionEvent::ApprovalDecisionReviewed {
                 ts: now_ts(), seq: next_session_seq(&current.events).map_err(StructuredControlError::internal)?,
                 approval_id, turn_id,
@@ -6896,6 +6935,9 @@ impl StructuredSessionManager {
             return Ok(());
         };
         let mut state = session.state.lock().await;
+        if state.generation == generation {
+            self.flush_streaming(&session, &mut state)?;
+        }
         if state.provider == "codex" && state.generation == generation && state.events.iter().any(|event| matches!(event,
             StructuredSessionEvent::UserMessageAccepted {turn_id,..} if !state.events.iter().any(|e|matches!(e,StructuredSessionEvent::TurnCompleted {turn_id:id,..} if id==turn_id)))) {
             state.retiring=true;
@@ -6982,6 +7024,13 @@ impl StructuredSessionManager {
         if generation.is_some_and(|generation| generation != state.generation) {
             return Err("Stale structured controller generation".into());
         }
+        if let Some(failure) = state.streaming.failure.take() {
+            return Err(failure);
+        }
+        if matches!(event, StructuredSessionEvent::MessageDelta { .. }) {
+            return self.buffer_delta(&session, &mut state, event);
+        }
+        self.flush_streaming(&session, &mut state)?;
         if state.provider == "codex" {
             if let StructuredSessionEvent::ApprovalResolved {
                 approval_id,
@@ -7010,6 +7059,17 @@ impl StructuredSessionManager {
                 };
             }
         }
+        self.commit_event(&session, &mut state, event)
+    }
+
+    /// Gives the event its sequence number, writes it to the journal, then publishes it, all
+    /// under the session lock, so every event a client sees has already been saved in order.
+    fn commit_event(
+        &self,
+        session: &StructuredLiveSession,
+        state: &mut StructuredSessionState,
+        event: StructuredSessionEvent,
+    ) -> Result<(), String> {
         let event = event.with_sequence(next_session_seq(&state.events)?);
         let terminal = matches!(
             event,
@@ -7020,7 +7080,7 @@ impl StructuredSessionManager {
                 | StructuredSessionEvent::ApprovalResolved { .. }
                 | StructuredSessionEvent::SessionEnded { .. }
         );
-        self.persist_event(&mut state, &event, terminal)?;
+        self.persist_event(state, &event, terminal)?;
         if let StructuredSessionEvent::SessionStarted { session_id, .. } = &event {
             if session_id != "unknown" {
                 state.active_cli_session_id = Some(session_id.clone());
@@ -7028,14 +7088,141 @@ impl StructuredSessionManager {
         }
         crate::web_push::observe(
             &self.inner.config.data_dir,
-            user_id,
-            id,
+            &state.user_id,
+            &state.id,
             &state.title,
             state.access_mode.as_deref(),
             &event,
         );
         let _ = session.broadcaster.send(event);
         Ok(())
+    }
+
+    /// Streamed text is held back and written as one `MessageDelta` per short window instead of
+    /// one per token. The held text is not an event yet: it has no sequence number until it is
+    /// flushed, and every other writer flushes it first, so order and numbering never change.
+    fn buffer_delta(
+        &self,
+        session: &Arc<StructuredLiveSession>,
+        state: &mut StructuredSessionState,
+        event: StructuredSessionEvent,
+    ) -> Result<(), String> {
+        let window = self.stream_flush_window();
+        if window.is_zero() {
+            return self.commit_event(session, state, event);
+        }
+        let StructuredSessionEvent::MessageDelta {
+            ts,
+            message_id,
+            turn_id,
+            role,
+            content,
+            ..
+        } = event
+        else {
+            return Err("Only streamed text is held back".into());
+        };
+        let same_stream = |held: &StructuredSessionEvent| {
+            matches!(held, StructuredSessionEvent::MessageDelta {
+                message_id: held_message, turn_id: held_turn, role: held_role, ..
+            } if held_message == &message_id && held_turn == &turn_id && held_role == &role)
+        };
+        if state
+            .streaming
+            .pending
+            .as_ref()
+            .is_some_and(|held| !same_stream(&held.event))
+        {
+            self.flush_streaming(session, state)?;
+        }
+        if let Some(held) = state.streaming.pending.as_mut() {
+            if let StructuredSessionEvent::MessageDelta {
+                content: held_content,
+                ts: held_ts,
+                ..
+            } = &mut held.event
+            {
+                held_content.push_str(&content);
+                *held_ts = ts;
+            }
+        } else {
+            state.streaming.epoch += 1;
+            let epoch = state.streaming.epoch;
+            let manager = self.clone();
+            let live = session.clone();
+            let timer = tokio::spawn(async move {
+                tokio::time::sleep(window).await;
+                let mut state = live.state.lock().await;
+                let Some(held) = state
+                    .streaming
+                    .pending
+                    .as_mut()
+                    .filter(|held| held.epoch == epoch)
+                else {
+                    return;
+                };
+                held.timer = None;
+                if let Err(failure) = manager.flush_streaming(&live, &mut state) {
+                    state.streaming.failure = Some(failure);
+                }
+            });
+            state.streaming.pending = Some(PendingDelta {
+                event: StructuredSessionEvent::MessageDelta {
+                    ts,
+                    seq: 0,
+                    message_id,
+                    turn_id,
+                    role,
+                    content,
+                },
+                epoch,
+                timer: Some(timer),
+            });
+        }
+        let waiting = state
+            .streaming
+            .pending
+            .as_ref()
+            .map_or(0, |held| match &held.event {
+                StructuredSessionEvent::MessageDelta { content, .. } => content.len(),
+                _ => 0,
+            });
+        if waiting >= STREAM_FLUSH_BYTES {
+            self.flush_streaming(session, state)?;
+        }
+        Ok(())
+    }
+
+    /// Writes and publishes any held streamed text. Call it, holding the session lock, before
+    /// anything else that adds an event or works out the next sequence number.
+    fn flush_streaming(
+        &self,
+        session: &StructuredLiveSession,
+        state: &mut StructuredSessionState,
+    ) -> Result<(), String> {
+        let Some(mut held) = state.streaming.pending.take() else {
+            return Ok(());
+        };
+        if let Some(timer) = held.timer.take() {
+            timer.abort();
+        }
+        self.commit_event(session, state, held.event)
+    }
+
+    /// Tests of how single events are saved record one at a time; zero switches holding back off.
+    #[cfg(test)]
+    pub(crate) fn set_stream_flush_window_ms(&self, milliseconds: u64) {
+        self.inner
+            .stream_flush_window_ms
+            .store(milliseconds, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn stream_flush_window(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(
+            self.inner
+                .stream_flush_window_ms
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
     }
 
     fn persist_event(
@@ -7055,6 +7242,9 @@ impl StructuredSessionManager {
         owner_checked: bool,
         before_publish: Option<&dyn Fn() -> Result<(), String>>,
     ) -> Result<(), String> {
+        if state.streaming.pending.is_some() {
+            return Err("Streamed text must be flushed before another event is saved".into());
+        }
         #[cfg(unix)]
         if !owner_checked {
             self.validate_live_owner(&state.user_id)?;
@@ -7410,6 +7600,7 @@ impl StructuredSessionManager {
                             active_cli_session_id: last_cli_session_id(&snapshot.events),
                             events: snapshot.events,
                             process: None,
+                            streaming: StreamingText::default(),
                             generation: 0,
                             deleting: false,
                             retiring: false,

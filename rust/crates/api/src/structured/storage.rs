@@ -498,10 +498,13 @@ mod tests {
     }
 
     fn manager(data: &Path) -> StructuredSessionManager {
-        StructuredSessionManager::new(AppConfig {
+        let manager = StructuredSessionManager::new(AppConfig {
             data_dir: data.into(),
             ..Default::default()
-        })
+        });
+        // These tests save one streamed-text event at a time to exercise the journal itself.
+        manager.set_stream_flush_window_ms(0);
+        manager
     }
 
     async fn session(manager: &StructuredSessionManager) -> StructuredSessionSnapshot {
