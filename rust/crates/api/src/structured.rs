@@ -1,5 +1,7 @@
 #[cfg(unix)]
 mod actor_admission;
+#[cfg(test)]
+mod approval_scope_tests;
 #[cfg(unix)]
 pub(crate) mod agent_processes;
 #[cfg(all(test, unix))]
@@ -163,7 +165,28 @@ struct ClaudePermission {
     owner: String,
     session_id: String,
     tool_name: String,
+    allow_key: Option<String>,
     decision: oneshot::Sender<bool>,
+}
+
+const MAX_CLAUDE_SESSION_ALLOWS: usize = 256;
+
+/// What "Allow for this chat" remembers. Command-running tools are remembered by their exact
+/// command so allowing one command never silently allows the next; other tools stay tool-wide.
+/// A command tool with no command string has nothing exact to remember.
+fn claude_allow_key(tool_name: &str, input: &Value) -> Option<String> {
+    let command = input.get("command").and_then(Value::as_str);
+    let runs_commands = command.is_some()
+        || matches!(
+            tool_name.to_ascii_lowercase().as_str(),
+            "bash" | "shell" | "powershell" | "run_command" | "execute_command"
+        );
+    if !runs_commands {
+        return Some(tool_name.to_owned());
+    }
+    command
+        .filter(|command| !command.trim().is_empty())
+        .map(|command| format!("{tool_name}\u{0}{command}"))
 }
 
 struct StructuredLiveSession {
@@ -985,6 +1008,27 @@ impl StructuredSessionManager {
                 },
             )
             .await
+    }
+
+    /// Declines every approval still waiting on a Claude chat so a stopped or exited turn
+    /// cannot leave entries behind. Each waiter records its own `ApprovalResolved` when woken.
+    fn cancel_claude_permissions_for_session(&self, id: &str) {
+        let cancelled: Vec<_> = match self.inner.claude_permissions.lock() {
+            Ok(mut pending) => {
+                let ids: Vec<_> = pending
+                    .iter()
+                    .filter(|(_, permission)| permission.session_id == id)
+                    .map(|(approval_id, _)| approval_id.clone())
+                    .collect();
+                ids.into_iter()
+                    .filter_map(|approval_id| pending.remove(&approval_id))
+                    .collect()
+            }
+            Err(_) => return,
+        };
+        for permission in cancelled {
+            let _ = permission.decision.send(false);
+        }
     }
 
     #[cfg(unix)]
@@ -2971,10 +3015,12 @@ impl StructuredSessionManager {
                 return Err("Only Claude chats use this approval prompt".into());
             }
         }
-        if self.inner.claude_session_allows.lock().is_ok_and(|allows| {
-            allows
-                .get(id)
-                .is_some_and(|tools| tools.contains(tool_name))
+        let allow_key = claude_allow_key(tool_name, &input);
+        if allow_key.as_ref().is_some_and(|key| {
+            self.inner
+                .claude_session_allows
+                .lock()
+                .is_ok_and(|allows| allows.get(id).is_some_and(|keys| keys.contains(key)))
         }) {
             return Ok(self.permission_admission_open() && self.permission_owner_open(user_id));
         }
@@ -2998,6 +3044,7 @@ impl StructuredSessionManager {
                     owner: user_id.to_owned(),
                     session_id: id.to_owned(),
                     tool_name: tool_name.to_owned(),
+                    allow_key,
                     decision,
                 },
             );
@@ -5777,6 +5824,7 @@ impl StructuredSessionManager {
             state.retiring = true;
             (state.process.clone(), state.resources.clone())
         };
+        self.cancel_claude_permissions_for_session(id);
         if let Some(process) = process {
             if kill {
                 process.kill().await?;
@@ -6024,10 +6072,12 @@ impl StructuredSessionManager {
             .decision
             .send(true)
             .map_err(|_| StructuredControlError::conflict("Approval is no longer pending"))?;
-        allows
-            .entry(id.to_owned())
-            .or_default()
-            .insert(permission.tool_name);
+        if let Some(key) = permission.allow_key {
+            let keys = allows.entry(id.to_owned()).or_default();
+            if keys.len() < MAX_CLAUDE_SESSION_ALLOWS {
+                keys.insert(key);
+            }
+        }
         Ok(Some(DecisionReceipt {
             status: "accepted".into(),
             approval_id: approval_id.into(),
@@ -6831,6 +6881,9 @@ impl StructuredSessionManager {
             StructuredSessionEvent::UserMessageAccepted {turn_id,..} if !state.events.iter().any(|e|matches!(e,StructuredSessionEvent::TurnCompleted {turn_id:id,..} if id==turn_id)))) {
             state.retiring=true;
             return Err("Codex outcome could not be saved; retry Stop after restoring storage".into());
+        }
+        if state.generation == generation {
+            self.cancel_claude_permissions_for_session(id);
         }
         if state.generation == generation && !state.process.as_ref().is_some_and(|p| p.is_blocked())
         {

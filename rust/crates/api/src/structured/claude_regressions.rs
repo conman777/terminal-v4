@@ -1636,7 +1636,7 @@ async fn supervised_claude_asks_in_the_conversation_and_waits_for_the_decision()
 }
 
 #[tokio::test]
-async fn claude_tools_allowed_for_the_session_are_not_asked_about_again() {
+async fn claude_commands_allowed_for_the_session_are_not_asked_about_again() {
     let data = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let manager = StructuredSessionManager::new(AppConfig {
@@ -1689,7 +1689,7 @@ async fn claude_tools_allowed_for_the_session_are_not_asked_about_again() {
         .unwrap();
     let first = asking.await.unwrap().unwrap();
     let again = manager
-        .request_claude_permission("owner", &session.id, "Bash", json!({"command": "pwd"}))
+        .request_claude_permission("owner", &session.id, "Bash", json!({"command": "ls"}))
         .await
         .unwrap();
     let asked = manager
