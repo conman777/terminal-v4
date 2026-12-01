@@ -1,4 +1,3 @@
-use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{File, OpenOptions},
@@ -44,6 +43,21 @@ pub(crate) fn api_error(error: String) -> crate::ApiError {
 }
 
 pub(crate) struct Lease(File);
+
+fn refused(refusal: crate::lock_identity::Refusal, owner_hash: &str) -> String {
+    use crate::lock_identity::Refusal;
+    match refusal {
+        Refusal::Database(error) => database_error(error),
+        Refusal::Io(_) => "Credential admission is unavailable".into(),
+        Refusal::Identity(reason) => {
+            tracing::error!(owner = owner_hash, "Credential admission refused: {reason}");
+            format!(
+                "Credential admission is unavailable: this data folder's lock identity does not match its database. With the server stopped, run `{}`",
+                crate::lock_identity::REBIND_COMMAND
+            )
+        }
+    }
+}
 
 pub(crate) fn shared(data: &Path, owner: &str) -> Result<Lease, String> {
     acquire(data, owner, libc::LOCK_SH)
@@ -107,35 +121,31 @@ fn acquire(data: &Path, owner: &str, mode: libc::c_int) -> Result<Lease, String>
     .map_err(database_error)?;
     db.busy_timeout(Duration::from_millis(200))
         .map_err(database_error)?;
-    let device = opened.dev().to_string();
-    let inode = opened.ino().to_string();
-    let registered: Option<bool> = db
-        .query_row(
-            "SELECT device = ?2 AND inode = ?3 FROM vault_owner_fences WHERE owner_hash = ?1",
-            rusqlite::params![owner_hash, device, inode],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(database_error)?;
-    if registered == Some(false) {
-        return Err(unavailable());
-    }
-    if registered.is_none() {
-        let transaction = db
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(database_error)?;
-        transaction.execute("INSERT OR IGNORE INTO vault_owner_fences(owner_hash, device, inode) VALUES (?1, ?2, ?3)", rusqlite::params![owner_hash, device, inode]).map_err(database_error)?;
-        let matches: bool = transaction
-            .query_row(
-                "SELECT device = ?2 AND inode = ?3 FROM vault_owner_fences WHERE owner_hash = ?1",
-                rusqlite::params![owner_hash, device, inode],
-                |row| row.get(0),
+    let identity = (opened.dev(), opened.ino());
+    match crate::lock_identity::check(
+        &db,
+        crate::lock_identity::VAULT,
+        &owner_hash,
+        &lease.0,
+        identity,
+    )
+    .map_err(|refusal| refused(refusal, &owner_hash))?
+    {
+        crate::lock_identity::Check::Admitted => {}
+        crate::lock_identity::Check::NeedsBind => {
+            let transaction = db
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(database_error)?;
+            crate::lock_identity::bind(
+                &transaction,
+                crate::lock_identity::VAULT,
+                &owner_hash,
+                &lease.0,
+                identity,
             )
-            .map_err(database_error)?;
-        if !matches {
-            return Err(unavailable());
+            .map_err(|refusal| refused(refusal, &owner_hash))?;
+            transaction.commit().map_err(database_error)?;
         }
-        transaction.commit().map_err(database_error)?;
     }
     let after = std::fs::symlink_metadata(&database_path).map_err(|_| unavailable())?;
     let current = std::fs::symlink_metadata(&path).map_err(|_| unavailable())?;
@@ -197,8 +207,170 @@ mod tests {
         assert!(exclusive(root.path(), "alice").is_err());
     }
 
+    fn lock_path(root: &Path, owner: &str) -> std::path::PathBuf {
+        root.join(format!(
+            "vault-admission-{}.lock",
+            hex::encode(Sha256::digest(owner.as_bytes()))
+        ))
+    }
+
+    fn copy_folder(from: &Path, to: &Path) {
+        assert!(std::process::Command::new("cp")
+            .arg("-Rp")
+            .arg(format!("{}/.", from.display()))
+            .arg(to)
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    /// What an earlier build left behind: an inode-only row for a lock file with no identity in it.
+    fn earlier_build_row(root: &Path, owner: &str) {
+        let path = lock_path(root, owner);
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        let metadata = file.metadata().unwrap();
+        rusqlite::Connection::open(root.join("terminal.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO vault_owner_fences(owner_hash, device, inode) VALUES (?1, ?2, ?3)",
+                rusqlite::params![
+                    hex::encode(Sha256::digest(owner.as_bytes())),
+                    metadata.dev().to_string(),
+                    metadata.ino().to_string()
+                ],
+            )
+            .unwrap();
+    }
+
+    fn recorded_identity(root: &Path, owner: &str) -> Option<String> {
+        rusqlite::Connection::open(root.join("terminal.db"))
+            .unwrap()
+            .query_row(
+                "SELECT identity FROM vault_owner_fences WHERE owner_hash=?1",
+                [hex::encode(Sha256::digest(owner.as_bytes()))],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
     #[test]
-    fn restored_database_requires_explicit_offline_identity_reset() {
+    fn earlier_row_with_the_same_inode_upgrades_in_place_and_admits() {
+        let root = tempfile::tempdir().unwrap();
+        database(root.path());
+        earlier_build_row(root.path(), "alice");
+        assert!(exclusive(root.path(), "alice").is_ok());
+        let identity = recorded_identity(root.path(), "alice").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(lock_path(root.path(), "alice")).unwrap(),
+            format!("{identity}\n")
+        );
+        assert!(shared(root.path(), "alice").is_ok());
+    }
+
+    #[test]
+    fn upgraded_store_survives_a_copy_to_new_inodes() {
+        let original = tempfile::tempdir().unwrap();
+        database(original.path());
+        earlier_build_row(original.path(), "alice");
+        drop(exclusive(original.path(), "alice").unwrap());
+        let copy = tempfile::tempdir().unwrap();
+        copy_folder(original.path(), copy.path());
+        assert_ne!(
+            std::fs::metadata(lock_path(original.path(), "alice"))
+                .unwrap()
+                .ino(),
+            std::fs::metadata(lock_path(copy.path(), "alice"))
+                .unwrap()
+                .ino()
+        );
+        assert!(exclusive(copy.path(), "alice").is_ok());
+        assert!(shared(copy.path(), "bob").is_ok());
+    }
+
+    #[test]
+    fn earlier_row_for_another_inode_is_refused_naming_the_rebind_command_and_rebind_fixes_it() {
+        let original = tempfile::tempdir().unwrap();
+        database(original.path());
+        earlier_build_row(original.path(), "alice");
+        let copy = tempfile::tempdir().unwrap();
+        copy_folder(original.path(), copy.path());
+        let refused = exclusive(copy.path(), "alice").err().unwrap();
+        let untouched = std::fs::read(lock_path(copy.path(), "alice")).unwrap();
+        crate::rebind::rebind(copy.path()).unwrap();
+        assert_eq!(
+            (
+                refused.contains("rebind-identity"),
+                untouched.is_empty(),
+                exclusive(copy.path(), "alice").is_ok(),
+                recorded_identity(copy.path(), "alice").is_some()
+            ),
+            (true, true, true, true)
+        );
+    }
+
+    #[test]
+    fn crash_between_the_lock_file_write_and_the_row_update_recovers() {
+        let root = tempfile::tempdir().unwrap();
+        database(root.path());
+        earlier_build_row(root.path(), "alice");
+        let file = OpenOptions::new()
+            .write(true)
+            .open(lock_path(root.path(), "alice"))
+            .unwrap();
+        crate::lock_identity::write(&file, &crate::lock_identity::generate()).unwrap();
+        let written = std::fs::read_to_string(lock_path(root.path(), "alice")).unwrap();
+        assert!(exclusive(root.path(), "alice").is_ok());
+        assert_eq!(
+            recorded_identity(root.path(), "alice").map(|identity| format!("{identity}\n")),
+            Some(written)
+        );
+        let half = tempfile::tempdir().unwrap();
+        database(half.path());
+        earlier_build_row(half.path(), "alice");
+        std::fs::write(lock_path(half.path(), "alice"), b"7f3a").unwrap();
+        assert!(exclusive(half.path(), "alice").is_ok());
+        assert_eq!(
+            std::fs::read_to_string(lock_path(half.path(), "alice"))
+                .unwrap()
+                .trim_end(),
+            recorded_identity(half.path(), "alice").unwrap()
+        );
+    }
+
+    #[test]
+    fn swapped_lock_file_with_a_wrong_identity_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        database(root.path());
+        drop(exclusive(root.path(), "alice").unwrap());
+        let path = lock_path(root.path(), "alice");
+        let original = std::fs::read(&path).unwrap();
+        std::fs::write(&path, format!("{}\n", crate::lock_identity::generate())).unwrap();
+        let wrong_value = exclusive(root.path(), "alice").is_err();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, format!("{}\n", crate::lock_identity::generate())).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .unwrap();
+        let wrong_file = exclusive(root.path(), "alice").is_err();
+        std::fs::write(&path, original).unwrap();
+        assert_eq!(
+            (
+                wrong_value,
+                wrong_file,
+                exclusive(root.path(), "alice").is_ok()
+            ),
+            (true, true, true)
+        );
+    }
+
+    #[test]
+    fn restored_database_without_its_lock_file_is_refused_until_rebind() {
         let original = tempfile::tempdir().unwrap();
         database(original.path());
         drop(shared(original.path(), "alice").unwrap());
@@ -209,19 +381,15 @@ mod tests {
         )
         .unwrap();
         assert!(exclusive(restored.path(), "alice").is_err());
-        let hash = hex::encode(Sha256::digest(b"alice"));
-        let db = rusqlite::Connection::open(restored.path().join("terminal.db")).unwrap();
+        crate::rebind::rebind(restored.path()).unwrap();
         assert_eq!(
-            db.execute(
-                "DELETE FROM vault_owner_fences WHERE owner_hash=?1",
-                [&hash]
-            )
-            .unwrap(),
-            1
+            (
+                exclusive(restored.path(), "alice").is_ok(),
+                std::fs::read(lock_path(restored.path(), "alice")).unwrap()
+                    == std::fs::read(lock_path(original.path(), "alice")).unwrap()
+            ),
+            (true, true)
         );
-        drop(db);
-        std::fs::remove_file(restored.path().join(format!("vault-admission-{hash}.lock"))).unwrap();
-        assert!(exclusive(restored.path(), "alice").is_ok());
     }
 
     #[test]

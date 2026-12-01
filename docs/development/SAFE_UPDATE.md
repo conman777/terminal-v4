@@ -69,6 +69,9 @@ served asset hashes separately and record all three before and after an update.
    the data dir (Node 3020 and Rust 3030 can open the same files).
 3. The Rust API and the frontend ship as a pair: build both from the same commit, record it.
 4. Do not edit the preview-system files without explicit permission (CLAUDE.md).
+5. A running server holds `server-instance.lock` in the data folder for as long as it lives, and a
+   second server on the same folder refuses to start. Servers built before this lock existed do not
+   take it, so stop those by hand before touching the folder.
 
 The current Unix backend can automatically dispatch a locally authorized
 delegation result and may create `queue-authority.key` and
@@ -123,6 +126,9 @@ STAMP=$(date +%Y%m%d-%H%M%S)
 # Stop first (step 3) for a consistent SQLite copy; otherwise use sqlite3 .backup
 cp -Rp "$DATA" "$HOME/terminal-v4-backup-$STAMP"
 ls -la "$HOME/terminal-v4-backup-$STAMP"
+# A copy has new inode numbers. The vault and owner-input locks no longer care (they carry a stored
+# identity), but several other records still note where their files were. See "Copying, restoring or
+# moving the data folder" below: a restored copy needs `rebind-identity` once before the server starts.
 cat "$DATA/workspace-tasks/worker-protocol.json" 2>/dev/null   # note protocol marker
 ```
 
@@ -157,7 +163,60 @@ Then sign in, open an existing session/notes and confirm prior data is present.
 2. If the protocol marker was raised by the new version, the old binary will refuse
    to start. Restore the whole backup: `mv "$DATA" "$DATA.failed-$STAMP" && cp -Rp
    "$HOME/terminal-v4-backup-$STAMP" "$DATA"` (this loses writes made since the backup).
+   Then run the rebind from the next section with the **new** binary (the restored folder has new
+   inode numbers) before starting any server on it.
 3. Restore the previous `dist/` directories and binary, start the old server, repeat step 4.
+
+## Copying, restoring or moving the data folder
+
+Several fences record which files they guard, and a copy has different inode numbers. How each one
+copes:
+
+| Record | What it stores | After a copy or restore |
+| --- | --- | --- |
+| Vault admission lock (`vault-admission-<owner>.lock`, table `vault_owner_fences`) | A random 256-bit identity written inside the lock file and in the table; device and inode are noted but advisory | Admits (a notice is logged when the location changed). A lock file that is missing, empty or carries another identity is refused |
+| Owner input lock (`auth-input-<owner>.lock`, table `owner_input_locks`) | Same scheme | Same |
+| Authentication admission (`auth-admission.identity` + table `auth_admission_identity`) | Installation id **plus** the inode and device of the folder and lock file | **Refuses to start** ("Authentication admission identity changed") until rebound |
+| Delegation outbox (`delegation-outbox.guard`) | Inode and device of the folder and outbox files, and the folder's path | Reports "Background delegation is unavailable" until rebound |
+
+The OS file lock stays the only guard between two live processes; the identity guards against a
+lock file being replaced or swapped, which would give an owner a second admission domain.
+
+### After restoring or copying a data folder
+
+With every server stopped (also an old one: it does not take `server-instance.lock`), run the
+rebind with the build you are about to start:
+
+```bash
+/path/to/terminal-v4-api rebind-identity --data-dir "$DATA"      # --data-dir defaults to $TERMINAL_DATA_DIR
+```
+
+Use the **new** binary. A binary built before this command existed ignores the argument and starts
+a server on the folder instead. The command takes `server-instance.lock` and refuses to run while
+any new-style server holds it. It re-stamps, in this order: authentication admission (new marker file
+written aside, SQLite record updated, marker renamed into place), the vault and owner-input locks
+(lock file first, SQLite row as the commit point), then the outbox guard (format unchanged, checked by
+reopening the outbox). It never invents trust: it keeps every identity the folder already carries,
+creates one only for an old inode-only record, and refuses a lock file that carries a different
+identity (delete that one lock file and run it again if you are sure). It writes the current device
+and inode into the old columns and markers too, so an earlier build accepts the folder afterwards.
+Every step is safe to repeat; if it stops part-way, fix what it names and run it again.
+
+### First start of a build with stored identities, on an existing install
+
+Nothing to do. For each owner, at first use:
+
+1. Row has device and inode only, and they match the lock file exactly (the folder was not copied):
+   the lock file gets a new identity (or keeps one a crashed earlier run already wrote), is synced,
+   and then the row gets the same identity in one SQLite transaction. A crash between the two writes
+   leaves a lock file with an identity and an old row, which the next start adopts.
+2. Row has device and inode only, and they do not match (the folder was already copied): refused with
+   a message that names `rebind-identity`. Nothing is adopted silently.
+3. Row already has an identity: only the identity in the lock file is compared. The inode is never
+   consulted.
+
+The `identity` column is added on first use (nullable; the old columns are kept), so rolling back to
+the previous build keeps working while the folder has not moved.
 
 ## Not verifiable from this machine / by this check
 

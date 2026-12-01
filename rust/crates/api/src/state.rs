@@ -27,6 +27,8 @@ const MOBILE_KEYBOARD_DEBUG_ENTRY_LIMIT: usize = 200;
 
 #[cfg(unix)]
 mod auth_admission;
+#[cfg(unix)]
+pub(crate) use auth_admission::restamp as restamp_auth_admission;
 #[cfg(test)]
 mod auth_policy_tests;
 #[cfg(unix)]

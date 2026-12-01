@@ -197,12 +197,25 @@ impl OwnerInputGuard {
     }
 
     pub(super) fn bind(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
-        let (dev, ino) = self.verify()?;
-        tx.execute("INSERT OR IGNORE INTO owner_input_locks(owner_hash, device, inode) VALUES (?1, ?2, ?3)", rusqlite::params![self.owner_hash, dev.to_string(), ino.to_string()]).map_err(|_| "Owner input identity unavailable")?;
-        let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM owner_input_locks WHERE owner_hash=?1 AND device=?2 AND inode=?3)", rusqlite::params![self.owner_hash, dev.to_string(), ino.to_string()], |row| row.get(0)).map_err(|_| "Owner input identity unavailable")?;
-        if !valid {
-            return Err("Owner input lock identity changed".into());
-        }
+        use crate::lock_identity::{self, Refusal};
+        let identity = self.verify()?;
+        lock_identity::bind(
+            tx,
+            lock_identity::OWNER_INPUT,
+            &self.owner_hash,
+            &self.file,
+            identity,
+        )
+        .map_err(|refusal| match refusal {
+            Refusal::Identity(reason) => {
+                tracing::error!(owner = %self.owner_hash, "Owner input admission refused: {reason}");
+                format!(
+                    "Owner input lock identity changed; with the server stopped, run `{}`",
+                    lock_identity::REBIND_COMMAND
+                )
+            }
+            Refusal::Database(_) | Refusal::Io(_) => "Owner input identity unavailable".into(),
+        })?;
         self.verify()?;
         Ok(())
     }
@@ -586,6 +599,129 @@ mod tests {
         assert!(install(&tx).is_err());
         assert!(installed(&tx).is_err());
         tx.rollback().unwrap();
+    }
+
+    fn input_folder() -> (tempfile::TempDir, rusqlite::Connection) {
+        let root = tempfile::tempdir().unwrap();
+        let db = test_db(rusqlite::Connection::open(root.path().join("terminal.db")).unwrap());
+        (root, db)
+    }
+
+    /// What an earlier build left behind: an inode-only row for a lock file with no identity in it.
+    fn earlier_build_row(root: &Path, db: &rusqlite::Connection, owner: &str) {
+        let guard = acquire(root, owner, Duration::from_millis(100)).unwrap();
+        let (device, inode) = guard.verify().unwrap();
+        db.execute(
+            "INSERT INTO owner_input_locks(owner_hash, device, inode) VALUES (?1, ?2, ?3)",
+            rusqlite::params![guard.owner_hash, device.to_string(), inode.to_string()],
+        )
+        .unwrap();
+    }
+
+    fn bind_once(root: &Path, db: &mut rusqlite::Connection, owner: &str) -> Result<(), String> {
+        let guard = acquire(root, owner, Duration::from_millis(100))?;
+        let tx = db.transaction().unwrap();
+        let bound = guard.bind(&tx);
+        tx.commit().unwrap();
+        bound
+    }
+
+    fn copy_folder(from: &Path, to: &Path) {
+        assert!(Command::new("cp")
+            .arg("-Rp")
+            .arg(format!("{}/.", from.display()))
+            .arg(to)
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    fn lock_text(root: &Path, owner: &str) -> String {
+        let hash = hex::encode(Sha256::digest(owner.as_bytes()));
+        std::fs::read_to_string(root.join(format!("auth-input-{hash}.lock"))).unwrap()
+    }
+
+    fn recorded(db: &rusqlite::Connection) -> Option<String> {
+        db.query_row("SELECT identity FROM owner_input_locks", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn earlier_row_with_the_same_inode_upgrades_in_place_and_admits() {
+        let (root, mut db) = input_folder();
+        earlier_build_row(root.path(), &db, "alice");
+        bind_once(root.path(), &mut db, "alice").unwrap();
+        bind_once(root.path(), &mut db, "alice").unwrap();
+        assert_eq!(
+            recorded(&db).map(|identity| format!("{identity}\n")),
+            Some(lock_text(root.path(), "alice"))
+        );
+    }
+
+    #[test]
+    fn upgraded_store_survives_a_copy_to_new_inodes() {
+        let (root, mut db) = input_folder();
+        earlier_build_row(root.path(), &db, "alice");
+        bind_once(root.path(), &mut db, "alice").unwrap();
+        drop(db);
+        let copy = tempfile::tempdir().unwrap();
+        copy_folder(root.path(), copy.path());
+        let mut copied = rusqlite::Connection::open(copy.path().join("terminal.db")).unwrap();
+        assert_eq!(bind_once(copy.path(), &mut copied, "alice"), Ok(()));
+    }
+
+    #[test]
+    fn earlier_row_for_another_inode_is_refused_naming_the_rebind_command_and_rebind_fixes_it() {
+        let (root, db) = input_folder();
+        earlier_build_row(root.path(), &db, "alice");
+        drop(db);
+        let copy = tempfile::tempdir().unwrap();
+        copy_folder(root.path(), copy.path());
+        let mut copied = rusqlite::Connection::open(copy.path().join("terminal.db")).unwrap();
+        let refused = bind_once(copy.path(), &mut copied, "alice").unwrap_err();
+        drop(copied);
+        crate::rebind::rebind(copy.path()).unwrap();
+        let mut rebound = rusqlite::Connection::open(copy.path().join("terminal.db")).unwrap();
+        assert_eq!(
+            (
+                refused.contains("rebind-identity"),
+                bind_once(copy.path(), &mut rebound, "alice")
+            ),
+            (true, Ok(()))
+        );
+    }
+
+    #[test]
+    fn crash_between_the_lock_file_write_and_the_row_update_recovers() {
+        let (root, mut db) = input_folder();
+        earlier_build_row(root.path(), &db, "alice");
+        let hash = hex::encode(Sha256::digest(b"alice"));
+        let file = OpenOptions::new()
+            .write(true)
+            .open(root.path().join(format!("auth-input-{hash}.lock")))
+            .unwrap();
+        crate::lock_identity::write(&file, &crate::lock_identity::generate()).unwrap();
+        let written = lock_text(root.path(), "alice");
+        bind_once(root.path(), &mut db, "alice").unwrap();
+        assert_eq!(
+            recorded(&db).map(|identity| format!("{identity}\n")),
+            Some(written)
+        );
+    }
+
+    #[test]
+    fn swapped_lock_file_with_a_wrong_identity_is_refused() {
+        let (root, mut db) = input_folder();
+        bind_once(root.path(), &mut db, "alice").unwrap();
+        let hash = hex::encode(Sha256::digest(b"alice"));
+        std::fs::write(
+            root.path().join(format!("auth-input-{hash}.lock")),
+            format!("{}\n", crate::lock_identity::generate()),
+        )
+        .unwrap();
+        assert!(bind_once(root.path(), &mut db, "alice").is_err());
     }
 
     #[test]

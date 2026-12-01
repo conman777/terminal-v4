@@ -18,6 +18,8 @@ pub mod files;
 mod followup_queue;
 pub mod git;
 mod local_testing;
+#[cfg(unix)]
+mod lock_identity;
 mod native_history;
 mod native_provider_events;
 mod open_in_editor;
@@ -33,6 +35,8 @@ pub mod provider_connections;
 #[path = "provider_connections_unavailable.rs"]
 pub mod provider_connections;
 mod provider_rewind;
+#[cfg(unix)]
+pub mod rebind;
 mod remote_desktop;
 mod remote_permissions;
 mod remote_tunnels;
