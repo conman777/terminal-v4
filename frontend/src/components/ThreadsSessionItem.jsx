@@ -182,6 +182,7 @@ export default function ThreadsSessionItem({
   };
   const swipe = useSwipeRow({
     enabled: !isEditing && !contextMenu && !pendingAction,
+    mouse: true,
     canEnd: Boolean(endHandler),
     canStart: Boolean(startHandler),
     endBlocked: resolvedIsBusy && endKind !== 'unarchive',

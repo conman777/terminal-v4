@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ACTION_WIDTH, WHEEL_IDLE_MS, lockAxis, prefersReducedMotion, resolveRelease, rubberBand, wheelGestureEnded, wheelStep } from './useSwipeRow';
+import { ACTION_WIDTH, WHEEL_IDLE_MS, isSidewaysDrag, lockAxis, prefersReducedMotion, resolveRelease, rubberBand, wheelGestureEnded, wheelStep } from './useSwipeRow';
 
 describe('lockAxis', () => {
   it.each([
@@ -13,6 +13,21 @@ describe('lockAxis', () => {
     ['keeps a scroll lock even if the finger drifts sideways', 60, 12, 'y', 'y'],
   ])('%s', (_name, dx, dy, current, expected) => {
     expect(lockAxis(dx, dy, current)).toBe(expected);
+  });
+});
+
+describe('isSidewaysDrag', () => {
+  it.each([
+    ['a small clearly horizontal start', 4, 0, true],
+    ['a small horizontal start to the left', -5, 1, true],
+    ['a horizontal start with a little wobble', 6, 3, true],
+    ['a start with no movement', 0, 0, false],
+    ['a vertical start', 1, 5, false],
+    ['a diagonal start', 4, 4, false],
+    ['a start just under 1.5x sideways', 6, 4, false],
+    ['a straight vertical start', 0, -6, false],
+  ])('%s', (_name, dx, dy, expected) => {
+    expect(isSidewaysDrag(dx, dy)).toBe(expected);
   });
 });
 
