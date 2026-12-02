@@ -18,8 +18,7 @@ const OWN_WORKTREE: &str = "You work in your own copy of the project: a Git work
 const LOOK_ONLY: &str = "This run is look only. Do not change, create or delete any file and do not commit. Other agents are reading the project folder at the same time.";
 const LOOK_ONLY_REPLY: &str = "This is not a planning request: do not write an implementation plan. Read what you need, then reply with your findings.";
 const LOOK_ONLY_CLOSE: &str = "Do the task fully, then end with a short report: what you found, with file paths and line numbers where they help, and anything you could not check.";
-const LOOK_ONLY_RESULT: &str =
-    "This was a look-only run: the agents only read the project and nobody changed any files.";
+const LOOK_ONLY_RESULT: &str = "This was a look-only run: the agents only read the project and nobody changed any files. There is nothing to merge or check in changed files, so summarise what they found and do not change anything unless the user asks.";
 
 /// Where a worker runs, which decides what its prompt tells it about the folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

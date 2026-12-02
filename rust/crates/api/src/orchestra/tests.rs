@@ -2084,7 +2084,7 @@ fn a_look_only_worker_prompt_starts_in_plan_mode_and_asks_for_findings_not_chang
 }
 
 #[test]
-fn a_look_only_results_message_says_nothing_was_changed_and_never_mentions_merges() {
+fn a_look_only_results_message_says_nothing_was_changed_and_only_mentions_merging_to_rule_it_out() {
     let plan = started_plan(&look_only_events(default_tasks())).unwrap();
     let lead = snapshot(LEAD, "/repo", "claude", Vec::new());
     let repository = git::LeadRepository {
@@ -2101,12 +2101,14 @@ fn a_look_only_results_message_says_nothing_was_changed_and_never_mentions_merge
     assert_eq!(
         (
             text.starts_with(TEAM_RESULTS_PREFIX),
-            text.ends_with("This was a look-only run: the agents only read the project and nobody changed any files."),
-            text.to_lowercase().contains("merge"),
+            text.ends_with(
+                "so summarise what they found and do not change anything unless the user asks."
+            ),
+            text.to_lowercase().matches("merge").count(),
             run.repository.is_none(),
             run.waves(),
         ),
-        (true, true, false, true, vec![vec![0, 1], vec![2]])
+        (true, true, 1, true, vec![vec![0, 1], vec![2]])
     );
 }
 
@@ -2179,7 +2181,13 @@ async fn a_look_only_run_reads_the_leads_folder_in_parallel_and_never_touches_gi
     let report = host.sent_to(LEAD).pop().unwrap();
     assert!(report.starts_with(TEAM_RESULTS_PREFIX));
     assert!(report.contains("Task 1 · Add filters (Codex)\nFilters look fine."));
-    assert!(report.contains("This was a look-only run"));
+    assert!(report.contains(
+        "This was a look-only run: the agents only read the project and nobody changed any files."
+    ));
+    assert!(
+        report.ends_with(&block()),
+        "the lead's standing instructions follow unchanged"
+    );
     assert!(!report.contains("Needs attention"));
     assert_eq!(
         (

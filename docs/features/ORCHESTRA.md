@@ -306,7 +306,10 @@ What the server enforces (it is not only words in the prompt):
 - **The prompt** (`text::Workspace::LookOnly`) says the run is look only, that this is not a planning
   request, and asks for a short report of findings. It leaves out the editing, commit and browser-check lines.
 - **The lead** is not put in plan mode. Its results message ends with "This was a look-only run: the
-  agents only read the project and nobody changed any files." instead of anything about merges.
+  agents only read the project and nobody changed any files. There is nothing to merge or check in
+  changed files, so summarise what they found and do not change anything unless the user asks." and has
+  no Needs attention section. The lead's standing instructions block follows it unchanged (it still
+  describes merging and checking changed files), which is why the sentence says what to do instead.
 
 How it travels: no new endpoint. The switch is a `"lookOnly":true` key in the JSON of the
 `<orchestra-plan-edits>` block of the start message, after `tasks`:
