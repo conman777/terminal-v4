@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import ThreadsSessionItem from './ThreadsSessionItem';
+import ThreadNotice from './ThreadNotice';
 import { useTheme } from '../contexts/ThemeContext';
 import { apiFetch } from '../utils/api';
 import { captureAuthScope, isAuthScopeCurrent, subscribeAuth } from '../utils/auth';
@@ -350,15 +351,11 @@ export default function ThreadsSidebar({
   const toggleShelf = key => setOpenShelves(previous => ({ ...previous, [key]: !previous[key] }));
   const hasAnyThread = recentSessions.length + filteredPinnedSessions.length + filteredArchivedSessions.length > 0;
 
-  const [archivedNotice, setArchivedNotice] = useState(null);
-  useEffect(() => {
-    if (!archivedNotice) return undefined;
-    const timer = setTimeout(() => setArchivedNotice(null), 8000);
-    return () => clearTimeout(timer);
-  }, [archivedNotice]);
-  const handleArchive = async id => {
+  const [notice, setNotice] = useState(null);
+  const dismissNotice = useCallback(() => setNotice(null), []);
+  const handleArchive = async (id, options) => {
     const result = await onArchiveSession?.(id);
-    if (result !== false) setArchivedNotice({ id });
+    if (result !== false) setNotice({ message: 'Thread archived', actionLabel: 'Undo', ms: options?.via === 'swipe' ? 5000 : 8000, onAction: () => onUnarchiveSession?.(id) });
     return result;
   };
 
@@ -469,6 +466,7 @@ export default function ThreadsSidebar({
         onClose={onCloseSession}
         reorder={reorderFor(session, list)}
         onShowRelated={setRelatedFor}
+        onNotice={setNotice}
       />
     );
   };
@@ -483,10 +481,7 @@ export default function ThreadsSidebar({
 
   return (
     <aside className={`pro-sidebar threads-sidebar ${isCollapsed ? 'collapsed' : ''}`} aria-label="Threads">
-      {archivedNotice && !isCollapsed && <div className="threads-undo" role="status">
-        <span>Thread archived</span>
-        <button type="button" onClick={() => { onUnarchiveSession?.(archivedNotice.id); setArchivedNotice(null); }}>Undo</button>
-      </div>}
+      {!isCollapsed && <ThreadNotice notice={notice} onDismiss={dismissNotice} />}
       {threadOrder.error && !isCollapsed && <div className="thread-reorder-notice" role="status">
         <span>{threadOrder.error}</span>
         <button type="button" onClick={threadOrder.clearError}>Dismiss</button>

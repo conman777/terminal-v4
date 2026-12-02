@@ -1,0 +1,120 @@
+import { describe, expect, it } from 'vitest';
+import { ACTION_WIDTH, WHEEL_IDLE_MS, lockAxis, prefersReducedMotion, resolveRelease, rubberBand, wheelGestureEnded, wheelStep } from './useSwipeRow';
+
+describe('lockAxis', () => {
+  it.each([
+    ['stays undecided under the lock distance', 6, 2, null, null],
+    ['locks sideways once clearly horizontal', 14, 4, null, 'x'],
+    ['locks sideways to the left too', -30, 10, null, 'x'],
+    ['treats a diagonal as a scroll', 20, 16, null, 'y'],
+    ['treats a mostly vertical move as a scroll', 3, 18, null, 'y'],
+    ['needs more than 1.5x sideways', 15, 10, null, null],
+    ['keeps a sideways lock even if the finger drifts down', 40, 60, 'x', 'x'],
+    ['keeps a scroll lock even if the finger drifts sideways', 60, 12, 'y', 'y'],
+  ])('%s', (_name, dx, dy, current, expected) => {
+    expect(lockAxis(dx, dy, current)).toBe(expected);
+  });
+});
+
+describe('rubberBand', () => {
+  it('follows the finger 1:1 up to the threshold', () => {
+    expect(rubberBand(-60, 300)).toBe(-60);
+    expect(rubberBand(-150, 300)).toBe(-150);
+  });
+
+  it('slows down past the threshold and never passes the row width', () => {
+    const past = rubberBand(-250, 300);
+    expect(past).toBeLessThan(-150);
+    expect(past).toBeGreaterThan(-250);
+    expect(rubberBand(-5000, 300)).toBeGreaterThanOrEqual(-300);
+  });
+
+  it('is symmetric for swipes to the right', () => {
+    expect(rubberBand(250, 300)).toBe(-rubberBand(-250, 300));
+  });
+});
+
+describe('resolveRelease', () => {
+  const width = 300;
+  it.each([
+    ['commits past half the row to the left', -151, 0, { outcome: 'commit', side: 'end' }],
+    ['commits past half the row to the right', 160, 0, { outcome: 'commit', side: 'start' }],
+    ['opens a short left swipe', -60, 0, { outcome: 'open', side: 'end' }],
+    ['opens a short right swipe', 50, 0, { outcome: 'open', side: 'start' }],
+    ['closes a tiny swipe', -20, 0, { outcome: 'close', side: null }],
+    ['closes when the finger is flicking back', -60, 0.7, { outcome: 'close', side: null }],
+    ['commits a fast flick past the action width', -ACTION_WIDTH, -1.2, { outcome: 'commit', side: 'end' }],
+    ['does not commit a fast flick that stops short of the action width', -50, -1.2, { outcome: 'open', side: 'end' }],
+    ['closes when released at rest', 0, 0, { outcome: 'close', side: null }],
+  ])('%s', (_name, offset, velocity, expected) => {
+    expect(resolveRelease({ offset, width, velocity })).toEqual(expected);
+  });
+});
+
+describe('wheelStep', () => {
+  const event = (deltaX, deltaY, timeStamp) => ({ deltaX, deltaY, timeStamp });
+
+  it('accumulates sideways travel in the direction of the fingers', () => {
+    let state = null;
+    for (let i = 0; i < 5; i += 1) state = wheelStep(state, event(6, 0, 1000 + i * 16));
+    expect(state).toMatchObject({ x: -30, axis: 'x' });
+  });
+
+  it('moves right when the fingers move right', () => {
+    let state = null;
+    for (let i = 0; i < 5; i += 1) state = wheelStep(state, event(-6, 1, 1000 + i * 16));
+    expect(state.x).toBe(30);
+    expect(state.axis).toBe('x');
+  });
+
+  it('locks to scrolling when the movement is vertical and never swipes', () => {
+    let state = null;
+    for (let i = 0; i < 5; i += 1) state = wheelStep(state, event(1, 12, 1000 + i * 16));
+    expect(state.axis).toBe('y');
+    state = wheelStep(state, event(40, 2, 1100));
+    expect(state).toMatchObject({ axis: 'y', x: 0 });
+  });
+
+  it('ignores events where vertical wins before the lock', () => {
+    const state = wheelStep(null, event(3, 9, 1000));
+    expect(state.x).toBe(0);
+  });
+
+  it('keeps following sideways even if single events tilt vertical once locked', () => {
+    let state = null;
+    for (let i = 0; i < 4; i += 1) state = wheelStep(state, event(8, 0, 1000 + i * 16));
+    state = wheelStep(state, event(2, 5, 1100));
+    expect(state).toMatchObject({ axis: 'x', x: -34 });
+  });
+
+  it('starts a fresh gesture after the idle gap', () => {
+    let state = null;
+    for (let i = 0; i < 5; i += 1) state = wheelStep(state, event(6, 0, 1000 + i * 16));
+    const next = wheelStep(state, event(2, 0, 1064 + WHEEL_IDLE_MS + 1));
+    expect(next).toMatchObject({ x: -2, axis: null, fresh: true });
+    expect(state.fresh).toBe(false);
+  });
+});
+
+describe('wheelGestureEnded', () => {
+  const state = { lastAt: 1000 };
+  it.each([
+    [1000 + WHEEL_IDLE_MS - 1, false],
+    [1000 + WHEEL_IDLE_MS, true],
+    [5000, true],
+  ])('at %i the gesture ended: %s', (now, expected) => {
+    expect(wheelGestureEnded(state, now)).toBe(expected);
+  });
+});
+
+describe('prefersReducedMotion', () => {
+  it('reads the media query', () => {
+    expect(prefersReducedMotion({ matchMedia: query => ({ matches: query.includes('reduce') }) })).toBe(true);
+    expect(prefersReducedMotion({ matchMedia: () => ({ matches: false }) })).toBe(false);
+  });
+
+  it('defaults to full motion without matchMedia', () => {
+    expect(prefersReducedMotion({})).toBe(false);
+    expect(prefersReducedMotion(undefined)).toBe(false);
+  });
+});
