@@ -175,10 +175,13 @@ export function canRetryTask({ info, failure, workerFailed = false }) {
 const firstText = text => cut(String(text || '').split('\n').map(line => plain(line.replace(/^#+\s*/, ''))).find(Boolean) || '', 160);
 const pluralFiles = count => (count === 1 ? '1 file' : `${count} files`);
 
-function keptNote({ leftover, result }) {
+// Only says what the data shows: a leftover worktree is listed because it holds work, and recorded changed
+// files are kept in the task's branch (or, with no worktree, in the shared folder). An empty or missing
+// answer proves nothing about a task that stopped, so it says nothing.
+function keptNote({ leftover, result, branch }) {
   if (leftover) return `Changes kept on branch ${leftover.branch}`;
-  if (result?.status !== 'ready') return '';
-  return result.files.length ? `${pluralFiles(result.files.length)} changed, kept in its thread` : 'No changes were kept';
+  if (result?.status !== 'ready' || !result.files.length) return '';
+  return `${pluralFiles(result.files.length)} changed, kept ${branch ? `on branch ${branch}` : 'in the shared folder'}`;
 }
 
 // One tile per task. `tasks` are the board's tasks (status, note, reply, steps), `control` the server run
@@ -200,7 +203,8 @@ export function buildResultTiles({ tasks, control, results = {}, workers = {}, f
     }
     if (task.outcome === 'failed' || info.state === 'failed' || failure) {
       const leftover = control?.leftovers?.find(item => item.task === index);
-      return { ...base, kind: 'failed', error: firstText(task.error || info.error || failure), kept: keptNote({ leftover, result }), canRetry: canRetryTask({ info, failure, workerFailed: task.outcome === 'failed' }) };
+      const kept = lookOnly ? '' : keptNote({ leftover, result, branch: info.branch });
+      return { ...base, kind: 'failed', error: firstText(task.error || info.error || failure), kept, canRetry: canRetryTask({ info, failure, workerFailed: task.outcome === 'failed' }) };
     }
     if (task.status === 'working' || task.status === 'blocked') {
       return { ...base, kind: 'running', elapsed: elapsedLabel(info.startedAt, now), note: task.note || '', steps: task.steps || 0 };
@@ -209,7 +213,7 @@ export function buildResultTiles({ tasks, control, results = {}, workers = {}, f
     const reply = task.reply || info.reply || '';
     if (lookOnly) return { ...base, kind: 'look', findings: extractFindings(reply) };
     if (result?.status === 'loading' && !result.files) return { ...base, kind: 'changes', view: 'loading' };
-    if (!files.length) return { ...base, kind: 'report', headline: firstText(reply) };
+    if (!files.length) return { ...base, kind: 'report', headline: firstText(reply), changes: result?.status === 'ready' ? 'none' : result?.status === 'error' ? 'unavailable' : '' };
     const small = isSmallChange({ fileCount: files.length, added: result.added, removed: result.removed });
     const picked = small ? result.lines : null;
     return {

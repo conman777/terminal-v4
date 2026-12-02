@@ -137,10 +137,10 @@ borders, no glow, no gradient, app tokens only.
 | --- | --- | --- |
 | Changes (map) | finished, changed files | "Where it changed": one block per file in a square, each as large as the lines it changed (green mostly added, red mostly removed; the smallest files fold into "+N more" past six blocks). Footer `+N −M · K files` and the merge state |
 | Changes (key lines) | the change is small: at most 3 files and under 40 changed lines | The most important changed lines with +/− colouring (real code before comments, imports and blank lines), `key lines` label, same footer |
-| Report | finished, no changed files | The first line of its reply and "No files changed" |
+| Report | finished, no recorded file changes | The first line of its reply and "No file changes recorded" ("Couldn't read its changes" when that request failed, "Finished" when it was never made: an empty answer is not proof that nothing changed) |
 | Look only | the run is look only | The first 3 findings (list items of the reply, else its first lines), the `look-only` label and "N findings · 0 edits" ("Report · 0 edits" when the reply has no list, since lines are not findings) |
 | Running | working or waiting on an approval | Dashed border, the member's label and elapsed time (from the run's `startedAt`), the activity note and step count the board already has |
-| Failed / Skipped | failed, stopped, timed out or skipped | The first line of the error and, when the data shows it, whether the work was kept: "Changes kept on branch …" (a `leftovers` entry), "N files changed, kept in its thread", or "No changes were kept" |
+| Failed / Skipped | failed, stopped, timed out or skipped | The first line of the error and, only when the data shows it, that the work was kept: "Changes kept on branch …" (a `leftovers` entry), or "N files changed, kept on branch …" / "kept in the shared folder" (recorded changed files and the task's `worktree` branch). It never says nothing was kept, since an empty or missing answer proves nothing about a task that stopped. A look-only task has nothing to keep and fetches nothing |
 | Up next | not started | Dashed border |
 
 Merge state in the footer is "✓ merged", "Not merged: <mergeNote>" (with **Merge again**) or "Merge pending".
@@ -162,7 +162,7 @@ there is no single diff range for several merged tasks and no known URL to previ
 Where the data comes from, with no new endpoint and no polling:
 
 - The run (`GET /api/orchestra/runs`, already refreshed every 10 seconds while running) gives each task's
-  `state`, `merge`, `mergeNote`, `error`, `startedAt` and `reply` (the last two are new in `control.tasks`;
+  `state`, `merge`, `mergeNote`, `error`, `startedAt`, `reply` and worktree `branch` (the last three are new in `control.tasks`;
   the worker's own snapshot wins when this device follows it) and `leftovers`.
 - **Changes** come from `GET /api/structured/sessions/{worker}/turn-changes`, fetched by
   `useOrchestraResults` (called in `TerminalPane` next to `useOrchestraTeam`, passed as `team.results`) once
@@ -175,7 +175,8 @@ Where the data comes from, with no new endpoint and no polling:
   asked against the **lead's folder**. The turn snapshots are tree objects in the repository's object store,
   which the lead's folder shares with every task worktree, so it still answers after a clean merge removed the
   worktree. If that request fails the tile keeps the map.
-- Elapsed time is computed when the board renders (it updates whenever the board does); a finished tile
+- Elapsed time is computed when the board renders (it updates whenever the board does) and has its own
+  non-shrinking span in the tile header, so a long agent label is clipped instead of it; a finished tile
   shows no duration because the run records only when a task started.
 
 ## Copying the thread's link

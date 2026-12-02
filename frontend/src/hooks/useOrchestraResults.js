@@ -4,7 +4,7 @@ import { isSmallChange, mergeTurnChanges, pickDiffLines } from '../utils/orchest
 
 const EMPTY = {};
 
-const wantsChanges = (task, sessionId, lookOnly) => Boolean(sessionId) && (task.state === 'failed' || (task.state === 'done' && !lookOnly));
+const wantsChanges = (task, sessionId, lookOnly) => Boolean(sessionId) && !lookOnly && (task.state === 'failed' || task.state === 'done');
 
 // The most-changed text file of a change: the one whose lines tell the story on a small tile.
 const biggestTextFile = files => files.filter(file => !file.binary).sort((a, b) => b.added + b.removed - (a.added + a.removed))[0];

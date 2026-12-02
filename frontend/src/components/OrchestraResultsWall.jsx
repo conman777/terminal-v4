@@ -7,6 +7,7 @@ import { WorkspacePanel } from './WorkspacePanel';
 import './OrchestraResultsWall.css';
 
 const DOT = { changes: 'done', report: 'done', look: 'done', running: 'running', failed: 'failed', skipped: 'waiting', waiting: 'waiting' };
+const REPORT_FOOT = { none: 'No file changes recorded', unavailable: 'Couldn\u2019t read its changes', '': 'Finished' };
 const SUM_UP_TEXT = 'Sum up what the team did, in a few lines.';
 
 const Delta = ({ added, removed }) => <><span className="orw-add">+{added.toLocaleString()}</span><span className="orw-del">−{removed.toLocaleString()}</span></>;
@@ -81,7 +82,7 @@ function Foot({ tile }) {
     const { count, listed } = tile.findings;
     return <div className="orw-foot"><span>{listed ? `${count} ${count === 1 ? 'finding' : 'findings'}` : 'Report'} · 0 edits</span></div>;
   }
-  if (tile.kind === 'report') return <div className="orw-foot"><span>No files changed</span></div>;
+  if (tile.kind === 'report') return <div className="orw-foot"><span>{REPORT_FOOT[tile.changes]}</span></div>;
   if (tile.kind === 'running') return <div className="orw-foot"><span>Working</span></div>;
   if (tile.kind === 'failed') return <div className="orw-foot"><span className="orw-bad">Failed</span></div>;
   if (tile.kind === 'skipped') return <div className="orw-foot"><span>Skipped</span></div>;
@@ -89,7 +90,6 @@ function Foot({ tile }) {
 }
 
 function Tile({ tile, selected, busy, workspacePath, onChoose, onOpenThread, onOpenDiff, onRetry, onMerge }) {
-  const meta = [tile.agent, tile.elapsed && (tile.kind === 'running' ? `${tile.elapsed}…` : tile.elapsed)].filter(Boolean).join(' · ');
   const canDiff = tile.kind === 'changes' && tile.range && workspacePath;
   const actions = [
     tile.canMerge && onMerge && { label: 'Merge again', name: `Merge task ${tile.number} again`, run: () => onMerge(tile.index), solid: true },
@@ -103,7 +103,10 @@ function Tile({ tile, selected, busy, workspacePath, onChoose, onOpenThread, onO
       <div className="orw-head">
         <span className={`orc-dot is-${DOT[tile.kind]}`} aria-hidden="true" />
         <b className="orw-title">{tile.title}</b>
-        {meta && <span className="orw-who">{meta}</span>}
+        {(tile.agent || tile.elapsed) && <span className="orw-who">
+          {tile.agent && <span className="orw-agent">{tile.agent}</span>}
+          {tile.elapsed && <span className="orw-time">{tile.agent ? '· ' : ''}{tile.elapsed}{tile.kind === 'running' ? '…' : ''}</span>}
+        </span>}
       </div>
       <div className="orw-vis"><Picture tile={tile} /></div>
       <Foot tile={tile} />

@@ -190,7 +190,13 @@ describe('buildResultTiles', () => {
 
   it('shows the reply of a finished task that changed nothing', () => {
     const [tile] = build([task(0, { reply: '**Checked** everything.\nAll fine.' })], [{}], { results: { 0: ready([]) } });
-    expect([tile.kind, tile.headline, tile.view]).toEqual(['report', 'Checked everything.', 'plain']);
+    expect([tile.kind, tile.headline, tile.view, tile.changes]).toEqual(['report', 'Checked everything.', 'plain', 'none']);
+  });
+
+  it('does not say a task changed nothing when its changes could not be read or were never asked for', () => {
+    const [unreadable] = build([task(0)], [{}], { results: { 0: { status: 'error' } } });
+    const [unasked] = build([task(0)], [{}]);
+    expect([unreadable.kind, unreadable.changes, unasked.kind, unasked.changes]).toEqual(['report', 'unavailable', 'report', '']);
   });
 
   it('draws a look-only task as its first findings and never as a change', () => {
@@ -216,12 +222,22 @@ describe('buildResultTiles', () => {
   it('draws a failed task with the first line of its error and what was kept', () => {
     const failed = task(0, { status: 'blocked', outcome: 'failed', error: 'Stopped: merge conflict in FEATURES.md\nmore detail' });
     const [kept] = build([failed], [{ state: 'failed' }], { control: { leftovers: [{ task: 0, id: 'w', path: '/p', branch: 'codex/task-1' }] } });
-    const [files] = build([failed], [{ state: 'failed' }], { results: { 0: ready([file('a', 1, 0), file('b', 1, 0)]) } });
-    const [none] = build([failed], [{ state: 'failed' }], { results: { 0: ready([]) } });
-    const [unknown] = build([failed], [{ state: 'failed' }]);
-    expect([kept.kind, kept.error, kept.kept, files.kept, none.kept, unknown.kept]).toEqual([
-      'failed', 'Stopped: merge conflict in FEATURES.md', 'Changes kept on branch codex/task-1', '2 files changed, kept in its thread', 'No changes were kept', '',
+    const [onBranch] = build([failed], [{ state: 'failed', branch: 'codex/task-1-x' }], { results: { 0: ready([file('a', 1, 0), file('b', 1, 0)]) } });
+    const [shared] = build([failed], [{ state: 'failed' }], { results: { 0: ready([file('a', 1, 0)]) } });
+    expect([kept.kind, kept.error, kept.kept, onBranch.kept, shared.kept]).toEqual([
+      'failed', 'Stopped: merge conflict in FEATURES.md', 'Changes kept on branch codex/task-1', '2 files changed, kept on branch codex/task-1-x', '1 file changed, kept in the shared folder',
     ]);
+  });
+
+  it('never says a failed task kept nothing, because an empty or missing answer proves nothing', () => {
+    const failed = task(0, { status: 'blocked', outcome: 'failed', error: 'Timed out' });
+    const tiles = [{ 0: ready([]) }, { 0: { status: 'error' } }, { 0: { status: 'loading' } }, {}].map(results => build([failed], [{ state: 'failed' }], { results })[0].kept);
+    expect(tiles).toEqual(['', '', '', '']);
+  });
+
+  it('keeps no work note on a failed look-only task, which has nothing to keep', () => {
+    const failed = task(0, { status: 'blocked', outcome: 'failed', error: 'Timed out' });
+    expect(build([failed], [{ state: 'failed' }], { control: { lookOnly: true, leftovers: [{ task: 0, id: 'w', path: '/p', branch: 'b' }] }, results: { 0: ready([file('a', 1, 0)]) } })[0].kept).toBe('');
   });
 
   it('offers a retry on a failed task but not on one that only waits for an earlier failure', () => {

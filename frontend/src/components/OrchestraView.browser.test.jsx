@@ -710,7 +710,7 @@ const wallFits = page => page.evaluate(() => {
   const wall = document.querySelector('.orw');
   const wallBox = wall.getBoundingClientRect();
   const tiles = [...wall.querySelectorAll('.orw-tile')];
-  const outside = [...wall.querySelectorAll('.orw-tile, .orw-summary, .orw-vis, .orw-head, .orw-foot, .orw-actions, .orw-block, .orw-lines > span, .orw-diff > span')].flatMap(node => {
+  const outside = [...wall.querySelectorAll('.orw-tile, .orw-summary, .orw-vis, .orw-head, .orw-title, .orw-who, .orw-agent, .orw-time, .orw-foot, .orw-actions, .orw-block, .orw-lines > span, .orw-diff > span')].flatMap(node => {
     const box = node.getBoundingClientRect();
     const tile = node.closest('.orw-tile')?.getBoundingClientRect();
     const bad = box.left < inner.left - 0.5 || box.right > inner.right + 0.5 || (tile && node !== node.closest('.orw-tile') && (box.right > tile.right + 0.5 || box.left < tile.left - 0.5 || box.bottom > tile.bottom + 0.5));
@@ -718,7 +718,14 @@ const wallFits = page => page.evaluate(() => {
   });
   const view = document.querySelector('.orchestra-view');
   const lefts = [...new Set(tiles.map(tile => Math.round(tile.getBoundingClientRect().left)))];
-  return { outside, columns: lefts.length, tiles: tiles.length, wallInside: wallBox.left >= inner.left - 0.5 && wallBox.right <= inner.right + 0.5,
+  const clippedTime = tiles.flatMap(tile => {
+    const time = tile.querySelector('.orw-time');
+    if (!time) return [];
+    const who = tile.querySelector('.orw-who').getBoundingClientRect();
+    const box = time.getBoundingClientRect();
+    return time.scrollWidth > time.clientWidth + 1 || box.right > who.right + 0.5 || box.width < 8 ? [time.textContent] : [];
+  });
+  return { outside, clippedTime, columns: lefts.length, tiles: tiles.length, wallInside: wallBox.left >= inner.left - 0.5 && wallBox.right <= inner.right + 0.5,
     sideways: view.scrollWidth > view.clientWidth + 1 || document.documentElement.scrollWidth > document.documentElement.clientWidth + 1 };
 });
 
@@ -726,7 +733,7 @@ describe('Orchestra results wall in a real browser', () => {
   it.each([['wall', 1100, 3], ['wall', 880, 3], ['wall', 640, 2], ['wall', 390, 1], ['wall', 360, 1], ['wallLook', 1100, 3], ['wallLook', 390, 1]])('%s at %ipx lays out %i columns and keeps everything inside', async (scenario, width, columns) => {
     const { context, page } = await open(scenario, width, { touch: width < 500 });
     try {
-      expect(await wallFits(page)).toEqual({ outside: [], columns, tiles: 6, wallInside: true, sideways: false });
+      expect(await wallFits(page)).toEqual({ outside: [], clippedTime: [], columns, tiles: 6, wallInside: true, sideways: false });
     } finally { await context.close(); }
   }, 60000);
 
@@ -737,7 +744,7 @@ describe('Orchestra results wall in a real browser', () => {
         const { context, page } = await open(scenario, width, { touch: width < 500, select });
         try {
           const result = await wallFits(page);
-          if (result.outside.length || !result.wallInside || result.sideways || result.tiles !== 6) overflowing.push({ scenario, select, width, ...result });
+          if (result.outside.length || result.clippedTime.length || !result.wallInside || result.sideways || result.tiles !== 6) overflowing.push({ scenario, select, width, ...result });
         } finally { await context.close(); }
       }
     }
@@ -757,9 +764,22 @@ describe('Orchestra results wall in a real browser', () => {
         { kind: 'changes', border: 'solid', glow: 'none', image: 'none', blocks: 0, lines: 3, foot: '+2−1· 1 file✓ merged' },
         { kind: 'running', border: 'dashed', glow: 'none', image: 'none', blocks: 0, lines: 0, foot: 'Working' },
         { kind: 'failed', border: 'solid', glow: 'none', image: 'none', blocks: 0, lines: 0, foot: 'Failed' },
-        { kind: 'report', border: 'solid', glow: 'none', image: 'none', blocks: 0, lines: 0, foot: 'No files changed' },
+        { kind: 'report', border: 'solid', glow: 'none', image: 'none', blocks: 0, lines: 0, foot: 'No file changes recorded' },
       ]);
     } finally { await context.close(); }
+  }, 60000);
+
+  it('shows the full elapsed time of a running task at every width, and the full agent label from 640px', async () => {
+    const seen = [];
+    const clippedAgents = [];
+    for (const width of [1100, 880, 640, 390, 360]) {
+      const { context, page } = await open('wall', width, { touch: width < 500 });
+      try {
+        seen.push(await page.locator('.orw-tile.is-running .orw-time').evaluate(node => [node.textContent, node.scrollWidth <= node.clientWidth + 1]));
+        if (width >= 640) clippedAgents.push(...await page.locator('.orw-agent').evaluateAll(nodes => nodes.filter(node => node.scrollWidth > node.clientWidth + 1).map(node => node.textContent)));
+      } finally { await context.close(); }
+    }
+    expect([seen, clippedAgents]).toEqual([Array(5).fill(['· 4m…', true]), []]);
   }, 60000);
 
   it('opens a task from its tile and tells the app which worker or task was chosen', async () => {

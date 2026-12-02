@@ -81,8 +81,8 @@ describe('OrchestraResultsWall tiles', () => {
   it('shows a running task with a dashed tile, its agent and elapsed time and the activity the board has', () => {
     render(view(mixed()));
     const running = tile('Measure idle CPU');
-    expect([running.classList.contains('is-running'), running.querySelector('.orw-who').textContent, running.querySelector('.orw-vis').textContent, running.querySelector('.orw-foot').textContent]).toEqual([
-      true, 'Codex · gpt-6-astra · 4m…', 'Running the app for 60 s12 steps so far', 'Working',
+    expect([running.classList.contains('is-running'), running.querySelector('.orw-agent').textContent, running.querySelector('.orw-time').textContent, running.querySelector('.orw-vis').textContent, running.querySelector('.orw-foot').textContent]).toEqual([
+      true, 'Codex · gpt-6-astra', '· 4m…', 'Running the app for 60 s12 steps so far', 'Working',
     ]);
   });
 
@@ -93,7 +93,14 @@ describe('OrchestraResultsWall tiles', () => {
 
   it('says what a finished task that changed nothing reported', () => {
     render(view(mixed()));
-    expect([tile('Audit slow startup').querySelector('.orw-vis').textContent, tile('Audit slow startup').querySelector('.orw-foot').textContent]).toEqual(['All fine.', 'No files changed']);
+    expect([tile('Audit slow startup').querySelector('.orw-vis').textContent, tile('Audit slow startup').querySelector('.orw-foot').textContent]).toEqual(['All fine.', 'No file changes recorded']);
+  });
+
+  it('says so when a finished task\'s changes could not be read, instead of claiming it changed nothing', () => {
+    const unreadable = mixed();
+    unreadable.results[5] = { status: 'error', sessionId: 'ss-5' };
+    render(view(unreadable));
+    expect(tile('Audit slow startup').querySelector('.orw-foot').textContent).toBe('Couldn\u2019t read its changes');
   });
 
   it('says a finished task is reading its changes before they arrive', () => {

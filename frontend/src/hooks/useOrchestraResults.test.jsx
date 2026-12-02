@@ -89,8 +89,8 @@ describe('useOrchestraResults', () => {
     expect(changesCalls()).toEqual(['/api/structured/sessions/ss-a/turn-changes']);
   });
 
-  it('fetches nothing for a look-only run, a task without a worker, or when there is no run', async () => {
-    const lookOnly = run({ lookOnly: true });
+  it('fetches nothing for a look-only run (finished or failed), a task without a worker, or when there is no run', async () => {
+    const lookOnly = run({ lookOnly: true, tasks: [done, { state: 'failed', merge: 'pending' }] });
     const noWorker = run({ workers: {} });
     const off = run({ tasks: [] });
     await act(async () => {});
