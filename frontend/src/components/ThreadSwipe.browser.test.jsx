@@ -97,7 +97,7 @@ async function touchDrag(page, from, to, { steps = 12, stepMs = 22, release = tr
 }
 
 describe('thread row swipe in a real browser', () => {
-  it('phone 360: a long touch swipe slides the row out, closes the gap smoothly, archives once and Undo restores it in place', async () => {
+  it('touch 360px: a long touch swipe slides the row out, closes the gap smoothly, archives once and Undo restores it in place', async () => {
     const context = await browser.newContext({ viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true });
     try {
       const page = await openPage(context, '#narrow');
@@ -137,7 +137,7 @@ describe('thread row swipe in a real browser', () => {
     } finally { await context.close(); }
   }, 60000);
 
-  it('phone 360: a short swipe stays open with a tappable action, and tapping elsewhere closes it', async () => {
+  it('touch 360px: a short swipe stays open with a tappable action, and tapping elsewhere closes it', async () => {
     const context = await browser.newContext({ viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true });
     try {
       const page = await openPage(context, '#narrow');
@@ -160,7 +160,7 @@ describe('thread row swipe in a real browser', () => {
     } finally { await context.close(); }
   }, 60000);
 
-  it('phone 360: a right swipe pins, a vertical drag does nothing, a running thread springs back with a notice', async () => {
+  it('touch 360px: a right swipe pins, a vertical drag does nothing, a running thread springs back with a notice', async () => {
     const context = await browser.newContext({ viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true });
     try {
       const page = await openPage(context, '#narrow');
@@ -184,7 +184,7 @@ describe('thread row swipe in a real browser', () => {
     } finally { await context.close(); }
   }, 60000);
 
-  it('phone 360: pointercancel leaves no transform, no action and no duplicate row', async () => {
+  it('touch 360px: pointercancel leaves no transform, no action and no duplicate row', async () => {
     const context = await browser.newContext({ viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true });
     try {
       const page = await openPage(context, '#narrow');

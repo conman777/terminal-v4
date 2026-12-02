@@ -197,9 +197,10 @@ describe('swiping next to native drag', () => {
     pointer(select, 'pointermove', 200);
     const mid = fireEvent.dragStart(rowOf(select));
     const draggableMid = rowOf(select).getAttribute('draggable');
+    pointer(select, 'pointermove', 170);
     pointer(select, 'pointerup', 170);
     const open = fireEvent.dragStart(rowOf(select));
-    expect({ mid, open, draggableMid, draggableOpen: rowOf(select).getAttribute('draggable'), starts: dnd.onDragStart.mock.calls.length }).toEqual({ mid: false, open: false, draggableMid: null, draggableOpen: null, starts: 0 });
+    expect({ mid, open, draggableMid, draggableOpen: rowOf(select).getAttribute('draggable'), starts: dnd.onDragStart.mock.calls.length, phase: shellOf(select).dataset.phase }).toEqual({ mid: false, open: false, draggableMid: null, draggableOpen: null, starts: 0, phase: 'open' });
   });
 
   it('lets a plain drag-start through when nothing is swiping', () => {
@@ -214,6 +215,44 @@ describe('swiping next to native drag', () => {
     renderItem({ reorder: dnd });
     drag(selectButton(), SHORT_LEFT);
     expect(dnd.onDragEnd).toHaveBeenCalled();
+  });
+});
+
+describe('teardown leaves nothing behind', () => {
+  const wait = ms => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
+
+  it('does not swallow the next tap after swiping an open row closed', async () => {
+    const { onSelect } = renderItem();
+    drag(selectButton(), SHORT_LEFT);
+    drag(selectButton(), [100, 120, 160, 200, 240]);
+    await waitFor(() => expect(shellOf(selectButton()).dataset.phase).toBe('idle'));
+    await wait(400);
+    fireEvent.click(selectButton());
+    expect(onSelect).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the action and stays swiping when a new swipe starts while the row is still closing', async () => {
+    renderItem();
+    drag(selectButton(), [250, 230, 215]);
+    expect(shellOf(selectButton()).dataset.phase).toBe('closing');
+    pointer(selectButton(), 'pointerdown', 250);
+    pointer(selectButton(), 'pointermove', 230);
+    pointer(selectButton(), 'pointermove', 190);
+    await wait(320);
+    expect({ phase: shellOf(selectButton()).dataset.phase, action: Boolean(screen.queryByRole('button', { name: 'Archive' })), draggable: rowOf(selectButton()).getAttribute('draggable') }).toEqual({ phase: 'swiping', action: true, draggable: null });
+    pointer(selectButton(), 'pointerup', 150);
+    expect(shellOf(selectButton()).dataset.phase).toBe('open');
+  });
+
+  it('selects the thread on the next click after a window blur mid-swipe', async () => {
+    const { onSelect } = renderItem();
+    pointer(selectButton(), 'pointerdown', 250);
+    pointer(selectButton(), 'pointermove', 230);
+    pointer(selectButton(), 'pointermove', 190);
+    fireEvent.blur(window);
+    await waitFor(() => expect(shellOf(selectButton()).dataset.phase).toBe('idle'));
+    fireEvent.click(selectButton());
+    expect(onSelect).toHaveBeenCalledTimes(1);
   });
 });
 

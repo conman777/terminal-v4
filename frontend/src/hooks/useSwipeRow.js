@@ -98,6 +98,18 @@ export function useSwipeRow({ enabled = true, canEnd = true, canStart = true, en
     return id;
   };
   const clearTimers = () => { g.timers.forEach(clearTimeout); g.timers.clear(); };
+  const cancelSettle = () => { if (g.settleTimer) { clearTimeout(g.settleTimer); g.timers.delete(g.settleTimer); g.settleTimer = null; } };
+
+  // One teardown for every way an interaction can stop. A real release may still be followed by a click, so it
+  // keeps swallowing clicks for a moment; a cancel, blur or reset is not, so the next click goes through.
+  const endInteraction = ({ release = false } = {}) => {
+    g.gesture = null;
+    g.wheel = null;
+    g.wheelSwiping = false;
+    clearTimeout(g.wheelTimer);
+    g.tapOnOpenUntil = 0;
+    g.swallowClick = release ? Date.now() + 350 : 0;
+  };
 
   const paint = (offset, animated) => {
     const row = rowOf();
@@ -116,6 +128,7 @@ export function useSwipeRow({ enabled = true, canEnd = true, canStart = true, en
 
   const settleTo = useCallback((side, done) => {
     const reduced = prefersReducedMotion();
+    cancelSettle();
     g.rest = side;
     setArmedFlag(false);
     paint(sideOffset(side), !reduced);
@@ -128,20 +141,18 @@ export function useSwipeRow({ enabled = true, canEnd = true, canStart = true, en
     if (side) { setSide(side); setPhase('open'); claimOpenRow(stableClose.current); finish(); return; }
     releaseOpenRow(stableClose.current);
     setPhase('closing');
-    if (reduced) finish(); else later(finish, 210);
+    if (reduced) finish(); else g.settleTimer = later(finish, 210);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  closeRef.current = () => { g.gesture = null; g.wheel = null; settleTo(null); };
+  closeRef.current = () => { endInteraction({ release: true }); settleTo(null); };
 
   const reset = useCallback(() => {
     clearTimers();
-    g.gesture = null;
-    g.wheel = null;
+    g.settleTimer = null;
+    endInteraction();
     g.rest = null;
     g.armed = false;
     g.engaged = false;
-    g.wheelSwiping = false;
-    clearTimeout(g.wheelTimer);
     const shell = shellRef.current;
     const row = rowOf();
     if (row) { row.style.transform = ''; row.style.transition = ''; row.style.willChange = ''; }
@@ -245,6 +256,8 @@ export function useSwipeRow({ enabled = true, canEnd = true, canStart = true, en
     const shell = shellRef.current;
     const row = rowOf();
     g.width = shell?.getBoundingClientRect().width || shell?.offsetWidth || FALLBACK_WIDTH;
+    cancelSettle();
+    g.tapOnOpenUntil = 0;
     g.base = sideOffset(g.rest);
     g.engaged = true;
     if (row) row.style.willChange = 'transform';
@@ -345,14 +358,14 @@ export function useSwipeRow({ enabled = true, canEnd = true, canStart = true, en
         event.preventDefault();
         event.stopPropagation();
       }
-      g.gesture = null;
+      if (g.gesture && g.gesture.axis !== 'x') g.gesture = null;
     };
 
     const onClickCapture = event => {
       if (event.target.closest?.('.threads-swipe-action')) return;
       const swallow = g.swallowClick === Infinity || Date.now() < g.swallowClick;
-      const tapOnOpen = g.tapOnOpen;
-      g.tapOnOpen = false;
+      const tapOnOpen = Date.now() < g.tapOnOpenUntil;
+      g.tapOnOpenUntil = 0;
       if (!swallow && !tapOnOpen) return;
       event.preventDefault();
       event.stopPropagation();
@@ -362,7 +375,7 @@ export function useSwipeRow({ enabled = true, canEnd = true, canStart = true, en
     const onDocumentPointerDown = event => {
       if (live.current.phase !== 'open') return;
       if (!shell.contains(event.target)) { closeRef.current(); return; }
-      if (!event.target.closest?.('.threads-swipe-action')) g.tapOnOpen = true;
+      if (!event.target.closest?.('.threads-swipe-action')) g.tapOnOpenUntil = Date.now() + 600;
     };
 
     const onKeyDown = event => {
@@ -371,10 +384,7 @@ export function useSwipeRow({ enabled = true, canEnd = true, canStart = true, en
 
     const interrupt = () => {
       if (live.current.phase !== 'swiping' && !g.gesture) return;
-      g.gesture = null;
-      g.wheel = null;
-      g.wheelSwiping = false;
-      clearTimeout(g.wheelTimer);
+      endInteraction();
       settleTo(g.rest);
     };
 
