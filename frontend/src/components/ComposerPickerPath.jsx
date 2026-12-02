@@ -90,7 +90,11 @@ export function ComposerPickerPathBody({ options, value, pathEntry, action, onPi
   const shown = pathMode && state.lookup ? state : null;
   const fresh = shown !== null && state.typed === cleaned;
 
-  useEffect(() => { input.current?.focus(); }, []);
+  useEffect(() => {
+    // On touch screens focusing would raise the keyboard over the project list every time.
+    if (window.matchMedia?.('(pointer: coarse)').matches) return;
+    input.current?.focus();
+  }, []);
 
   const pathRows = useMemo(
     () => (shown ? buildPathRows({ lookup: shown.lookup, typed: shown.typed, home: shown.home, projects: options }) : []),

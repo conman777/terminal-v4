@@ -60,6 +60,17 @@ describe('ComposerPicker path entry', () => {
     expect(apiFetchMock).not.toHaveBeenCalled();
   });
 
+  it('leaves the box unfocused on touch screens so the keyboard does not cover the list', () => {
+    const original = window.matchMedia;
+    window.matchMedia = query => ({ matches: query === '(pointer: coarse)', media: query, addEventListener() {}, removeEventListener() {} });
+    try {
+      const { box } = setup();
+      expect(box).not.toHaveFocus();
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
   it('filters the project rows by name or path for plain text', () => {
     const { box } = setup();
     type(box, 'docu');
