@@ -8,6 +8,9 @@ import { MachineTag } from './AppCards';
 import { isDefaultBranch, threadNeedsUser } from '../utils/appCards';
 import { isStructuredSessionId } from '../utils/structuredSessions';
 import { useThreadLinkCopy } from '../hooks/useThreadLinkCopy';
+import { useSwipeRow } from '../hooks/useSwipeRow';
+import ThreadSwipeActions from './ThreadSwipeActions';
+import { STOP_FIRST_NOTICE, threadSwipeEnd } from '../utils/threadSwipe';
 
 function formatRelativeTime(isoString) {
   if (!isoString) return '';
@@ -45,6 +48,7 @@ export default function ThreadsSessionItem({
   onItemRef,
   reorder = null,
   onShowRelated,
+  onNotice,
   cardLayout = false,
   machineName = '',
   machineColor = '',
@@ -161,6 +165,31 @@ export default function ThreadsSessionItem({
   };
 
   const folderPath = session.thread?.projectPath || session.cwd || '';
+  const { canSettle, kind: endKind, label: endLabel, handler: endHandler } = threadSwipeEnd(session, { onArchive, onUnarchive, onUpdateThreadMetadata });
+  const startHandler = isPinned ? onUnpin : onPin;
+  const swipeAction = (label, call) => runAction(label, async () => {
+    const result = await call();
+    return result === false ? { ok: false, error: new Error('Try again.') } : result;
+  });
+  const commitSwipe = side => {
+    if (side === 'start') return swipeAction(isPinned ? 'Unpin' : 'Pin', () => startHandler(session.id));
+    if (endKind === 'archive') return swipeAction('Archive', () => onArchive(session.id, { via: 'swipe' }));
+    if (endKind === 'unarchive') return swipeAction('Unarchive', () => onUnarchive(session.id));
+    return swipeAction('Settle thread', () => onUpdateThreadMetadata(session.id, { settled: true })).then(ok => {
+      if (ok) onNotice?.({ message: 'Thread settled', actionLabel: 'Undo', onAction: () => onUpdateThreadMetadata(session.id, { settled: false }) });
+      return ok;
+    });
+  };
+  const swipe = useSwipeRow({
+    enabled: !isEditing && !contextMenu && !pendingAction,
+    canEnd: Boolean(endHandler),
+    canStart: Boolean(startHandler),
+    endBlocked: resolvedIsBusy && endKind !== 'unarchive',
+    resetKey: `${session.id}|${isArchived}|${isPinned}|${lifecycle?.settled === true}`,
+    onSwipeStart: () => reorder?.onDragEnd?.(),
+    onBlocked: () => onNotice?.(STOP_FIRST_NOTICE),
+    onCommit: commitSwipe,
+  });
   const settleBlockedReason = !isArchived && lifecycle?.requiresAttention !== true ? settlementUnavailableReason(session) : null;
   const navigationItems = [
     ...(onShowRelated ? [{ label: 'Related threads', action: () => onShowRelated(session.id) }] : []),
@@ -178,8 +207,7 @@ export default function ThreadsSessionItem({
           ...snoozeChoices().map(choice => ({ label: choice.label, action: () => onUpdateThreadMetadata(session.id, { snoozeForSeconds: choice.seconds }) })),
           { label: 'Snooze for custom time…', action: () => { const seconds = promptCustomSnoozeSeconds(); return seconds === null ? undefined : onUpdateThreadMetadata(session.id, { snoozeForSeconds: seconds }); } },
         ]) : []),
-    ...(onUpdateThreadMetadata && session.runtime === 'v4' && !isArchived && lifecycle?.settlementSupported === true
-      && (lifecycle.settled || lifecycle.canSettle === true) && lifecycle.requiresAttention === false
+    ...(canSettle
       ? [{ label: lifecycle.settled ? 'Un-settle thread' : 'Settle thread', action: () => onUpdateThreadMetadata(session.id, { settled: !lifecycle.settled }) }] : []),
     ...(settleBlockedReason ? [{ label: 'Settling unavailable', disabled: true, title: settleBlockedReason }] : []),
     ...(onMarkUnread && !hasActivity ? [{ label: 'Mark as unread', action: () => onMarkUnread(session.id) }] : []),
@@ -191,10 +219,11 @@ export default function ThreadsSessionItem({
   ];
 
   return (
+    <div ref={swipe.shellRef} className="threads-swipe" data-phase={swipe.phase} data-armed={swipe.armed || undefined} data-shake={swipe.shake || undefined}>
     <div
       ref={onItemRef}
       className={`threads-session-item threads-card${isActive ? ' active' : ''}${isArchived ? ' archived' : ''}${reorder?.dragging ? ' thread-reorder-dragging' : ''}${reorder?.dropMark ? ` thread-reorder-over-${reorder.dropMark}` : ''}`}
-      draggable={reorder?.draggable && !isEditing ? true : undefined}
+      draggable={reorder?.draggable && !isEditing && swipe.phase === 'idle' ? true : undefined}
       data-thread-id={session.id}
       onDragStart={reorder?.draggable ? event => reorder.onDragStart(event) : undefined}
       onDragOver={reorder?.draggable ? event => reorder.onDragOver(event) : undefined}
@@ -305,6 +334,7 @@ export default function ThreadsSessionItem({
           <path d="m16 3 5 5-4 1-3 5v4l-3-3-6 6 6-6-3-3h4l5-3z" />
         </svg>}
       </div>}
+      {swipe.phase !== 'idle' && swipe.side && <ThreadSwipeActions side={swipe.side} endLabel={endHandler ? endLabel : null} startLabel={startHandler ? (isPinned ? 'Unpin' : 'Pin') : null} onActivate={swipe.activate} />}
       {contextMenu && createPortal(
         <div
           ref={menuRef}
@@ -329,6 +359,7 @@ export default function ThreadsSessionItem({
           }}>{item.label}</button>)}
         </div>, document.body
       )}
+    </div>
     </div>
   );
 }

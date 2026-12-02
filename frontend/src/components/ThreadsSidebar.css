@@ -192,7 +192,7 @@
 
 /* Thread list */
 .pro-sidebar.threads-sidebar .pro-sidebar-tree {
-  flex: 1; min-height: 0; overflow: auto; padding: 0 8px 12px;
+  flex: 1; min-height: 0; overflow: auto; overscroll-behavior-x: contain; padding: 0 8px 12px;
   scrollbar-width: thin; scrollbar-color: var(--border-default) transparent;
 }
 .pro-sidebar.threads-sidebar .pro-tree-section { display: grid; gap: 4px; margin-bottom: 8px; }
@@ -351,8 +351,6 @@ aside.pro-sidebar.threads-sidebar.collapsed .pro-sidebar-rail { display: flex; f
 @media (prefers-reduced-motion: reduce) {
   .pro-sidebar.threads-sidebar .threads-session-indicator.busy svg { animation: none; }
 }
-.threads-undo { position: absolute; bottom: 56px; left: 12px; right: 12px; z-index: 30; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border: 1px solid var(--border-default); border-radius: 10px; background: var(--bg-elevated); box-shadow: var(--shadow-md); color: var(--text-primary); font: 13px/1.4 var(--font-ui); }
-.threads-undo button { padding: 3px 10px; border: 0; border-radius: 6px; background: var(--accent-fill); color: var(--accent-fill-foreground); font: 12px var(--font-ui); cursor: pointer; }
 .threads-sidebar { position: relative; }
 
 .pro-sidebar.threads-sidebar .threads-history-results { display: grid; gap: 4px; padding-bottom: 8px; }
@@ -379,3 +377,4 @@ aside.pro-sidebar.threads-sidebar.collapsed .pro-sidebar-rail { display: flex; f
 }
 .pro-sidebar.threads-sidebar .threads-empty-start-button:hover { background: var(--accent-fill-hover, var(--accent-fill, var(--accent-primary))); }
 .pro-sidebar.threads-sidebar .threads-empty-start-button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+

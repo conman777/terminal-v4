@@ -1,0 +1,33 @@
+/* Shared by the desktop sidebar rows and the phone drawer rows. */
+.threads-undo { position: absolute; bottom: 56px; left: 12px; right: 12px; z-index: 30; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border: 1px solid var(--border-default); border-radius: 10px; background: var(--bg-elevated); box-shadow: var(--shadow-md); color: var(--text-primary); font: 13px/1.4 var(--font-ui); }
+.threads-undo button { padding: 3px 10px; border: 0; border-radius: 6px; background: var(--accent-fill); color: var(--accent-fill-foreground); font: 12px var(--font-ui); cursor: pointer; }
+/* Swipe a thread row: left reveals Archive/Settle, right reveals Pin. Only transform moves; actions exist only while the row is offset. */
+.pro-sidebar.threads-sidebar .threads-swipe { position: relative; min-width: 0; touch-action: pan-y; overscroll-behavior-x: contain; }
+.mobile-drawer-modern.mobile-ui .threads-swipe { position: relative; min-width: 0; overscroll-behavior-x: contain; }
+.mobile-drawer-modern.mobile-ui .threads-swipe > .md-thread-row-main { position: relative; }
+:is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe:not([data-phase=idle]) { overflow: hidden; border-radius: 8px; -webkit-user-select: none; user-select: none; }
+:is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe-action { position: absolute; top: 0; bottom: 0; box-sizing: border-box; width: 100%; display: flex; align-items: stretch; }
+:is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe-action-end { left: 100%; justify-content: flex-start; border-left: 1px solid var(--border-default); background: var(--bg-hover); }
+:is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe-action-start { right: 100%; justify-content: flex-end; border-right: 1px solid var(--border-default); background: var(--bg-elevated); }
+:is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe-action button {
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 88px; gap: 6px; box-sizing: border-box; width: 88px; min-height: 0; padding: 0;
+  border: 0; border-radius: 0; background: transparent; color: var(--text-secondary); font: 500 12px var(--font-ui); cursor: pointer;
+}
+:is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe-action button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
+:is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe[data-armed=true] .threads-swipe-action { background: var(--bg-active); }
+:is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe[data-armed=true] .threads-swipe-action button { color: var(--text-primary); }
+:is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe[data-shake=true] :is(.threads-session-item, .md-thread-row-main) { animation: threads-swipe-shake 360ms cubic-bezier(.36, .07, .19, .97); }
+@keyframes threads-swipe-shake { 20%, 80% { transform: translateX(-3px); } 40%, 60% { transform: translateX(6px); } 30%, 70% { transform: translateX(-6px); } 50% { transform: translateX(5px); } }
+@keyframes threads-notice-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.threads-undo { animation: threads-notice-in 180ms cubic-bezier(.2, .8, .2, 1); }
+@media (prefers-reduced-motion: reduce) {
+  :is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe, :is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe :is(.threads-session-item, .md-thread-row-main) { transition: none !important; animation: none !important; }
+  .threads-undo { animation: none; }
+}
+
+/* Phone drawer: the toast sits above the footer and the home indicator, inside the drawer. */
+.mobile-drawer-modern.mobile-ui .threads-undo { bottom: calc(64px + env(safe-area-inset-bottom, 0px)); left: 10px; right: 10px; z-index: 5; }
+.mobile-drawer-modern.mobile-ui .threads-undo button { min-width: 44px; min-height: 44px; font-size: 13px; }
+.mobile-drawer-modern.mobile-ui .md-archived-row { display: flex; flex-direction: column; min-width: 0; touch-action: pan-y; }
+.mobile-drawer-modern.mobile-ui .md-archived-row > .md-thread-row-main > .mobile-drawer-thread-item-modern { flex: 1; min-width: 0; }
+.mobile-drawer-modern.mobile-ui .md-archived-row > .md-thread-row-main { display: flex; min-width: 0; }

@@ -1,5 +1,5 @@
 import { getActiveEnvironment, getEnvironmentSignal, subscribeEnvironment } from '../utils/remoteEnvironments';
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { getSessionDisplayInfo } from '../utils/sessionDisplay';
 import { downloadProjectArchive } from '../utils/projectArchiveDownload';
@@ -22,6 +22,8 @@ import './MobileUI.css';
 import './ThreadRelations.css';
 import { IdeasBulbIcon } from './OrchestraIdeasButton';
 import { HistoryNoticeLine } from './HistoryNoticeLine';
+import MobileSwipeRow from './MobileSwipeRow';
+import ThreadNotice from './ThreadNotice';
 
 function formatRelativeTime(timestamp) {
   if (!timestamp) return null;
@@ -218,6 +220,10 @@ export function MobileDrawer({
   sessionLoadError = false,
   sessionsLoading = false,
   onUnarchiveSession,
+  onPinSession,
+  onUnpinSession,
+  onArchiveSession,
+  onUpdateThreadMetadata,
   activeSessionId,
   sessionActivity,
   onSelectSession,
@@ -237,6 +243,8 @@ export function MobileDrawer({
   const [moveAnnouncement, setMoveAnnouncement] = useState('');
   const [restorePendingId, setRestorePendingId] = useState(null);
   const [restoreError, setRestoreError] = useState(null);
+  const [notice, setNotice] = useState(null);
+  const dismissNotice = useCallback(() => setNotice(null), []);
   const [archivedExpanded, setArchivedExpanded] = useState(false);
   const [searchArchivedExpanded, setSearchArchivedExpanded] = useState(true);
   const overlayRef = useRef(null);
@@ -409,12 +417,13 @@ export function MobileDrawer({
       restoreRequestRef.current = null;
       setRestorePendingId(null);
       setRestoreError(null);
+      setNotice(null);
       setMoreOpen(false);
     }
   }, [isOpen]);
 
   const restoreArchived = async sessionId => {
-    if (!isOpen || restoreRequestRef.current || !onUnarchiveSession || !archivedSessions.some(session => session.id === sessionId && session.thread?.archived)) return;
+    if (!isOpen || restoreRequestRef.current || !onUnarchiveSession || !archivedSessions.some(session => session.id === sessionId && session.thread?.archived)) return false;
     const request = { auth: captureAuthScope(), environment: getEnvironmentSignal() };
     const opener = document.activeElement;
     restoreRequestRef.current = request;
@@ -423,8 +432,10 @@ export function MobileDrawer({
     try {
       const result = await onUnarchiveSession(sessionId);
       if (result?.ok === false) throw result.error || new Error('Try again.');
+      return true;
     } catch (failure) {
       if (restoreRequestRef.current === request && !request.environment.aborted && isAuthScopeCurrent(request.auth)) setRestoreError({ sessionId, message: `Could not restore thread. ${failure?.message || 'Try again.'}` });
+      return false;
     } finally {
       if (restoreRequestRef.current === request) {
         restoreRequestRef.current = null;
@@ -610,8 +621,18 @@ export function MobileDrawer({
           const git = gitPath ? gitDetails[gitPath] : null;
           const machine = threadMachine(session, environment, homeName);
           const branch = branches?.[session.cwd] ?? branches?.[session.thread?.projectPath] ?? null;
-          return <div key={session.id} className={`md-thread-row${armed ? ' thread-reorder-armed thread-reorder-active' : ''}${mark ? ` thread-reorder-over-${mark}` : ''}`} data-reorder-id={session.id} {...(canReorder ? touchReorder.bind(session.id, siblings) : {})}>
-            <div className="md-thread-row-main"><button ref={node => {
+          return <MobileSwipeRow
+            key={session.id}
+            session={session}
+            isBusy={isBusy}
+            enabled={!armed && !restorePendingId}
+            className={`md-thread-row${armed ? ' thread-reorder-armed thread-reorder-active' : ''}${mark ? ` thread-reorder-over-${mark}` : ''}`}
+            rowProps={{ 'data-reorder-id': session.id, ...(canReorder ? touchReorder.bind(session.id, siblings) : {}) }}
+            onPin={onPinSession} onUnpin={onUnpinSession} onArchive={onArchiveSession} onUnarchive={onUnarchiveSession} onUpdateThreadMetadata={onUpdateThreadMetadata}
+            onNotice={setNotice}
+            onSwipeStart={touchReorder.disarm}
+            main={<>
+            <button ref={node => {
             const previous = threadNodesRef.current.get(session.id);
             if (node) threadNodesRef.current.set(session.id, node);
             else {
@@ -640,14 +661,14 @@ export function MobileDrawer({
           </button>
             <button type="button" className="md-thread-related" aria-label="Thread options" aria-describedby={`md-thread-title-${session.id}`} aria-expanded={armed} onClick={() => (armed ? touchReorder.disarm() : touchReorder.arm(session.id))}>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.5" /><circle cx="12" cy="12" r="1.5" /><circle cx="19" cy="12" r="1.5" /></svg>
-            </button></div>
-            {armed && <div className="thread-reorder-bar" role="group" aria-label={`Organize ${title}`}>
+            </button></>}
+            below={armed && <div className="thread-reorder-bar" role="group" aria-label={`Organize ${title}`}>
               {up && <button type="button" onClick={() => commitMove(session, key, up.targetId, up.after)}>Move up</button>}
               {down && <button type="button" onClick={() => commitMove(session, key, down.targetId, down.after)}>Move down</button>}
               <button type="button" onClick={() => { touchReorder.disarm(); setRelatedFor(session.id); }}>Related threads</button>
               <button type="button" onClick={touchReorder.disarm}>Done</button>
             </div>}
-          </div>;
+          />;
         })}
       </div>
     </AppCard>
@@ -658,6 +679,7 @@ export function MobileDrawer({
     if (!isOpen) return;
     const touch = event.touches?.[0];
     if (!touch) return;
+    if (event.target.closest?.('.threads-swipe[data-swipeable]')) { drawerSwipeRef.current = null; return; }
     drawerSwipeRef.current = { x: touch.clientX, y: touch.clientY, startedAt: Date.now() };
   };
 
@@ -858,13 +880,19 @@ export function MobileDrawer({
                 </button>
                 {showArchivedThreads && visibleArchived.map(session => {
                   const title = getSessionDisplayInfo(session, 'Thread').primaryLabel;
-                  return <div key={session.id}>
-                    <button type="button" className="mobile-drawer-thread-item-modern" aria-label={`Restore ${title}`} disabled={Boolean(restorePendingId) || !onUnarchiveSession} onClick={() => restoreArchived(session.id)}>
+                  return <MobileSwipeRow
+                    key={session.id}
+                    session={session}
+                    className="md-archived-row"
+                    allowPin={false}
+                    enabled={!restorePendingId}
+                    onUnarchive={onUnarchiveSession ? restoreArchived : undefined}
+                    main={<button type="button" className="mobile-drawer-thread-item-modern" aria-label={`Restore ${title}`} disabled={Boolean(restorePendingId) || !onUnarchiveSession} onClick={() => restoreArchived(session.id)}>
                       <span className="thread-item-main-modern"><span className="thread-item-title-modern">{title}</span></span>
                       <span className="thread-item-meta-modern">{restorePendingId === session.id ? 'Restoring…' : 'Restore'}</span>
-                    </button>
-                    {restoreError?.sessionId === session.id && <p role="alert">{restoreError.message}</p>}
-                  </div>;
+                    </button>}
+                    below={restoreError?.sessionId === session.id && <p role="alert">{restoreError.message}</p>}
+                  />;
                 })}
               </section>}
             </div>
@@ -1071,6 +1099,7 @@ export function MobileDrawer({
             </button>
           </div>
         </div>
+        <ThreadNotice notice={notice} onDismiss={dismissNotice} />
       </div>
       {relatedFor && allKnownSessions.some(session => session.id === relatedFor) && <ThreadLineageDialog
         session={allKnownSessions.find(session => session.id === relatedFor)}
