@@ -1,7 +1,7 @@
 # Thread list gestures
 
-Rows in the desktop thread list (`ThreadsSidebar` / `ThreadsSessionItem`) can be swiped. Frontend only.
-Every swipe action is also in the row's "⋯" menu, so no action depends on the gesture.
+Rows in the desktop thread list (`ThreadsSidebar` / `ThreadsSessionItem`) and in the phone drawer (`MobileDrawer`, 768 px and below) can be swiped. Frontend only.
+Every swipe action is also available without the gesture (the row's "⋯" menu on desktop; the header menu and the archived list's Restore button on phones), so no action depends on it.
 
 ## Swipe
 
@@ -35,8 +35,35 @@ different thread or its archived, pinned or settled state changes.
 ## Code
 
 `hooks/useSwipeRow.js` (gesture logic and pure helpers `lockAxis`, `rubberBand`, `resolveRelease`,
-`wheelStep`), `components/ThreadSwipeActions.jsx`, `components/ThreadNotice.jsx` (the shared sidebar toast).
+`wheelStep`), `components/ThreadSwipeActions.jsx`, `components/ThreadNotice.jsx` (the shared toast),
+`utils/threadSwipe.js` (which end action a row offers: Archive, Settle or Unarchive).
 Motion is `transform: translateX` only, with `will-change` set only while swiping, and nothing slides under
 `prefers-reduced-motion`.
 
-The phone drawer (`MobileDrawer`, used at 768 px and below) has its own rows and does not have this gesture yet.
+## Phone drawer
+
+`MobileDrawer` rows (`MobileSwipeRow.jsx`) reuse `useSwipeRow`, `ThreadSwipeActions` and `ThreadNotice`, so the
+actions, thresholds, motion and toast text are the same as on desktop. `MobileHeader` passes the pin, archive and
+metadata handlers down; rows without a handler for a side simply do not swipe that way. Differences:
+
+- **Archived rows** (the "Archived threads" list) swipe left to **Unarchive** (same call as the Restore button). No pin.
+- **Toast** sits inside the drawer, above the footer and `env(safe-area-inset-bottom)`, with a 44 px Undo button.
+  It is cleared when the drawer closes. A failed action shows "Could not archive thread. ..." in the same toast and the row slides back.
+- **Haptics**: crossing the commit threshold calls `navigator.vibrate(10)` once where it exists. iOS Safari has no
+  `vibrate`, so it is silent there.
+- Touch is the only input; the rows are `touch-action: pan-y`.
+
+### Long press, swipe and the drawer's close gesture
+
+- The long-press reorder (`useTouchReorder`, 450 ms hold) is unchanged. Both it and the swipe use a 10 px tolerance,
+  so whichever gets there first decides: a hold that has not moved arms reorder; a clear sideways move first
+  (over 10 px and 1.5x the vertical movement) cancels the pending hold and becomes a swipe (`onSwipeStart` also
+  disarms any open reorder bar); a mostly vertical move cancels the hold and scrolls natively.
+- Once a row is armed (long press or its "Thread options" button) it is `enabled: false`, and `useSwipeRow` re-checks
+  `enabled` when the axis locks, so a finger that held still and then moved sideways never starts a swipe.
+- The drawer closes on a quick left swipe (56 px or more within 700 ms). A touch that starts on a row that can swipe
+  (`.threads-swipe[data-swipeable]`) belongs to the row and no longer closes the drawer; anywhere else the close
+  gesture works as before, including over a row that has no swipe actions.
+- Tests: `MobileDrawer.swipe.test.jsx` (jsdom, pointer and touch events together) and
+  `MobileDrawerSwipe.browser.test.jsx` (Chromium, 360 and 390 px, CDP touch).
+- Shared styles live in `ThreadSwipe.css`, imported by `ThreadSwipeActions` and `ThreadNotice`.

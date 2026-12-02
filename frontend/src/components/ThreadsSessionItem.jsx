@@ -10,6 +10,7 @@ import { isStructuredSessionId } from '../utils/structuredSessions';
 import { useThreadLinkCopy } from '../hooks/useThreadLinkCopy';
 import { useSwipeRow } from '../hooks/useSwipeRow';
 import ThreadSwipeActions from './ThreadSwipeActions';
+import { STOP_FIRST_NOTICE, threadSwipeEnd } from '../utils/threadSwipe';
 
 function formatRelativeTime(isoString) {
   if (!isoString) return '';
@@ -164,11 +165,7 @@ export default function ThreadsSessionItem({
   };
 
   const folderPath = session.thread?.projectPath || session.cwd || '';
-  const canSettle = Boolean(onUpdateThreadMetadata && session.runtime === 'v4' && !isArchived && lifecycle?.settlementSupported === true
-    && (lifecycle.settled || lifecycle.canSettle === true) && lifecycle.requiresAttention === false);
-  const endKind = isArchived ? 'unarchive' : canSettle && !lifecycle.settled ? 'settle' : 'archive';
-  const endLabel = { archive: 'Archive', unarchive: 'Unarchive', settle: 'Settle' }[endKind];
-  const endHandler = { archive: onArchive, unarchive: onUnarchive, settle: onUpdateThreadMetadata }[endKind];
+  const { canSettle, kind: endKind, label: endLabel, handler: endHandler } = threadSwipeEnd(session, { onArchive, onUnarchive, onUpdateThreadMetadata });
   const startHandler = isPinned ? onUnpin : onPin;
   const swipeAction = (label, call) => runAction(label, async () => {
     const result = await call();
@@ -190,7 +187,7 @@ export default function ThreadsSessionItem({
     endBlocked: resolvedIsBusy && endKind !== 'unarchive',
     resetKey: `${session.id}|${isArchived}|${isPinned}|${lifecycle?.settled === true}`,
     onSwipeStart: () => reorder?.onDragEnd?.(),
-    onBlocked: () => onNotice?.({ message: 'Stop the thread first' }),
+    onBlocked: () => onNotice?.(STOP_FIRST_NOTICE),
     onCommit: commitSwipe,
   });
   const settleBlockedReason = !isArchived && lifecycle?.requiresAttention !== true ? settlementUnavailableReason(session) : null;

@@ -123,7 +123,7 @@ export function useSwipeRow({ enabled = true, canEnd = true, canStart = true, en
     if (g.armed === value) return;
     g.armed = value;
     setArmed(value);
-    if (value) { try { navigator.vibrate?.(6); } catch { /* not supported */ } }
+    if (value) { try { navigator.vibrate?.(10); } catch { /* not supported */ } }
   };
 
   const settleTo = useCallback((side, done) => {
@@ -287,7 +287,7 @@ export function useSwipeRow({ enabled = true, canEnd = true, canStart = true, en
         if (gesture.axis === 'y') { g.gesture = null; return; }
         if (gesture.axis === 'x') {
           const { canEnd: end, canStart: start } = live.current;
-          if (!end && !start) { g.gesture = null; return; }
+          if ((!end && !start) || !live.current.enabled) { g.gesture = null; return; }
           gesture.originX = event.clientX;
           gesture.lastX = event.clientX;
           gesture.lastT = event.timeStamp;

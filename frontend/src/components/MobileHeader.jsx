@@ -877,6 +877,10 @@ export function MobileHeader({
         sessionsLoading={sessionsLoading}
         archivedSessions={archivedSessions}
         onUnarchiveSession={onUnarchiveSession}
+        onPinSession={onPinSession}
+        onUnpinSession={onUnpinSession}
+        onArchiveSession={onArchiveSession}
+        onUpdateThreadMetadata={onUpdateThreadMetadata}
         activeSessionId={isWorkspaceStart ? null : activeSessionId}
         sessionActivity={sessionActivity}
         onSelectSession={onSelectSession}

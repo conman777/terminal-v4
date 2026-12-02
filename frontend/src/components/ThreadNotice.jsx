@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import './ThreadSwipe.css';
 
 const DEFAULT_MS = 5000;
 

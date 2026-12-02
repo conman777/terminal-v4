@@ -351,8 +351,6 @@ aside.pro-sidebar.threads-sidebar.collapsed .pro-sidebar-rail { display: flex; f
 @media (prefers-reduced-motion: reduce) {
   .pro-sidebar.threads-sidebar .threads-session-indicator.busy svg { animation: none; }
 }
-.threads-undo { position: absolute; bottom: 56px; left: 12px; right: 12px; z-index: 30; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border: 1px solid var(--border-default); border-radius: 10px; background: var(--bg-elevated); box-shadow: var(--shadow-md); color: var(--text-primary); font: 13px/1.4 var(--font-ui); }
-.threads-undo button { padding: 3px 10px; border: 0; border-radius: 6px; background: var(--accent-fill); color: var(--accent-fill-foreground); font: 12px var(--font-ui); cursor: pointer; }
 .threads-sidebar { position: relative; }
 
 .pro-sidebar.threads-sidebar .threads-history-results { display: grid; gap: 4px; padding-bottom: 8px; }
@@ -380,24 +378,3 @@ aside.pro-sidebar.threads-sidebar.collapsed .pro-sidebar-rail { display: flex; f
 .pro-sidebar.threads-sidebar .threads-empty-start-button:hover { background: var(--accent-fill-hover, var(--accent-fill, var(--accent-primary))); }
 .pro-sidebar.threads-sidebar .threads-empty-start-button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
 
-/* Swipe a thread row: left reveals Archive/Settle, right reveals Pin. Only transform moves; actions exist only while the row is offset. */
-.pro-sidebar.threads-sidebar .threads-swipe { position: relative; min-width: 0; touch-action: pan-y; overscroll-behavior-x: contain; }
-.pro-sidebar.threads-sidebar .threads-swipe:not([data-phase=idle]) { overflow: hidden; border-radius: 8px; -webkit-user-select: none; user-select: none; }
-.pro-sidebar.threads-sidebar .threads-swipe-action { position: absolute; top: 0; bottom: 0; box-sizing: border-box; width: 100%; display: flex; align-items: stretch; }
-.pro-sidebar.threads-sidebar .threads-swipe-action-end { left: 100%; justify-content: flex-start; border-left: 1px solid var(--border-default); background: var(--bg-hover); }
-.pro-sidebar.threads-sidebar .threads-swipe-action-start { right: 100%; justify-content: flex-end; border-right: 1px solid var(--border-default); background: var(--bg-elevated); }
-.pro-sidebar.threads-sidebar .threads-swipe-action button {
-  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 88px; gap: 6px; box-sizing: border-box; width: 88px; min-height: 0; padding: 0;
-  border: 0; border-radius: 0; background: transparent; color: var(--text-secondary); font: 500 12px var(--font-ui); cursor: pointer;
-}
-.pro-sidebar.threads-sidebar .threads-swipe-action button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
-.pro-sidebar.threads-sidebar .threads-swipe[data-armed=true] .threads-swipe-action { background: var(--bg-active); }
-.pro-sidebar.threads-sidebar .threads-swipe[data-armed=true] .threads-swipe-action button { color: var(--text-primary); }
-.pro-sidebar.threads-sidebar .threads-swipe[data-shake=true] .threads-session-item { animation: threads-swipe-shake 360ms cubic-bezier(.36, .07, .19, .97); }
-@keyframes threads-swipe-shake { 20%, 80% { transform: translateX(-3px); } 40%, 60% { transform: translateX(6px); } 30%, 70% { transform: translateX(-6px); } 50% { transform: translateX(5px); } }
-@keyframes threads-notice-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-.threads-undo { animation: threads-notice-in 180ms cubic-bezier(.2, .8, .2, 1); }
-@media (prefers-reduced-motion: reduce) {
-  .pro-sidebar.threads-sidebar .threads-swipe, .pro-sidebar.threads-sidebar .threads-swipe .threads-session-item { transition: none !important; animation: none !important; }
-  .threads-undo { animation: none; }
-}
