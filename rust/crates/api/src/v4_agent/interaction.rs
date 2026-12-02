@@ -287,6 +287,7 @@ impl ApprovalGate {
         }
         if let Err(error) = sink
             .emit(StructuredSessionEvent::ApprovalRequired {
+                outside_folder: None,
                 ts: now_ms(),
                 seq: 0,
                 approval_id: Some(request.id.clone()),

@@ -189,6 +189,7 @@ async fn explicit_claude_resume_reaches_synthetic_executable() {
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
     let mut spawned = ClaudeStructuredProvider::spawn_binary(
         StructuredSpawnOptions {
+            extra_folders: Vec::new(),
             prompt: "Question".into(),
             cwd: dir.path().to_str().unwrap().into(),
             session_id: Some("thread-exact".into()),
@@ -230,6 +231,7 @@ fn shared_browser_keeps_native_permissions_and_adds_only_its_named_mcp_server() 
     )
     .unwrap();
     let options = StructuredSpawnOptions {
+        extra_folders: Vec::new(),
         prompt: "Question".into(),
         cwd: dir.path().to_str().unwrap().into(),
         session_id: Some("thread-exact".into()),
@@ -414,6 +416,7 @@ async fn real_claude_browser_transport_waits_for_parent_review_and_preserves_nat
             .unwrap();
     let args = ClaudeStructuredProvider::args(
         &StructuredSpawnOptions {
+            extra_folders: Vec::new(),
             prompt: "Run the synthetic local permission fixture".into(),
             cwd: dir.path().to_string_lossy().into(),
             session_id: None,
@@ -640,6 +643,7 @@ sys.exit(1)
     .unwrap();
     let mut spawned = ClaudeStructuredProvider::spawn_binary(
         StructuredSpawnOptions {
+            extra_folders: Vec::new(),
             prompt: "Question".into(),
             cwd: dir.path().to_str().unwrap().into(),
             session_id: None,
@@ -708,6 +712,7 @@ print('{"type":"result","subtype":"success"}', flush=True)
         let token = browser.token.clone();
         let mut spawned = ClaudeStructuredProvider::spawn_binary(
             StructuredSpawnOptions {
+                extra_folders: Vec::new(),
                 prompt: "Question".into(),
                 cwd: dir.path().to_str().unwrap().into(),
                 session_id: None,
@@ -759,6 +764,7 @@ print('{"type":"result","subtype":"success"}', flush=True)
     let token = browser.token.clone();
     assert!(ClaudeStructuredProvider::spawn_binary(
         StructuredSpawnOptions {
+            extra_folders: Vec::new(),
             prompt: "Question".into(),
             cwd: dir.path().to_str().unwrap().into(),
             session_id: None,
@@ -887,6 +893,7 @@ print('{"type":"result","subtype":"success"}', flush=True)
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
     let mut spawned = ClaudeStructuredProvider::spawn_binary(
         StructuredSpawnOptions {
+            extra_folders: Vec::new(),
             prompt: "Question".into(),
             cwd: dir.path().to_str().unwrap().into(),
             session_id: None,
@@ -1213,6 +1220,7 @@ print(json.dumps({'type':'result','subtype':'success'}), flush=True)
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
     let mut spawned = ClaudeStructuredProvider::spawn_binary(
         StructuredSpawnOptions {
+            extra_folders: Vec::new(),
             prompt: "Question".into(),
             cwd: dir.path().to_str().unwrap().into(),
             session_id: None,
@@ -1266,6 +1274,7 @@ async fn claude_stdout_eof_does_not_end_a_still_running_direct_child() {
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
     let mut spawned = ClaudeStructuredProvider::spawn_binary(
         StructuredSpawnOptions {
+            extra_folders: Vec::new(),
             prompt: "Question".into(),
             cwd: dir.path().to_str().unwrap().into(),
             session_id: None,
@@ -1385,6 +1394,7 @@ print(json.dumps({'type':'result','subtype':'success'}),flush=True)
 #[test]
 fn claude_args_pass_the_selected_effort_level() {
     let options = StructuredSpawnOptions {
+        extra_folders: Vec::new(),
         prompt: "Question".into(),
         cwd: String::new(),
         session_id: None,
@@ -1465,6 +1475,7 @@ async fn claude_chat_changes_model_and_effort_between_turns() {
 fn claude_access_modes_choose_how_tools_are_permitted() {
     let flags = |access: Option<&str>| {
         let options = StructuredSpawnOptions {
+            extra_folders: Vec::new(),
             prompt: "Question".into(),
             cwd: String::new(),
             session_id: None,
@@ -1778,6 +1789,7 @@ fn claude_browser_mcp_calls_outlast_the_approval_window() {
     )
     .unwrap();
     let options = StructuredSpawnOptions {
+        extra_folders: Vec::new(),
         prompt: "Inspect".into(),
         cwd: String::new(),
         session_id: None,
@@ -1804,6 +1816,7 @@ fn claude_browser_mcp_calls_outlast_the_approval_window() {
 #[test]
 fn plan_turns_run_claude_in_its_read_only_plan_mode() {
     let options = StructuredSpawnOptions {
+        extra_folders: Vec::new(),
         prompt: "[Plan] Add search".into(),
         cwd: String::new(),
         session_id: None,
@@ -1832,6 +1845,7 @@ fn plan_turns_run_claude_in_its_read_only_plan_mode() {
 
 fn plain_spawn_options(prompt: &str) -> StructuredSpawnOptions {
     StructuredSpawnOptions {
+        extra_folders: Vec::new(),
         prompt: prompt.into(),
         cwd: "/work".into(),
         session_id: None,

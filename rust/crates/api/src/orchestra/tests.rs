@@ -98,6 +98,7 @@ fn lead_events(tasks: Value) -> Vec<Event> {
 
 fn snapshot(id: &str, cwd: &str, provider: &str, events: Vec<Event>) -> StructuredSessionSnapshot {
     StructuredSessionSnapshot {
+        extra_folders: Vec::new(),
         runtime: None,
         reasoning: None,
         service_tier: None,
@@ -1365,6 +1366,7 @@ fn busy_at(host: &FakeHost, id: &str, ts: i64) {
 
 fn ask_at(host: &FakeHost, id: &str, ts: i64) {
     host.push(id, |seq| Event::ApprovalRequired {
+        outside_folder: None,
         expires_at: None,
         approval_id: Some("approval-1".into()),
         turn_id: Some("t1".into()),

@@ -398,7 +398,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
           ? { type: 'input', prompt: event.prompt, ts: event.ts, seq: event.seq }
           : { toolName: event.toolName, toolInput: event.toolInput, description: event.description,
             ts: event.ts, seq: event.seq, approvalId: event.approvalId, turnId: event.turnId,
-            toolCallId: event.toolCallId, expiresAt: event.expiresAt };
+            toolCallId: event.toolCallId, expiresAt: event.expiresAt, outsideFolder: event.outsideFolder };
         if (runtime === 'codex' && approval.approvalId) {
           try {
             const saved = approvalStore().read();

@@ -27,3 +27,19 @@ describe('ThreadDetailsCard', () => {
     expect(card).toHaveClass('thread-details-card', 'thread-details-popover');
   });
 });
+
+describe('ThreadDetailsCard extra folders', () => {
+  it('lists the folders opened to this chat and removes one', () => {
+    const onRemoveFolder = vi.fn();
+    render(<ThreadDetailsCard machine="This server" cwd="/repo" git={{ available: false }}
+      extraFolders={['/Users/ada/.codex/sessions', '/srv/data']} onRemoveFolder={onRemoveFolder} />);
+    expect(screen.getByRole('region', { name: 'Can also read and edit' }).textContent).toBe('Can also read and edit~/.codex/sessions×/srv/data×');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove ~/.codex/sessions' }));
+    expect(onRemoveFolder.mock.calls).toEqual([['/Users/ada/.codex/sessions']]);
+  });
+
+  it('shows no folder list when nothing extra is open', () => {
+    render(<ThreadDetailsCard machine="This server" cwd="/repo" git={{ available: false }} extraFolders={[]} />);
+    expect(screen.queryByRole('region', { name: 'Can also read and edit' })).toBeNull();
+  });
+});

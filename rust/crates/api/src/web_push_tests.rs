@@ -130,6 +130,7 @@ fn vapid_authorization_is_a_verifiable_es256_token_for_the_push_service_origin()
 #[test]
 fn only_moments_that_need_the_user_are_notified() {
     let approval = |tool: &str| StructuredSessionEvent::ApprovalRequired {
+        outside_folder: None,
         expires_at: None,
         approval_id: Some("a".into()),
         turn_id: None,
@@ -559,6 +560,7 @@ async fn settle() {
 
 fn approval_event() -> StructuredSessionEvent {
     StructuredSessionEvent::ApprovalRequired {
+        outside_folder: None,
         expires_at: None,
         approval_id: Some("a1".into()),
         turn_id: None,

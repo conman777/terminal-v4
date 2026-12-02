@@ -620,6 +620,19 @@ export function TerminalSessionProvider({ children }) {
     return applyStructuredSnapshot(sessionId, payload);
   }, [applyStructuredSnapshot]);
 
+  const removeStructuredSessionFolder = useCallback(async (sessionId, folder) => {
+    if (!isStructuredSessionId(sessionId)) throw new Error('Only agent conversations have extra folders');
+    requireEnvironmentCapability('agentExecute', 'agent execution');
+    const response = await apiFetch(`/api/structured/sessions/${sessionId}/folders`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ remove: folder })
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw Object.assign(new Error(payload?.error || `Failed to remove the folder (${response.status})`), { status: response.status });
+    return applyStructuredSnapshot(sessionId, payload);
+  }, [applyStructuredSnapshot]);
+
   const selectSession = useCallback((sessionId) => {
     beginSelectionIntent();
     const selection = setSelectedSession(sessionId);
@@ -1588,6 +1601,7 @@ export function TerminalSessionProvider({ children }) {
     createStructuredSession,
     updateStructuredSessionSelection,
     updateStructuredSessionAccess,
+    removeStructuredSessionFolder,
     selectSession,
     restoreSession,
     renameSession,

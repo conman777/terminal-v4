@@ -1454,6 +1454,7 @@ async fn codex_approval_crash_fixture() {
             &id,
             None,
             StructuredSessionEvent::ApprovalRequired {
+                outside_folder: None,
                 ts: now_ts(),
                 seq: 0,
                 approval_id: Some(approval.clone()),
@@ -1611,6 +1612,7 @@ async fn codex_approval_claim_survives_crash_after_write_without_replay_or_false
             &id,
             None,
             StructuredSessionEvent::ApprovalRequired {
+                outside_folder: None,
                 ts: now_ts(),
                 seq: 0,
                 approval_id: Some(other.clone()),
@@ -1736,6 +1738,7 @@ async fn claude_permission_rechecks_expiry_after_waiting_for_permission_locks() 
             .insert(
                 approval.clone(),
                 ClaudePermission {
+                    allow_folder: None,
                     owner: fixture.owner.clone(),
                     session_id: fixture.id.clone(),
                     tool_name: "fixture-tool".into(),
@@ -1851,6 +1854,7 @@ async fn claude_session_approval_records_permission_only_after_delivery() {
         .insert(
             "closed".into(),
             ClaudePermission {
+                allow_folder: None,
                 owner: fixture.owner.clone(),
                 session_id: fixture.id.clone(),
                 tool_name: "synthetic-tool".into(),
@@ -1881,6 +1885,7 @@ async fn claude_session_approval_records_permission_only_after_delivery() {
         .insert(
             "live".into(),
             ClaudePermission {
+                allow_folder: None,
                 owner: fixture.owner.clone(),
                 session_id: fixture.id.clone(),
                 tool_name: "synthetic-tool".into(),
@@ -1923,6 +1928,7 @@ async fn claude_session_approval_keeps_pending_when_allowlist_lock_is_poisoned()
         .insert(
             "pending".into(),
             ClaudePermission {
+                allow_folder: None,
                 owner: fixture.owner.clone(),
                 session_id: fixture.id.clone(),
                 tool_name: "synthetic-tool".into(),
@@ -1989,6 +1995,7 @@ async fn codex_reservation_fixture() -> (RawInputFixture, String, Arc<PairedDeci
             &fixture.id,
             None,
             StructuredSessionEvent::ApprovalRequired {
+                outside_folder: None,
                 ts: now_ts(),
                 seq: 0,
                 approval_id: Some(approval.clone()),
@@ -4002,6 +4009,7 @@ async fn raw_child_fixture(workspace: &std::path::Path) -> SpawnedStructuredProc
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
     ClaudeStructuredProvider::spawn_binary(
         StructuredSpawnOptions {
+            extra_folders: Vec::new(),
             prompt: "fixture".into(),
             cwd: workspace.to_str().unwrap().into(),
             session_id: None,

@@ -1,0 +1,33 @@
+.desktop-conversation-view .structured-outside-approval:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+.desktop-conversation-view .structured-outside-approval .structured-approval-question { margin-bottom: 6px; font-weight: 500; }
+.desktop-conversation-view .outside-approval-folder {
+  display: block;
+  margin: 0 0 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--ui-control-radius, 8px);
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font: 12px/1.6 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.desktop-conversation-view .outside-approval-actions { min-width: 0; }
+.desktop-conversation-view .outside-approval-folder-button {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: baseline;
+  white-space: pre;
+}
+.desktop-conversation-view .outside-approval-folder-button > span:not(.outside-approval-path) { flex: none; }
+.desktop-conversation-view .outside-approval-path { display: inline-flex; flex: 0 1 auto; min-width: 0; font-family: var(--font-mono); }
+.desktop-conversation-view .outside-approval-path-head { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.desktop-conversation-view .outside-approval-path-tail,
+.desktop-conversation-view .outside-approval-path-text { flex: none; white-space: pre; }
+@media (pointer: coarse), (max-width: 480px) {
+  .desktop-conversation-view .outside-approval-actions { display: grid; grid-template-columns: 1fr 1fr; }
+  .desktop-conversation-view .outside-approval-actions .desktop-interactive-action { min-height: 44px; }
+  .desktop-conversation-view .outside-approval-once { grid-column: 1; grid-row: 1; }
+  .desktop-conversation-view .outside-approval-deny { grid-column: 2; grid-row: 1; }
+  .desktop-conversation-view .outside-approval-folder-button { grid-column: 1 / -1; grid-row: 2; justify-content: center; }
+}

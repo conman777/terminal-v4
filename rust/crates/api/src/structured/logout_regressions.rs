@@ -540,6 +540,11 @@ async fn claude_decisions_are_rejected_after_hold_before_monitor_cancels_them() 
         .keys()
         .cloned()
         .collect();
+    let live = manager
+        .owned_session("owner", &session.id)
+        .await
+        .unwrap()
+        .unwrap();
     manager.stop_owner_cleanup_workers().await.unwrap();
     let logout_state = state.clone();
     tokio::task::spawn_blocking(move || logout_state.logout_user("owner"))
@@ -550,8 +555,14 @@ async fn claude_decisions_are_rejected_after_hold_before_monitor_cancels_them() 
         .resolve_claude_permission(&session.id, &approvals[0], true, None)
         .is_err());
     assert!(manager
-        .resolve_claude_session_permission(&session.id, &approvals[1], None)
+        .resolve_claude_session_permission(
+            &session.id,
+            &approvals[1],
+            &mut *live.state.lock().await,
+            None
+        )
         .is_err());
+    drop(live);
     assert_eq!(manager.inner.claude_permissions.lock().unwrap().len(), 2);
     manager.start_owner_cleanup_workers().unwrap();
     for task in tasks {

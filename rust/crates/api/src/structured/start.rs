@@ -643,6 +643,7 @@ mod tests {
         };
         let manager = StructuredSessionManager::new(config.clone());
         let snapshot = StructuredSessionSnapshot {
+            extra_folders: Vec::new(),
             id: claim.session_id.clone(),
             title: "Synthetic task".into(),
             cwd: request.cwd.clone(),
