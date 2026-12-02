@@ -151,7 +151,7 @@ fn platform_data_root() -> Option<PathBuf> {
 
 /// The capability level of this server, which the frontend compares with the level it needs.
 /// Bump it when the frontend starts depending on a new server capability.
-pub const API_LEVEL: u32 = 2;
+pub const API_LEVEL: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

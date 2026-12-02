@@ -150,6 +150,10 @@ pub(crate) struct Run {
     pub error: Option<String>,
     #[serde(default)]
     pub leftovers: Vec<Leftover>,
+    /// Look-only run: workers read the lead's folder in their provider's read-only mode, with no
+    /// worktrees, commits or merges.
+    #[serde(default)]
+    pub look_only: bool,
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -188,7 +192,9 @@ impl Run {
             })
             .collect();
         let now = now_ms();
+        let look_only = plan.look_only;
         let (repository, shared_reason) = match repository {
+            _ if look_only => (None, None),
             Ok(repository) => (Some(repository), None),
             Err(reason) => (None, Some(reason)),
         };
@@ -214,12 +220,13 @@ impl Run {
             reports_sent: 0,
             error: None,
             leftovers: Vec::new(),
+            look_only,
         }
     }
 
-    /// Parallel tasks run together only when each has its own worktree.
+    /// Parallel tasks run together when each has its own worktree, or when nobody writes.
     pub(crate) fn waves(&self) -> Vec<Vec<usize>> {
-        if self.repository.is_some() {
+        if self.repository.is_some() || self.look_only {
             return self.plan_waves();
         }
         (0..self.tasks.len()).map(|index| vec![index]).collect()
@@ -249,7 +256,7 @@ impl Run {
                 },
             })
             .collect();
-        text::results_text(&results, &self.attention)
+        text::results_text(&results, &self.attention, self.look_only)
     }
 
     /// What the canvas shows: the run without its owner or hidden instructions.

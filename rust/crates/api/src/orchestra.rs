@@ -163,6 +163,14 @@ impl Host for ManagerHost {
     }
 }
 
+/// Whether a provider can run a turn read-only. A provider that cannot is refused for look-only
+/// runs rather than started with write access: every one listed reads the plan marker that
+/// `worker_prompt` starts the prompt with and switches to its own plan or read-only mode.
+fn has_look_only_mode(provider: &str) -> bool {
+    crate::structured::cli_providers::is_structured_cli(provider)
+        || crate::v4_agent::supports(provider)
+}
+
 pub(crate) enum Failure {
     NotFound(&'static str),
     Conflict(String),
@@ -337,7 +345,12 @@ impl Coordinator {
                 "This team plan already reported its results".into(),
             ));
         }
-        let repository = git::lead_repository(&snapshot.cwd).await;
+        // A look-only run never uses Git: nothing is written, so there is nothing to isolate or merge.
+        let repository = if plan.look_only {
+            Err("Look only".into())
+        } else {
+            git::lead_repository(&snapshot.cwd).await
+        };
         let run = Run::new(owner, &snapshot, plan, repository);
         run::save(&self.data_dir, &run).map_err(Failure::Internal)?;
         let view = self.present(&run).await;
@@ -650,6 +663,16 @@ impl Coordinator {
 
     async fn start_task(&self, handle: &Handle, current: &Run, index: usize) -> Result<(), String> {
         let mut run = current.clone();
+        if run.look_only && !has_look_only_mode(&run.tasks[index].member.agent_id) {
+            let label = run.tasks[index].member.label.clone();
+            return self
+                .fail_task(
+                    handle,
+                    index,
+                    format!("Could not start: {label} has no look-only mode."),
+                )
+                .await;
+        }
         if run.tasks[index].state == TaskState::Waiting {
             run = self
                 .update(handle, |run| {
@@ -746,7 +769,9 @@ impl Coordinator {
                     tracing::warn!(%error, "A team worker was not linked to its lead");
                 }
                 let access = plan::team_access_mode(&member.agent_id, run.lead_access.as_deref());
-                if access != created.access_mode.as_deref().unwrap_or("auto-edit") {
+                // A look-only turn starts in the provider's plan mode, which never asks for reads.
+                if !run.look_only && access != created.access_mode.as_deref().unwrap_or("auto-edit")
+                {
                     if let Err(error) = self.host.set_access(&run.owner, &created.id, &access).await
                     {
                         tracing::warn!(%error, "A team worker kept its default access");
@@ -766,12 +791,14 @@ impl Coordinator {
                 request
             }
         };
-        let prompt = text::worker_prompt(
-            &run.request,
-            &run.plan_tasks(),
-            index,
-            run.repository.is_some(),
-        );
+        let workspace = if run.look_only {
+            text::Workspace::LookOnly
+        } else if run.repository.is_some() {
+            text::Workspace::Worktree
+        } else {
+            text::Workspace::Shared
+        };
+        let prompt = text::worker_prompt(&run.request, &run.plan_tasks(), index, workspace);
         if handle.run.lock().await.tasks[index].state != TaskState::Starting {
             // Stopped while it was starting: the worker must not get its prompt.
             if let Err(error) = self.host.interrupt(&run.owner, &worker).await {
