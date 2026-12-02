@@ -264,3 +264,16 @@ describe('useOrchestraTeam', () => {
     ]);
   });
 });
+
+describe('useOrchestraTeam results wall data', () => {
+  it('passes each task\'s start time, stored reply and worktree branch on to the controls, empty when the server has none', async () => {
+    const run = serverRun({ 0: 'working', 1: 'done' });
+    run.tasks[0].startedAt = 1_700_000_000_000;
+    run.tasks[1].reply = '- one finding';
+    run.tasks[1].worktree = { id: 'w', path: '/wt', branch: 'codex/task-2-x', cwd: '/wt' };
+    server.started = run;
+    const { hook } = setup();
+    await waitFor(() => expect(hook.result.current.run?.id).toBe('run-1'));
+    expect(hook.result.current.control.tasks.map(task => [task.startedAt, task.reply, task.branch])).toEqual([[1_700_000_000_000, '', ''], [null, '- one finding', 'codex/task-2-x'], [null, '', '']]);
+  });
+});

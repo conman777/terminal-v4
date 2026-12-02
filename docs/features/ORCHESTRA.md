@@ -125,6 +125,60 @@ segments). It scales to a full plan:
   scroll; narrower, it opens directly under the selected panel's row. Escape or the close button
   closes it and returns focus to the panel. The next message still goes to the selected task.
 
+## The results wall
+
+Under the board of a started team run with **more than one task** (and only the newest build in the
+thread, since only it has a server run) the canvas draws a grid of tiles, one per task, that turns
+into a picture of each task's work as it finishes. Three columns on a wide canvas, two below about
+680px and one below about 440px of canvas (container queries, like the task grid). Tiles are flat: 1px
+borders, no glow, no gradient, app tokens only.
+
+| Tile | When | Shows |
+| --- | --- | --- |
+| Changes (map) | finished, changed files | "Where it changed": one block per file in a square, each as large as the lines it changed (green mostly added, red mostly removed; the smallest files fold into "+N more" past six blocks). Footer `+N −M · K files` and the merge state |
+| Changes (key lines) | the change is small: at most 3 files and under 40 changed lines | The most important changed lines with +/− colouring (real code before comments, imports and blank lines), `key lines` label, same footer |
+| Report | finished, no recorded file changes | The first line of its reply and "No file changes recorded" ("Couldn't read its changes" when that request failed, "Finished" when it was never made: an empty answer is not proof that nothing changed) |
+| Look only | the run is look only | The first 3 findings (list items of the reply, else its first lines), the `look-only` label and "N findings · 0 edits" ("Report · 0 edits" when the reply has no list, since lines are not findings) |
+| Running | working or waiting on an approval | Dashed border, the member's label and elapsed time (from the run's `startedAt`), the activity note and step count the board already has |
+| Failed / Skipped | failed, stopped, timed out or skipped | The first line of the error and, only when the data shows it, that the work was kept: "Changes kept on branch …" (a `leftovers` entry), or "N files changed, kept on branch …" / "kept in the shared folder" (recorded changed files and the task's `worktree` branch). It never says nothing was kept, since an empty or missing answer proves nothing about a task that stopped. A look-only task has nothing to keep and fetches nothing |
+| Up next | not started | Dashed border |
+
+Merge state in the footer is "✓ merged", "Not merged: <mergeNote>" (with **Merge again**) or "Merge pending".
+A failed or stopped tile has **Retry** under the same rule as the task lane (`canRetryTask` in
+`utils/orchestraResults.js`, which the lane now uses too), so a task that only waits for an earlier failure
+offers none. Every tile with a worker has **Open thread**, and a tile whose changes have a snapshot range has
+**Open diff** (the diff pane beside the chat, or full screen on a phone, like "Open diff" on a turn's changes).
+Clicking the tile itself selects the task and opens its detail (docked or under its row) and scrolls it into
+view; clicking again closes it. The tile is one button (`.orw-hit`) under its content, the same pattern as the
+task panels, and the tile's own buttons are labelled "Retry task N", "Merge task N again",
+"Open thread for task N" and "Open the diff of task N" so they never collide with the lane's buttons.
+
+**Summary bar** under the grid: "All merged so far +N −M · K files", counting only tasks whose merge state is
+`merged` and each file once even when two tasks touched it. It has **Ask lead to sum up**, which sends the lead
+one message, only once the run is `reported` and the lead is not answering (a message to the lead while tasks
+still run would race the results message the server sends). It has no "combined diff" or "preview" button:
+there is no single diff range for several merged tasks and no known URL to preview, so those are left out.
+
+Where the data comes from, with no new endpoint and no polling:
+
+- The run (`GET /api/orchestra/runs`, already refreshed every 10 seconds while running) gives each task's
+  `state`, `merge`, `mergeNote`, `error`, `startedAt`, `reply` and worktree `branch` (the last three are new in `control.tasks`;
+  the worker's own snapshot wins when this device follows it) and `leftovers`.
+- **Changes** come from `GET /api/structured/sessions/{worker}/turn-changes`, fetched by
+  `useOrchestraResults` (called in `TerminalPane` next to `useOrchestraTeam`, passed as `team.results`) once
+  when a task finishes or fails, and again only when that task's worker, state or merge state changes (a retry
+  has a new worker; "pending" to "merged" refetches). The previous answer stays on screen while a refetch is
+  out. A look-only run fetches nothing. The turns come back unordered, so they are summed per file and the
+  range is found by chaining each turn's `from` to the one before's `to`; when they do not chain there is no
+  range, no diff lines and no Open diff.
+- **Key lines** are one more request, `GET /api/workspace/git/diff?mode=turn` for the most-changed text file,
+  asked against the **lead's folder**. The turn snapshots are tree objects in the repository's object store,
+  which the lead's folder shares with every task worktree, so it still answers after a clean merge removed the
+  worktree. If that request fails the tile keeps the map.
+- Elapsed time is computed when the board renders (it updates whenever the board does) and has its own
+  non-shrinking span in the tile header, so a long agent label is clipped instead of it; a finished tile
+  shows no duration because the run records only when a task started.
+
 ## Copying the thread's link
 
 A small icon button, "Copy link to this thread", sits at the top right of the canvas, out of the
@@ -385,6 +439,13 @@ down as failed work.
   jsdom; `OrchestraView.browser.test.jsx` checks real Chromium layout (grid columns, nothing past
   the canvas from 360 to 1300px with ten tasks, the docked pane staying put, 44px touch targets), including a sweep with the Models row or a task
   menu open.
+- The results wall: `utils/orchestraResults.test.js` covers merging turns and their range, the small-change
+  rule, the treemap sizing, diff-line picking, finding extraction, elapsed time, the tile view-models and the
+  merged totals; `hooks/useOrchestraResults.test.jsx` the fetch-once-per-state rule and the diff lookup;
+  `OrchestraResultsWall.test.jsx` every tile kind, the running to done and running to failed transitions,
+  Retry, Merge again, Open thread and diff, selection and the summary bar; `OrchestraView.browser.test.jsx`
+  ("results wall") the layout at 1100, 880, 640, 390 and 360px, a sweep from 360 to 1300px with and without an
+  open detail, 44px targets and the flat style.
 - Look only: `orchestraGraph.test.js` pins the exact start text, `serverCapabilities.test.js` the level,
   `OrchestraView.test.jsx` the switch (hidden below level 3, exact start message, single-task plans) and the tag,
   `useOrchestraTeam.test.jsx` the `lookOnly` field, and `OrchestraView.browser.test.jsx` the layout from 360 to 1300px.

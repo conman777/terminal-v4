@@ -124,6 +124,32 @@ const FIXTURE = `
   scenarios.noTeam = { messages: [request, plan(noAgent(wide))], history: null, edit: true, interactive: true };
   scenarios.teamEdit = { messages: [request, plan(base)], history: members, edit: true, interactive: true };
   scenarios.tenEdit = { messages: [request, plan(tenTasks(false))], history: members10, edit: true, interactive: true };
+  const wallTitles = ['Cache thread list reads with a very long title that has to be clipped inside its tile', 'Rework the sidebar width', 'Fix sidebar flicker', 'Measure idle CPU', 'Update docs', 'Check the startup path'];
+  const wallPlan = wallTitles.map((title, index) => ({ title, agent: index % 2 ? 'builder-2' : 'builder-1', parallel: index > 0 }));
+  const rf = (path, added, removed) => ({ path, added, removed, binary: false });
+  const ready = (files, extra = {}) => ({ status: 'ready', sessionId: 'x', files, added: files.reduce((sum, item) => sum + item.added, 0), removed: files.reduce((sum, item) => sum + item.removed, 0), turnCount: 1, range: { from: 'a', to: 'b' }, lines: null, ...extra });
+  const wallWorkers = Object.fromEntries(wallTitles.map((_, index) => [index, { sessionId: 'w' + index }]));
+  const wallRun = (infos, extra = {}) => control(infos, extra);
+  const merged = { state: 'done', merge: 'merged' };
+  scenarios.wall = { messages: [request, plan(wallPlan), start], isStreaming: true, interactive: true, team: {
+    members, workers: wallWorkers, snapshots: { w3: { state: 'working', activity: 'Running the app for 60 s with a long note that must not widen the tile', reply: '', steps: 12, log: [] } },
+    states: { 0: 'done', 1: 'done', 2: 'done', 3: 'working', 4: 'failed', 5: 'done' }, failures: {}, notice: '',
+    results: {
+      0: ready([rf('rust/crates/api/src/threadStore.rs', 200, 40), rf('rust/crates/api/src/cache.rs', 60, 0), rf('rust/crates/api/src/lib.rs', 10, 0), rf('rust/crates/api/src/threadStore_tests.rs', 40, 6), rf('rust/crates/api/src/old_scan.rs', 0, 30)]),
+      1: ready([rf('frontend/src/components/Sidebar.css', 120, 20), rf('frontend/src/components/Sidebar.jsx', 30, 12)]),
+      2: ready([rf('frontend/src/App.jsx', 2, 1)], { lines: { lines: [{ kind: 'del', text: 'useEffect(() => refresh(), [list])' }, { kind: 'add', text: 'useEffect(() => refresh(), [listKey])' }, { kind: 'add', text: 'const listKey = ids.join("|")' }], more: 0 } }),
+      5: ready([]),
+    },
+    control: wallRun([merged, { state: 'done', merge: 'notMerged', mergeNote: 'Sidebar.css conflicts with main, so it was not merged' }, merged, { state: 'working', startedAt: Date.now() - 4 * 60000 },
+      { state: 'failed', error: 'Stopped: merge conflict in FEATURES.md, so the docs change could not be merged and was left on its own branch' }, { state: 'done', merge: 'merged', reply: 'No edits needed. Nothing on the startup path blocks the first paint, and the settings are read once.' }],
+      { leftovers: [{ task: 4, id: 'w4', path: '/wt/docs', branch: 'codex/task-5-update-docs-0123abcd' }] }),
+    onApproveWorker: () => {}, onOpenWorker: id => { (window.__log ||= []).push(['open', id]); }, onRetryWorker: index => { (window.__log ||= []).push(['retry', index]); } } };
+  scenarios.wallLook = { messages: [request, plan(wallPlan), start], interactive: true, team: {
+    members, workers: wallWorkers, snapshots: {}, states: { 0: 'done', 1: 'done', 2: 'done', 3: 'done', 4: 'working', 5: 'done' }, failures: {}, notice: '', results: {},
+    control: wallRun([
+      { state: 'done', reply: '- Settings are read 4 times at boot\\n- Fonts block the first paint\\n- Two more findings in the sidebar\\n- A fourth' }, { state: 'done', reply: '- One finding that is quite long and has to be clipped inside the tile instead of widening it' },
+      { state: 'done', reply: 'Nothing found.\\nChecked everything.' }, { state: 'done', reply: '1. First\\n2. Second\\n3. Third' }, { state: 'working', startedAt: Date.now() - 90000 }, { state: 'done', reply: '' }], { lookOnly: true }),
+    onApproveWorker: () => {}, onOpenWorker: () => {}, onRetryWorker: () => {} } };
   const query = new URLSearchParams(location.search);
   const [name = 'proposed', pane] = location.hash.slice(1).split('@');
   const scenario = scenarios[name];
@@ -674,6 +700,128 @@ describe('Orchestra task panels in a real browser', () => {
     for (const scenario of ['proposed', 'running', 'finished', 'wide']) {
       const { context, page } = await open(scenario, width, { theme, touch: width < 500, height: width < 500 ? 1500 : 1100 });
       try { await page.screenshot({ path: `${shotsDir}/${scenario}-${width}-${theme}.png`, fullPage: true }); } finally { await context.close(); }
+    }
+  }, 120000);
+});
+
+// Every tile, and everything in it, must stay inside the wall; the wall inside the canvas.
+const wallFits = page => page.evaluate(() => {
+  const inner = document.querySelector('.orc-inner').getBoundingClientRect();
+  const wall = document.querySelector('.orw');
+  const wallBox = wall.getBoundingClientRect();
+  const tiles = [...wall.querySelectorAll('.orw-tile')];
+  const outside = [...wall.querySelectorAll('.orw-tile, .orw-summary, .orw-vis, .orw-head, .orw-title, .orw-who, .orw-agent, .orw-time, .orw-foot, .orw-actions, .orw-block, .orw-lines > span, .orw-diff > span')].flatMap(node => {
+    const box = node.getBoundingClientRect();
+    const tile = node.closest('.orw-tile')?.getBoundingClientRect();
+    const bad = box.left < inner.left - 0.5 || box.right > inner.right + 0.5 || (tile && node !== node.closest('.orw-tile') && (box.right > tile.right + 0.5 || box.left < tile.left - 0.5 || box.bottom > tile.bottom + 0.5));
+    return bad ? [`${node.className}: ${Math.round(box.left)}–${Math.round(box.right)}`] : [];
+  });
+  const view = document.querySelector('.orchestra-view');
+  const lefts = [...new Set(tiles.map(tile => Math.round(tile.getBoundingClientRect().left)))];
+  const clippedTime = tiles.flatMap(tile => {
+    const time = tile.querySelector('.orw-time');
+    if (!time) return [];
+    const who = tile.querySelector('.orw-who').getBoundingClientRect();
+    const box = time.getBoundingClientRect();
+    return time.scrollWidth > time.clientWidth + 1 || box.right > who.right + 0.5 || box.width < 8 ? [time.textContent] : [];
+  });
+  return { outside, clippedTime, columns: lefts.length, tiles: tiles.length, wallInside: wallBox.left >= inner.left - 0.5 && wallBox.right <= inner.right + 0.5,
+    sideways: view.scrollWidth > view.clientWidth + 1 || document.documentElement.scrollWidth > document.documentElement.clientWidth + 1 };
+});
+
+describe('Orchestra results wall in a real browser', () => {
+  it.each([['wall', 1100, 3], ['wall', 880, 3], ['wall', 640, 2], ['wall', 390, 1], ['wall', 360, 1], ['wallLook', 1100, 3], ['wallLook', 390, 1]])('%s at %ipx lays out %i columns and keeps everything inside', async (scenario, width, columns) => {
+    const { context, page } = await open(scenario, width, { touch: width < 500 });
+    try {
+      expect(await wallFits(page)).toEqual({ outside: [], clippedTime: [], columns, tiles: 6, wallInside: true, sideways: false });
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('never runs past the canvas at any pane width from a phone to a wide desktop, also beside an open detail', async () => {
+    const overflowing = [];
+    for (const [scenario, select] of [['wall', null], ['wallLook', null], ['wall', 0], ['wall', 4]]) {
+      for (let width = 360; width <= 1300; width += 40) {
+        const { context, page } = await open(scenario, width, { touch: width < 500, select });
+        try {
+          const result = await wallFits(page);
+          if (result.outside.length || result.clippedTime.length || !result.wallInside || result.sideways || result.tiles !== 6) overflowing.push({ scenario, select, width, ...result });
+        } finally { await context.close(); }
+      }
+    }
+    expect(overflowing).toEqual([]);
+  }, 420000);
+
+  it('draws each kind of tile the way the design says, at desktop width', async () => {
+    const { context, page } = await open('wall', 1100);
+    try {
+      const rows = await page.locator('.orw-tile').evaluateAll(tiles => tiles.map(tile => ({
+        kind: tile.dataset.kind, border: getComputedStyle(tile).borderTopStyle, glow: getComputedStyle(tile).boxShadow, image: getComputedStyle(tile).backgroundImage,
+        blocks: tile.querySelectorAll('.orw-block').length, lines: tile.querySelectorAll('.orw-diff .is-add, .orw-diff .is-del').length, foot: tile.querySelector('.orw-foot').textContent,
+      })));
+      expect(rows).toEqual([
+        { kind: 'changes', border: 'solid', glow: 'none', image: 'none', blocks: 5, lines: 0, foot: '+310−76· 5 files✓ merged' },
+        { kind: 'changes', border: 'solid', glow: 'none', image: 'none', blocks: 2, lines: 0, foot: '+150−32· 2 filesNot merged: Sidebar.css conflicts with main, so it was not merged' },
+        { kind: 'changes', border: 'solid', glow: 'none', image: 'none', blocks: 0, lines: 3, foot: '+2−1· 1 file✓ merged' },
+        { kind: 'running', border: 'dashed', glow: 'none', image: 'none', blocks: 0, lines: 0, foot: 'Working' },
+        { kind: 'failed', border: 'solid', glow: 'none', image: 'none', blocks: 0, lines: 0, foot: 'Failed' },
+        { kind: 'report', border: 'solid', glow: 'none', image: 'none', blocks: 0, lines: 0, foot: 'No file changes recorded' },
+      ]);
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('shows the full elapsed time of a running task at every width, and the full agent label from 640px', async () => {
+    const seen = [];
+    const clippedAgents = [];
+    for (const width of [1100, 880, 640, 390, 360]) {
+      const { context, page } = await open('wall', width, { touch: width < 500 });
+      try {
+        seen.push(await page.locator('.orw-tile.is-running .orw-time').evaluate(node => [node.textContent, node.scrollWidth <= node.clientWidth + 1]));
+        if (width >= 640) clippedAgents.push(...await page.locator('.orw-agent').evaluateAll(nodes => nodes.filter(node => node.scrollWidth > node.clientWidth + 1).map(node => node.textContent)));
+      } finally { await context.close(); }
+    }
+    expect([seen, clippedAgents]).toEqual([Array(5).fill(['· 4m…', true]), []]);
+  }, 60000);
+
+  it('opens a task from its tile and tells the app which worker or task was chosen', async () => {
+    const { context, page } = await open('wall', 1100);
+    try {
+      await page.getByRole('button', { name: /^Results of task 4:/ }).click();
+      await page.getByRole('button', { name: 'Retry task 5' }).click();
+      await page.getByRole('button', { name: 'Open thread for task 1' }).click();
+      expect(await page.evaluate(() => window.__log)).toEqual([['select', { key: 'p1:task:3', label: 'Task 4 · Measure idle CPU' }], ['retry', 4], ['open', 'w0']]);
+      expect(await page.getByRole('group', { name: 'Task 4 details' }).count()).toBe(1);
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('brings the opened detail into view when a tile far below it is tapped on a phone', async () => {
+    const { context, page } = await open('wall', 390, { touch: true, height: 700 });
+    try {
+      await page.getByRole('button', { name: /^Results of task 6:/ }).scrollIntoViewIfNeeded();
+      await page.getByRole('button', { name: /^Results of task 6:/ }).click();
+      const detail = page.getByRole('group', { name: 'Task 6 details' });
+      await detail.waitFor();
+      await page.waitForFunction(() => { const box = document.querySelector('[aria-label="Task 6 details"]').getBoundingClientRect(); return box.bottom > 0 && box.top < innerHeight; });
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('keeps 44px targets for every tile control on a phone', async () => {
+    const { context, page } = await open('wall', 390, { touch: true });
+    try {
+      const small = await page.locator('.orw-actions button, .orw-summary button').evaluateAll(nodes => nodes
+        .map(node => ({ label: node.getAttribute('aria-label') || node.textContent, height: node.getBoundingClientRect().height }))
+        .filter(box => box.height < 43.5));
+      expect(small).toEqual([]);
+    } finally { await context.close(); }
+  }, 60000);
+
+  it.each([[1100, 'dark'], [390, 'dark'], [1100, 'light']])('saves wall screenshots at %ipx (%s)', async (width, theme) => {
+    if (!shotsDir) return;
+    for (const scenario of ['wall', 'wallLook']) {
+      const { context, page } = await open(scenario, width, { theme, touch: width < 500, height: 900 });
+      try {
+        await page.addStyleTag({ content: '*, *::before, *::after { transition: none !important; animation: none !important; } html, body, #root { height: auto !important; overflow: visible !important; } #root > div { height: auto !important; min-height: 100vh; } .orchestra-view { overflow: visible !important; }' });
+        await page.locator('.orw').screenshot({ path: `${shotsDir}/results-${scenario}-${width}-${theme}.png`, style: 'padding:8px' });
+      } finally { await context.close(); }
     }
   }, 120000);
 });

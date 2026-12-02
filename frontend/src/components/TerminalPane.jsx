@@ -50,6 +50,7 @@ import { registerIdeasPad } from '../utils/ideasPadRequests';
 import { buildOrchestraViewProps } from '../utils/orchestraViewProps';
 import { OrchestraWorkerWatch } from './OrchestraWorkerWatch';
 import { useOrchestraTeam } from '../hooks/useOrchestraTeam';
+import { useOrchestraResults } from '../hooks/useOrchestraResults';
 import { useOrchestraThreadTeam } from '../hooks/useOrchestraThreadTeam';
 import { apiFetch } from '../utils/api';
 import { notifyAgent } from '../utils/agentNotifications';
@@ -350,11 +351,12 @@ const TerminalPaneContent = function TerminalPaneContent({
     lead: currentSession ? { id: currentSession.id } : null,
     messages: structuredMessages, steps: orchestraGraph.steps, sessions,
   });
+  const orchestraResults = useOrchestraResults({ tasks: orchestraTeam.control.tasks, workers: orchestraTeam.workers, workspacePath: sessionCwd, lookOnly: orchestraTeam.control.lookOnly === true });
   const orchestraTeamView = useMemo(() => (orchestraTeam.team ? {
-    members: orchestraTeam.team.members, workers: orchestraTeam.workers, snapshots: orchestraTeam.snapshots, states: orchestraTeam.states,
+    members: orchestraTeam.team.members, workers: orchestraTeam.workers, snapshots: orchestraTeam.snapshots, states: orchestraTeam.states, results: orchestraResults,
     failures: orchestraTeam.failures, notice: orchestraTeam.notice, control: orchestraTeam.control, onApproveWorker: orchestraTeam.approveWorker, onRetryWorker: orchestraTeam.retryWorker, onOpenWorker: selectSession,
   } : null), [orchestraTeam.team, orchestraTeam.workers, orchestraTeam.snapshots, orchestraTeam.states, orchestraTeam.failures, orchestraTeam.notice, orchestraTeam.control,
-    orchestraTeam.approveWorker, orchestraTeam.retryWorker, selectSession]);
+    orchestraTeam.approveWorker, orchestraTeam.retryWorker, selectSession, orchestraResults]);
   // What the thread's team will be for the next message: the one set up on the canvas before Start, else its history's.
   const threadTeam = useOrchestraThreadTeam(pane.sessionId, orchestraTeam.team);
   const orchestraTeamEdit = useMemo(() => ({ team: threadTeam.team, members: threadTeam.members, agents: leadCatalog, onChange: threadTeam.setMembers }),
