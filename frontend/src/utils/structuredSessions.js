@@ -71,6 +71,7 @@ export function buildStructuredSession(snapshot, metadata = {}) {
     ...(snapshot?.reasoning ? { reasoning: snapshot.reasoning } : {}),
     ...(snapshot?.serviceTier === null || typeof snapshot?.serviceTier === 'string' ? { serviceTier: snapshot.serviceTier } : {}),
     ...(typeof snapshot?.accessMode === 'string' ? { accessMode: snapshot.accessMode } : {}),
+    ...(Array.isArray(snapshot?.extraFolders) && snapshot.extraFolders.length ? { extraFolders: snapshot.extraFolders.filter(folder => typeof folder === 'string') } : {}),
     cwd: snapshot?.cwd ?? '',
     groupPath: projectPath,
     workspaceRoot: snapshot?.cwd ?? '',

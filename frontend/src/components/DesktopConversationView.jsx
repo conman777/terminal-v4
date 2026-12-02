@@ -24,6 +24,7 @@ import { workspaceKeyboardBlocked } from '../utils/workspaceKeyboardScope';
 import { foldedMessageKey, registerFoldedSearchGroup } from '../utils/foldedConversationSearch';
 import { ProjectFilePreview } from './ProjectFilePreview';
 import { approvalAllowLabel } from '../utils/approvalAllowLabel';
+import { OutsideFolderApproval } from './OutsideFolderApproval';
 import { captureAuthScope, isAuthScopeCurrent, subscribeAuth } from '../utils/auth';
 import { getActiveEnvironment, subscribeEnvironment } from '../utils/remoteEnvironments';
 import { environmentAllows } from '../utils/runtimePermissions';
@@ -1522,7 +1523,20 @@ export function DesktopConversationView({
             </div></div>
           )}
 
-          {isStructured && pendingApproval && !pendingApproval.decisionUncertain && !pendingApproval.decisionUnconfirmed && !['ask_user', 'background_read_output'].includes(pendingApproval.toolName) && (
+          {isStructured && pendingApproval?.outsideFolder && !pendingApproval.decisionUncertain && !pendingApproval.decisionUnconfirmed && (
+            <div className="cc-message cc-assistant">
+              <div className="cc-assistant-bubble">
+                <OutsideFolderApproval key={pendingApproval.approvalId || pendingApproval.seq} approval={pendingApproval} count={pendingApprovalCount}
+                  allowFolder={allowApprovalForSession} onApprove={onApprove}
+                  disabled={!onApprove || isApproving || isBrowserApproving || isInterrupting || requiresCleanup} />
+                {!onApprove && <p className="structured-approval-help">Approval actions are unavailable in this view.</p>}
+                {requiresCleanup && <p className="structured-approval-help">Complete cancellation before responding to this approval.</p>}
+                {isApproving && <p role="status">Submitting approval decision…</p>}
+              </div>
+            </div>
+          )}
+
+          {isStructured && pendingApproval && !pendingApproval.outsideFolder && !pendingApproval.decisionUncertain && !pendingApproval.decisionUnconfirmed && !['ask_user', 'background_read_output'].includes(pendingApproval.toolName) && (
             <div className="cc-message cc-assistant">
               <div className="cc-assistant-bubble">
                 <div className={`structured-approval-prompt${approvalInfo.browserTool ? ' structured-browser-approval' : ''}`} role="group" aria-label="Approval required">

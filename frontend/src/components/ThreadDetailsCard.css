@@ -102,3 +102,14 @@ a.thread-details-row:focus-visible,
 a.thread-details-row { color: var(--text-primary); text-decoration: none; }
 a.thread-details-row:hover { background: var(--bg-hover); }
 .thread-pr-status.failing span { color: var(--error); }
+
+.thread-details-folders { padding: 4px 8px 6px; border-top: 1px solid var(--border-subtle); margin-top: 6px; }
+.thread-details-folders h3 { margin: 4px 0; color: var(--text-secondary); font: 500 12px/1.4 var(--font-ui); }
+.thread-details-folders ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.thread-details-folders li { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.thread-details-folders code { flex: 1; min-width: 0; overflow: hidden; color: var(--text-primary); font: 12px/1.6 var(--font-mono, ui-monospace, monospace); text-overflow: ellipsis; white-space: nowrap; }
+.thread-details-folders button { flex: none; width: 28px; height: 28px; border: 0; border-radius: var(--ui-control-radius, 8px); background: transparent; color: var(--text-secondary); font: 16px/1 var(--font-ui); cursor: pointer; }
+.thread-details-folders button:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
+.thread-details-folders button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
+.thread-details-folders button:disabled { opacity: .55; cursor: default; }
+@media (pointer: coarse) { .thread-details-folders button { width: 44px; height: 44px; } }

@@ -355,6 +355,17 @@ describe('useStructuredSession websocket lifecycle', () => {
     expect(result.current.messages.map(message => [message.role, message.content])).toEqual([['user', 'Question'], ['assistant', 'Answer']]);
   });
 
+  it('keeps the outside folder an approval names and sends allowing it as a chat-wide decision', async () => {
+    const { result } = renderHook(() => useStructuredSession({ sessionId: 'ss-outside', active: true }));
+    await act(async () => { await Promise.resolve(); });
+    const outsideFolder = { path: '~/.codex/sessions', grantable: true };
+    act(() => { MockWebSocket.instances[0].onmessage({ data: JSON.stringify({ __terminal_meta: true, type: 'structured_event', event: { seq: 1, ts: 5, type: 'approval_required', approvalId: 'outside-1', toolName: 'Read', toolInput: { file_path: '/Users/x/.codex/sessions/a' }, description: 'Claude wants to use Read.', outsideFolder } }) }); });
+    const approval = result.current.pendingApproval;
+    apiFetch.mockResolvedValueOnce({ ok: true });
+    await act(async () => { await result.current.approve(true, approval, undefined, { forSession: true }); });
+    expect([approval.outsideFolder, apiFetch.mock.calls.at(-1)[1].body]).toEqual([outsideFolder, expect.objectContaining({ approved: true, forSession: true })]);
+  });
+
   it('retains a pending approval until the decision is accepted and exposes failed decisions', async () => {
     const { result } = renderHook(() => useStructuredSession({ sessionId: 'ss-approval', active: true }));
     await act(async () => { await Promise.resolve(); });

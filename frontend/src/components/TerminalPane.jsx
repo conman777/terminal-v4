@@ -183,7 +183,7 @@ const TerminalPaneContent = function TerminalPaneContent({
     });
   }, []);
 
-  const { activeSessionId, listSessionGitBranches, checkoutSessionGitBranch, sendToSession, sendRawToSession, renameSession, updateThreadMetadata, updateStructuredSessionSelection, updateStructuredSessionAccess, createSession, selectSession, closeSession, restoreSession } = useTerminalSession();
+  const { activeSessionId, listSessionGitBranches, checkoutSessionGitBranch, sendToSession, sendRawToSession, renameSession, updateThreadMetadata, updateStructuredSessionSelection, updateStructuredSessionAccess, removeStructuredSessionFolder, createSession, selectSession, closeSession, restoreSession } = useTerminalSession();
 
   const selectableSessions = useMemo(
     () => sessions.filter((session) => !session.thread?.archived && !isCompanionSession(session)),
@@ -930,6 +930,16 @@ const TerminalPaneContent = function TerminalPaneContent({
     }
   }, [currentSession?.accessMode, pane.sessionId, updateStructuredSessionAccess]);
 
+  const handleRemoveFolder = useCallback(async (folder) => {
+    const sessionId = pane.sessionId;
+    if (!sessionId) return;
+    try {
+      await removeStructuredSessionFolder(sessionId, folder);
+    } catch (error) {
+      setModelUpdate({ sessionId, pending: false, error: error.message || 'Unable to remove the folder. It is still open to this chat.' });
+    }
+  }, [pane.sessionId, removeStructuredSessionFolder]);
+
   const handleCwdChange = useCallback((cwd) => {
     if (cwdSession.current.id !== pane.sessionId || cwdSession.current.generation !== cwdGeneration) return;
     setCwdSnapshot({ sessionId: pane.sessionId, generation: cwdGeneration, cwd });
@@ -1154,6 +1164,8 @@ const TerminalPaneContent = function TerminalPaneContent({
                   machine={environment?.label || environment?.url || 'This server'}
                   cwd={sessionCwd}
                   git={threadGit}
+                  extraFolders={currentSession?.extraFolders}
+                  onRemoveFolder={agentExecutionAllowed ? handleRemoveFolder : undefined}
                   onOpenFiles={onOpenFiles ? (path => { setDetailsOpen(false); onOpenFiles(path); }) : undefined}
                   renderChanges={({ icon, label }) => <WorkspaceToolsButton initialTool="git" ariaLabel="Review changes" icon={icon} label={label}
                     workspacePath={sessionCwd} currentSessionId={pane.sessionId} onStartTask={onStartWorkspaceTask} />}
