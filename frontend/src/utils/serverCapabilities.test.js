@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  LOOK_ONLY_API_LEVEL,
   REQUIRED_API_LEVEL,
   checkServerInfo,
   dismissBanner,
@@ -67,6 +68,17 @@ describe('isServerOlderThanScreen', () => {
   it('is true for a lower level and carries the server build time', async () => {
     await checkServerInfo({ fetcher: answer({ apiLevel: REQUIRED_API_LEVEL - 1, builtAt: '2026-10-01T00:00:00Z' }), force: true });
     expect([isServerOlderThanScreen(), getServerInfo().builtAt]).toEqual([true, '2026-10-01T00:00:00Z']);
+  });
+});
+
+describe('look-only level', () => {
+  it('is offered from level 3 while a level 2 server is still accepted by the screen', async () => {
+    const levels = [];
+    for (const apiLevel of [2, 3, 4]) {
+      await checkServerInfo({ fetcher: answer({ apiLevel }), force: true });
+      levels.push([serverSupports(LOOK_ONLY_API_LEVEL), isServerOlderThanScreen()]);
+    }
+    expect([LOOK_ONLY_API_LEVEL, REQUIRED_API_LEVEL, levels]).toEqual([3, 2, [[false, false], [true, false], [true, false]]]);
   });
 });
 

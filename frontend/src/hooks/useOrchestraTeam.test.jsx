@@ -66,6 +66,21 @@ beforeEach(() => {
 
 afterEach(() => { vi.useRealTimers(); });
 
+describe('useOrchestraTeam look only', () => {
+  it('passes the run\'s lookOnly flag on to the controls, false when the server does not send it', async () => {
+    server.started = serverRun({ 0: 'working' }, { lookOnly: true });
+    const first = setup();
+    await waitFor(() => expect(first.hook.result.current.run?.id).toBe('run-1'));
+    const on = first.hook.result.current.control.lookOnly;
+    first.hook.unmount();
+    server.runs = [];
+    server.started = serverRun({ 0: 'working' });
+    const second = setup();
+    await waitFor(() => expect(second.hook.result.current.run?.id).toBe('run-1'));
+    expect([on, second.hook.result.current.control.lookOnly]).toEqual([true, false]);
+  });
+});
+
 describe('useOrchestraTeam', () => {
   it('asks the server to run the started plan once and shows its tasks, workers and states', async () => {
     server.started = serverRun({ 0: 'working', 1: 'done', 2: 'waiting' });

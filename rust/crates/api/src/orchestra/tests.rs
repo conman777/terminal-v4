@@ -1007,7 +1007,12 @@ async fn a_restart_between_steps_resumes_without_repeating_work() {
     saved.tasks[1].state = TaskState::Starting;
     saved.tasks[1].worker_id = Some("ss-mid".into());
     saved.tasks[1].prompt_request = Some(Uuid::new_v4().to_string());
-    let prompt = text::worker_prompt(&saved.request, &saved.plan_tasks(), 1, false);
+    let prompt = text::worker_prompt(
+        &saved.request,
+        &saved.plan_tasks(),
+        1,
+        text::Workspace::Shared,
+    );
     host.push("ss-mid", |seq| user(seq, &prompt));
     run::save(data.path(), &saved).unwrap();
 
@@ -1954,6 +1959,7 @@ async fn a_run_saved_before_the_run_controls_still_loads_and_resumes() {
     let data = tempfile::tempdir().unwrap();
     run::save(data.path(), &old).unwrap();
     assert_eq!(run::load_owner(data.path(), OWNER), vec![old]);
+    assert!(!run::load_owner(data.path(), OWNER)[0].look_only);
 
     let folder = tempfile::tempdir().unwrap();
     let host = FakeHost::with_lead(folder.path(), lead_events(default_tasks()));
@@ -1977,5 +1983,278 @@ async fn a_run_saved_before_the_run_controls_still_loads_and_resumes() {
             json!([])
         )
     );
+    coordinator.shutdown().await;
+}
+
+// ---- Look-only runs ----
+
+const SWITCH_ON_START: &str = "Start the plan. V4 is giving each task to its agent.\n\n<orchestra-plan-edits>\nThe user edited the plan. Use exactly these tasks:\n{\"tasks\":[{\"title\":\"Look\",\"parallel\":false,\"agent\":\"builder-1\",\"brief\":\"Read it.\"}],\"lookOnly\":true}\n</orchestra-plan-edits>";
+
+fn look_only_events(tasks: Value) -> Vec<Event> {
+    let start = format!(
+        "{TEAM_START_TEXT}\n\n<orchestra-plan-edits>\nThe user edited the plan. Use exactly these tasks:\n{}\n</orchestra-plan-edits>{}",
+        json!({"tasks": tasks, "lookOnly": true}),
+        block()
+    );
+    let mut events = lead_events(tasks);
+    events[3] = user(4, &start);
+    events
+}
+
+#[test]
+fn the_look_only_switch_travels_in_the_plan_edits_block_of_the_start_message() {
+    let with_switch = vec![
+        user(1, &format!("Review it{}", block())),
+        assistant(2, &plan_card(default_tasks())),
+        user(3, &format!("{SWITCH_ON_START}{}", block())),
+    ];
+    let bare = lead_events(default_tasks());
+    let edited_without_switch = |flag: &str| {
+        vec![
+            user(1, &format!("Review it{}", block())),
+            assistant(2, &plan_card(default_tasks())),
+            user(
+                3,
+                &format!(
+                    "{TEAM_START_TEXT}\n\n<orchestra-plan-edits>\nThe user edited the plan. Use exactly these tasks:\n{{\"tasks\":[{{\"title\":\"Look\"}}]{flag}}}\n</orchestra-plan-edits>{}",
+                    block()
+                ),
+            ),
+        ]
+    };
+    let on = started_plan(&with_switch).unwrap();
+    assert_eq!(
+        (
+            on.look_only,
+            on.tasks
+                .iter()
+                .map(|t| t.title.as_str())
+                .collect::<Vec<_>>(),
+            on.start_seq,
+        ),
+        (true, vec!["Look"], 3)
+    );
+    assert_eq!(
+        (
+            started_plan(&bare).unwrap().look_only,
+            started_plan(&edited_without_switch("")).unwrap().look_only,
+            started_plan(&edited_without_switch(",\"lookOnly\":false"))
+                .unwrap()
+                .look_only,
+            started_plan(&edited_without_switch(",\"lookOnly\":\"true\""))
+                .unwrap()
+                .look_only,
+        ),
+        (false, false, false, false)
+    );
+}
+
+#[test]
+fn a_look_only_worker_prompt_starts_in_plan_mode_and_asks_for_findings_not_changes() {
+    let tasks = [PlanTask {
+        title: "Review the API".into(),
+        brief: "Read the handlers.".into(),
+        agent: "builder-1".into(),
+        parallel: true,
+    }];
+    let prompt = text::worker_prompt("Review it", &tasks, 0, text::Workspace::LookOnly);
+    assert!(crate::structured::is_plan_request(&prompt));
+    for expected in [
+        "Your task: 1. Review the API\nRead the handlers.",
+        "This run is look only. Do not change, create or delete any file",
+        "not a planning request",
+        "end with a short report: what you found",
+    ] {
+        assert!(prompt.contains(expected), "{expected}");
+    }
+    for unexpected in [
+        "check.mjs",
+        "what you changed",
+        "own copy of the project",
+        "Change only what your task needs",
+    ] {
+        assert!(!prompt.contains(unexpected), "{unexpected}");
+    }
+    assert!(!crate::structured::is_plan_request(&text::worker_prompt(
+        "Review it",
+        &tasks,
+        0,
+        text::Workspace::Shared
+    )));
+}
+
+#[test]
+fn a_look_only_results_message_says_nothing_was_changed_and_only_mentions_merging_to_rule_it_out() {
+    let plan = started_plan(&look_only_events(default_tasks())).unwrap();
+    let lead = snapshot(LEAD, "/repo", "claude", Vec::new());
+    let repository = git::LeadRepository {
+        root: "/repo".into(),
+        branch: "main".into(),
+        relative: "".into(),
+    };
+    let mut run = Run::new(OWNER, &lead, plan, Ok(repository));
+    for task in &mut run.tasks {
+        task.state = TaskState::Done;
+        task.reply = "Nothing wrong.".into();
+    }
+    let text = run.results_text();
+    assert_eq!(
+        (
+            text.starts_with(TEAM_RESULTS_PREFIX),
+            text.ends_with(
+                "so summarise what they found and do not change anything unless the user asks."
+            ),
+            text.to_lowercase().matches("merge").count(),
+            run.repository.is_none(),
+            run.waves(),
+        ),
+        (true, true, 1, true, vec![vec![0, 1], vec![2]])
+    );
+}
+
+#[tokio::test]
+async fn a_look_only_run_reads_the_leads_folder_in_parallel_and_never_touches_git() {
+    let data = tempfile::tempdir().unwrap();
+    let repo = repository();
+    let root = repo.path().canonicalize().unwrap();
+    let head = git(&root, &["rev-parse", "HEAD"]);
+    let host = FakeHost::with_lead(&root, look_only_events(default_tasks()));
+    let coordinator = Coordinator::new(data.path().into(), host.clone());
+    let started = coordinator.start(OWNER, LEAD).await.ok().unwrap();
+    assert_eq!(
+        (
+            started["lookOnly"].clone(),
+            started["repository"].clone(),
+            started["sharedReason"].clone()
+        ),
+        (json!(true), Value::Null, Value::Null)
+    );
+    eventually("both workers of the wave, neither finished", || {
+        (host.sent_to("ss-w1").len() == 1 && host.sent_to("ss-w2").len() == 1).then_some(())
+    })
+    .await;
+    let root_text = root.to_str().unwrap().to_owned();
+    assert_eq!(
+        host.created()
+            .iter()
+            .map(|worker| worker.cwd.clone())
+            .collect::<Vec<_>>(),
+        vec![root_text.clone(), root_text.clone()]
+    );
+    for worker in ["ss-w1", "ss-w2"] {
+        let prompt = &host.sent_to(worker)[0];
+        assert!(crate::structured::is_plan_request(prompt), "{prompt}");
+        assert!(prompt.contains("This run is look only"));
+        assert!(!prompt.contains("own copy of the project"));
+    }
+    assert_eq!(
+        host.access.lock().unwrap().clone(),
+        Vec::<(String, String)>::new(),
+        "plan mode replaces the team access mode"
+    );
+    assert_eq!(git(&root, &["worktree", "list"]).lines().count(), 1);
+
+    host.finish("ss-w1", "Filters look fine.");
+    host.finish("ss-w2", "Editing looks fine.");
+    eventually("reviewer", || host.sent_to("ss-w3").pop()).await;
+    assert_eq!(host.created()[2].cwd, root_text);
+    host.finish("ss-w3", "All good.");
+    let run = until_status(&coordinator, "reported").await;
+
+    assert_eq!(
+        (
+            run["attention"].clone(),
+            run["leftovers"].clone(),
+            run["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|task| (task["worktree"].clone(), task["merge"].clone()))
+                .collect::<Vec<_>>(),
+        ),
+        (
+            json!([]),
+            json!([]),
+            vec![(Value::Null, json!("pending")); 3]
+        )
+    );
+    let report = host.sent_to(LEAD).pop().unwrap();
+    assert!(report.starts_with(TEAM_RESULTS_PREFIX));
+    assert!(report.contains("Task 1 · Add filters (Codex)\nFilters look fine."));
+    assert!(report.contains(
+        "This was a look-only run: the agents only read the project and nobody changed any files."
+    ));
+    assert!(
+        report.ends_with(&block()),
+        "the lead's standing instructions follow unchanged"
+    );
+    assert!(!report.contains("Needs attention"));
+    assert_eq!(
+        (
+            git(&root, &["worktree", "list"]).lines().count(),
+            git(&root, &["branch", "--format=%(refname:short)"]),
+            git(&root, &["rev-parse", "HEAD"]),
+            git(&root, &["status", "--porcelain"]),
+        ),
+        (1, "main".to_owned(), head, String::new())
+    );
+    coordinator.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_look_only_run_in_a_folder_that_is_not_a_git_project_still_runs_a_wave_together() {
+    let data = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let host = FakeHost::with_lead(folder.path(), look_only_events(default_tasks()));
+    let coordinator = Coordinator::new(data.path().into(), host.clone());
+    coordinator.start(OWNER, LEAD).await.ok().unwrap();
+    eventually("both workers", || {
+        (host.sent_to("ss-w1").len() == 1 && host.sent_to("ss-w2").len() == 1).then_some(())
+    })
+    .await;
+    host.finish("ss-w1", "One.");
+    host.finish("ss-w2", "Two.");
+    eventually("reviewer", || host.sent_to("ss-w3").pop()).await;
+    host.finish("ss-w3", "Three.");
+    until_status(&coordinator, "reported").await;
+    coordinator.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_provider_with_no_look_only_mode_is_refused_and_never_started_with_write_access() {
+    let team = json!({"members":[
+        {"role":"builder","agentId":"mystery","model":"m-1","label":"Mystery"}
+    ]});
+    let mystery_block = format!(
+        "\n\n<orchestra-mode>\nOrchestra mode is on for this thread. You lead a team of agents.\nTeam: {team}\n</orchestra-mode>"
+    );
+    let tasks = json!([{"title":"Look","agent":"builder-1"},{"title":"Later","agent":"builder-1"}]);
+    let mut events = look_only_events(tasks.clone());
+    events[0] = user(1, &format!("Review it{mystery_block}"));
+    events[3] = user(
+        4,
+        &format!(
+            "{TEAM_START_TEXT}\n\n<orchestra-plan-edits>\nThe user edited the plan. Use exactly these tasks:\n{}\n</orchestra-plan-edits>{mystery_block}",
+            json!({"tasks": tasks, "lookOnly": true})
+        ),
+    );
+    let data = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let host = FakeHost::with_lead(folder.path(), events);
+    let coordinator = Coordinator::new(data.path().into(), host.clone());
+    coordinator.start(OWNER, LEAD).await.ok().unwrap();
+    let failed = until_task(&coordinator, 0, "failed").await;
+    assert_eq!(
+        failed["error"],
+        "Could not start: Mystery has no look-only mode."
+    );
+    until_task(&coordinator, 1, "skipped").await;
+    assert_eq!(host.created(), Vec::<Created>::new());
+    assert!(host
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(to, _, _)| to == LEAD));
     coordinator.shutdown().await;
 }

@@ -1,6 +1,7 @@
 //! Reads an Orchestra team plan from the lead thread's stored history, the same way the
 //! canvas does (frontend/src/utils/orchestraTeam.js, orchestraGraph.js, orchestraCards.js).
 
+use crate::structured::PLAN_MARKER;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use terminal_v4_core::StructuredSessionEvent;
@@ -14,7 +15,6 @@ const TEAM_LINE: &str = "\nTeam: ";
 const EDITS_OPEN: &str = "<orchestra-plan-edits>";
 const EDITS_CLOSE: &str = "</orchestra-plan-edits>";
 const CARD_FENCE: &str = "```orchestra";
-const PLAN_MARKER: &str = "[Plan] ";
 const MAX_TASKS: usize = 12;
 /// Mirrors MAX_TEAM_BUILDERS in frontend/src/utils/orchestraTeam.js.
 const MAX_BUILDERS: usize = 8;
@@ -61,6 +61,15 @@ pub(crate) struct TeamPlan {
     pub start_seq: i64,
     /// The lead already got the team's results for this start (an earlier team runner sent them).
     pub reported: bool,
+    /// The start message asked for a look-only run: agents read, nobody changes anything.
+    pub look_only: bool,
+}
+
+/// What the `<orchestra-plan-edits>` block of a start message carries.
+#[derive(Default)]
+struct PlanEdits {
+    tasks: Option<Vec<PlanTask>>,
+    look_only: bool,
 }
 
 fn clip(value: &Value, max: usize) -> String {
@@ -169,24 +178,27 @@ fn strip_instructions(text: &str) -> &str {
     instructions_block(text).map_or(text, |start| &text[..start])
 }
 
-fn split_plan_edits(text: &str) -> (&str, Option<Vec<PlanTask>>) {
+fn split_plan_edits(text: &str) -> (&str, PlanEdits) {
     let trimmed = text.trim_end();
     if !trimmed.ends_with(EDITS_CLOSE) {
-        return (text, None);
+        return (text, PlanEdits::default());
     }
     let Some(open) = trimmed.rfind(EDITS_OPEN) else {
-        return (text, None);
+        return (text, PlanEdits::default());
     };
     let inner = &trimmed[open + EDITS_OPEN.len()..trimmed.len() - EDITS_CLOSE.len()];
     let shown = text[..open].trim_end();
     let Some(json_start) = inner.find('{') else {
-        return (shown, None);
+        return (shown, PlanEdits::default());
     };
-    let tasks = serde_json::from_str::<Value>(inner[json_start..].trim())
+    let edits = serde_json::from_str::<Value>(inner[json_start..].trim())
         .ok()
-        .map(|value| clean_tasks(&value["tasks"]))
-        .filter(|tasks| !tasks.is_empty());
-    (shown, tasks)
+        .map(|value| PlanEdits {
+            tasks: Some(clean_tasks(&value["tasks"])).filter(|tasks| !tasks.is_empty()),
+            look_only: value["lookOnly"] == true,
+        })
+        .unwrap_or_default();
+    (shown, edits)
 }
 
 fn clean_tasks(value: &Value) -> Vec<PlanTask> {
@@ -329,6 +341,7 @@ pub(crate) fn started_plan(events: &[StructuredSessionEvent]) -> Result<TeamPlan
     }
     let (_, edits) = split_plan_edits(strip_instructions(start_text));
     let tasks = edits
+        .tasks
         .or(plan)
         .filter(|tasks| !tasks.is_empty())
         .ok_or("The team plan has no tasks")?;
@@ -345,6 +358,7 @@ pub(crate) fn started_plan(events: &[StructuredSessionEvent]) -> Result<TeamPlan
         request,
         instructions: start_text[block..].to_owned(),
         start_seq: messages[start].0,
+        look_only: edits.look_only,
         reported: messages[start + 1..].iter().any(|(_, message)| {
             matches!(message, Message::User(text) if visible_text(text).starts_with(TEAM_RESULTS_PREFIX))
         }),

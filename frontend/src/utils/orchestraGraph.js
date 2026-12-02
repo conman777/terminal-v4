@@ -196,14 +196,17 @@ function cleanEditedTask(item) {
   return { title, parallel: item.parallel === true, ...(agent ? { agent } : {}), ...(brief ? { brief } : {}) };
 }
 
-export function withPlanEdits(text, tasks) {
+// `lookOnly` rides in the same block (rust/crates/api/src/orchestra/plan.rs reads it): the server then
+// runs the team with read-only agents in the lead's folder, with no worktrees or merges.
+export function withPlanEdits(text, tasks, { lookOnly = false } = {}) {
   const edited = (Array.isArray(tasks) ? tasks : []).map(cleanEditedTask).filter(Boolean).slice(0, MAX_PLAN_TASKS);
   if (!edited.length) return text;
-  const json = JSON.stringify({ tasks: edited }).replace(/</g, '\\u003c');
+  const json = JSON.stringify(lookOnly ? { tasks: edited, lookOnly: true } : { tasks: edited }).replace(/</g, '\\u003c');
   return `${text}\n\n<orchestra-plan-edits>\nThe user edited the plan. Use exactly these tasks:\n${json}\n</orchestra-plan-edits>`;
 }
 
-// Splits a start message into what the user sees and the tasks they edited (null when none or invalid).
+// Splits a start message into what the user sees and the tasks they edited (null when none or invalid);
+// `lookOnly: true` is present only when the user switched it on.
 export function parsePlanEdits(text) {
   const match = typeof text === 'string' ? PLAN_EDITS_PATTERN.exec(text) : null;
   if (!match) return { text, tasks: null };
@@ -211,7 +214,7 @@ export function parsePlanEdits(text) {
   try {
     const parsed = JSON.parse(match[1]);
     const tasks = (Array.isArray(parsed?.tasks) ? parsed.tasks : []).map(cleanEditedTask).filter(Boolean).slice(0, MAX_PLAN_TASKS);
-    return { text: shown, tasks: tasks.length ? tasks : null };
+    return { text: shown, tasks: tasks.length ? tasks : null, ...(parsed?.lookOnly === true ? { lookOnly: true } : {}) };
   } catch {
     return { text: shown, tasks: null };
   }

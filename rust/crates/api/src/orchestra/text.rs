@@ -2,6 +2,7 @@
 //! They match frontend/src/utils/orchestraTeam.js so the lead's instructions keep working.
 
 use super::plan::{Member, PlanTask, TEAM_RESULTS_PREFIX};
+use crate::structured::PLAN_MARKER;
 
 const REPLY_LIMIT: usize = 1200;
 const TITLE_BYTES: usize = 80;
@@ -13,6 +14,23 @@ const CHECK_LINES: [&str; 2] = [
 ];
 const SHARED_FOLDER: &str = "Other agents share this project folder and may be editing other files right now. Change only what your task needs and never undo changes you did not make.";
 const OWN_WORKTREE: &str = "You work in your own copy of the project: a Git worktree on its own branch. Other agents work in their own copies at the same time. When your part of the plan finishes, V4 commits your changes and merges your branch into the lead's branch, so change only what your task needs, do not switch branches and do not commit yourself.";
+
+const LOOK_ONLY: &str = "This run is look only. Do not change, create or delete any file and do not commit. Other agents are reading the project folder at the same time.";
+const LOOK_ONLY_REPLY: &str = "This is not a planning request: do not write an implementation plan. Read what you need, then reply with your findings.";
+const LOOK_ONLY_CLOSE: &str = "Do the task fully, then end with a short report: what you found, with file paths and line numbers where they help, and anything you could not check.";
+const LOOK_ONLY_RESULT: &str = "This was a look-only run: the agents only read the project and nobody changed any files. There is nothing to merge or check in changed files, so summarise what they found and do not change anything unless the user asks.";
+
+/// Where a worker runs, which decides what its prompt tells it about the folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Workspace {
+    /// Its own Git worktree; V4 merges the branch afterwards.
+    Worktree,
+    /// The lead's folder, shared with writers.
+    Shared,
+    /// The lead's folder, read only. The prompt starts with the plan marker so the provider runs
+    /// the turn in its own read-only plan mode.
+    LookOnly,
+}
 
 pub(crate) fn worker_title(index: usize, title: &str) -> String {
     let full = format!("Task {} · {title}", index + 1);
@@ -54,7 +72,7 @@ pub(crate) fn worker_prompt(
     request: &str,
     tasks: &[PlanTask],
     index: usize,
-    isolated: bool,
+    workspace: Workspace,
 ) -> String {
     let plan = tasks
         .iter()
@@ -84,8 +102,17 @@ pub(crate) fn worker_prompt(
         format!("Request: {request}"),
         format!("Plan:\n{plan}"),
         format!("Your task: {}. {}{brief}", index + 1, task.title),
-        if isolated { OWN_WORKTREE } else { SHARED_FOLDER }.to_owned(),
     ];
+    match workspace {
+        Workspace::Worktree => parts.push(OWN_WORKTREE.to_owned()),
+        Workspace::Shared => parts.push(SHARED_FOLDER.to_owned()),
+        Workspace::LookOnly => {
+            parts.extend(
+                [LOOK_ONLY, LOOK_ONLY_REPLY, CHECK_LINES[0], LOOK_ONLY_CLOSE].map(str::to_owned),
+            );
+            return format!("{PLAN_MARKER}{}", parts.join("\n\n"));
+        }
+    }
     parts.extend(CHECK_LINES.iter().map(|line| (*line).to_owned()));
     parts.push("Do the task fully, check your own work, then end with a short summary: what you changed, how you checked it, and anything you could not do.".into());
     parts.join("\n\n")
@@ -97,7 +124,11 @@ pub(crate) struct TaskResult<'a> {
     pub reply: String,
 }
 
-pub(crate) fn results_text(results: &[TaskResult<'_>], attention: &[String]) -> String {
+pub(crate) fn results_text(
+    results: &[TaskResult<'_>],
+    attention: &[String],
+    look_only: bool,
+) -> String {
     let mut parts = vec![TEAM_RESULTS_PREFIX.to_owned()];
     for (index, result) in results.iter().enumerate() {
         let reply: String = result.reply.trim().chars().take(100_000).collect();
@@ -121,7 +152,9 @@ pub(crate) fn results_text(results: &[TaskResult<'_>], attention: &[String]) -> 
             result.member.label
         ));
     }
-    if !attention.is_empty() {
+    if look_only {
+        parts.push(LOOK_ONLY_RESULT.to_owned());
+    } else if !attention.is_empty() {
         let items: Vec<_> = attention.iter().map(|item| format!("- {item}")).collect();
         parts.push(format!(
             "Needs attention (V4 stopped instead of forcing these):\n{}",
