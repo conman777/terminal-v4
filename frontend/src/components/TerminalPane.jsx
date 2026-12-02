@@ -73,7 +73,7 @@ import { extractTerminalPreviewLines, getPaneSessionLabel, isReasonablePaneSumma
 
 const ACCESS_OPTIONS = [
   { value: 'supervised', label: 'Supervised', description: 'Ask before editing files or running commands' },
-  { value: 'auto-edit', label: 'Auto-edit', description: "Edit files in the thread's folder without asking" },
+  { value: 'auto-edit', label: 'Auto', description: 'Run safe actions without asking, like Claude Code and Codex; ask before risky ones' },
   { value: 'full', label: 'Full access', description: 'Edit and run anything without asking' },
 ];
 
@@ -1654,7 +1654,7 @@ const TerminalPaneContent = function TerminalPaneContent({
                     onContinueIn={onStartThreadWithPrompt && isStructuredSession && currentSession?.cwd ? handleContinueIn : null} />
                 </div> : isStructuredSession ? <span className="session-composer-context">{getStructuredAgentLabel(currentSession)}{currentSession?.model ? ` · ${currentSession.model}` : ''}</span> : undefined}
                 composerStatusAction={<>
-                  {showsAccess && (!accessInPicker || composerAccess !== 'auto-edit') && <ComposerPicker label="Access" menuTitle="Access"
+                  {showsAccess && <ComposerPicker label="Access" menuTitle="Access"
                     className={`session-access-picker composer-access-chip composer-access-chip-${composerAccess}`}
                     value={composerAccess} options={ACCESS_OPTIONS}
                     disabled={modelChangeDisabled} onChange={handleSelectAccess}

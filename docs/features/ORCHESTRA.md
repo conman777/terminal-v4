@@ -159,14 +159,14 @@ isolation); the canvas does not know that before the run starts, so it says noth
 2. The coordinator (`rust/crates/api/src/orchestra.rs`) runs the waves in order. For each
    task it creates a worker thread on the member's provider and model
    (`Task N · title`), links it to the lead in thread lineage, sets Claude workers in
-   Auto-edit to Supervised (Claude refuses commands in Auto-edit without asking) and
+   Auto to Supervised (the stored `auto-edit` mode, kept supervised for team agents) and
    sends the worker prompt.
 3. It watches the workers through their session event streams. A turn counts as over only
    on an explicit end event (`turn_completed`, Claude's `session_ended`, or V4's idle
    status). It is done when it ended successfully with an assistant reply. A 60-second
    recheck is only a safety net.
 4. When every wave has finished, it waits until the lead is not busy, sets a Claude lead
-   in Auto-edit to Supervised, and sends the results message once.
+   in Auto to Supervised, and sends the results message once.
 
 Approvals still happen in the browser: the canvas follows each worker's own thread and
 shows its approval cards. Retrying a failed, stopped, timed-out or skipped task

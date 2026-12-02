@@ -459,12 +459,36 @@ describe('TerminalPane', () => {
     const claude = await openAccess('ss-claude', { aiType: 'claude' });
     fireEvent.click(within(claude.group).getByRole('radio', { name: 'Full access' }));
     expect([claude.chip, claude.choices, updateStructuredSessionAccess.mock.calls]).toEqual([
-      null, [['Supervised', 'false'], ['Auto-edit', 'true'], ['Full access', 'false']], [['ss-claude', 'full']],
+      'Auto', [['Supervised', 'false'], ['Auto', 'true'], ['Full access', 'false']], [['ss-claude', 'full']],
     ]);
     claude.host.unmount(); claude.view.unmount();
     const codex = await openAccess('ss-codex', { runtime: 'codex', accessMode: 'supervised' });
     expect([codex.chip, codex.choices.map(([, checked]) => checked), screen.queryByRole('button', { name: 'Launch permissions unavailable' })]).toEqual([
       'Supervised', ['true', 'false', 'false'], null,
+    ]);
+  });
+
+  it('always shows the Access chip, labels the default mode Auto and lists it once in the picker', async () => {
+    const check = async (sessionId, session) => {
+      const view = render(<TerminalPane {...buildProps({ pane: { id: 'pane-1', sessionId }, sessions: [{ id: sessionId, title: 'Fix it', cwd: '/repo', ...session }] })} />);
+      const host = render(composerControls());
+      const chips = within(host.container).queryAllByRole('button', { name: 'Access' }).map(chip => chip.textContent);
+      fireEvent.click(await within(host.container).findByRole('button', { name: / model / }));
+      const groups = screen.getAllByRole('radiogroup', { name: 'Access' });
+      const result = [chips, groups.length, within(groups[0]).getAllByRole('radio').map(choice => choice.textContent), screen.getByText(/Run safe actions without asking/).textContent];
+      host.unmount(); view.unmount();
+      return result;
+    };
+    const description = 'Run safe actions without asking, like Claude Code and Codex; ask before risky ones';
+    const choices = ['Supervised', 'Auto', 'Full access'];
+    expect([
+      await check('ss-claude-default', { aiType: 'claude' }),
+      await check('ss-codex-default', { runtime: 'codex' }),
+      await check('ss-claude-auto', { aiType: 'claude', accessMode: 'auto-edit' }),
+    ]).toEqual([
+      [['Auto'], 1, choices, description],
+      [['Auto'], 1, choices, description],
+      [['Auto'], 1, choices, description],
     ]);
   });
 

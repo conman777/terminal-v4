@@ -13,6 +13,7 @@ mod background_actor;
 mod background_completion;
 #[cfg(unix)]
 mod background_turn;
+mod claude_permission_mode;
 #[cfg(test)]
 mod claude_regressions;
 pub(crate) mod cli_providers;
@@ -9169,18 +9170,29 @@ impl StructuredProvider for ClaudeStructuredProvider {
                 "claude".to_string()
             }
         });
-        Self::spawn_binary(options, &claude_bin)
+        let default_mode = claude_permission_mode::default_permission_mode(&claude_bin);
+        Self::spawn_with_default_mode(options, &claude_bin, default_mode)
     }
 }
 
 impl ClaudeStructuredProvider {
+    #[cfg(test)]
     fn spawn_binary(
         options: StructuredSpawnOptions,
         claude_bin: &str,
     ) -> Result<SpawnedStructuredProcess, String> {
-        let args = Self::args(
+        Self::spawn_with_default_mode(options, claude_bin, "auto")
+    }
+
+    fn spawn_with_default_mode(
+        options: StructuredSpawnOptions,
+        claude_bin: &str,
+        default_mode: &str,
+    ) -> Result<SpawnedStructuredProcess, String> {
+        let args = Self::args_with_default_mode(
             &options,
             matches!(std::env::var("CLAUDE_ASSUME_YES").as_deref(), Ok("true")),
+            default_mode,
         );
 
         // Never route the prompt through `cmd /C`: shell metacharacters in it
@@ -9245,7 +9257,18 @@ impl ClaudeStructuredProvider {
             events: rx.into(),
         })
     }
+    #[cfg(test)]
     fn args(options: &StructuredSpawnOptions, assume_yes: bool) -> Vec<String> {
+        Self::args_with_default_mode(options, assume_yes, "auto")
+    }
+
+    /// `default_mode` is what Auto chats run with: `auto` like Claude Code itself, or
+    /// `acceptEdits` for a CLI that predates it.
+    fn args_with_default_mode(
+        options: &StructuredSpawnOptions,
+        assume_yes: bool,
+        default_mode: &str,
+    ) -> Vec<String> {
         let mut args = vec![
             "-p".to_string(),
             "--output-format".to_string(),
@@ -9307,8 +9330,8 @@ impl ClaudeStructuredProvider {
             }
             Some("plan") => args.extend(["--permission-mode".to_owned(), "plan".to_owned()]),
             _ => {
-                args.extend(["--permission-mode".to_owned(), "acceptEdits".to_owned()]);
-                // Whatever acceptEdits would ask about becomes an approval card instead of a refusal.
+                args.extend(["--permission-mode".to_owned(), default_mode.to_owned()]);
+                // Whatever this mode would ask about becomes an approval card instead of a refusal.
                 if options.browser.is_some() {
                     args.extend([
                         "--permission-prompt-tool".to_owned(),
