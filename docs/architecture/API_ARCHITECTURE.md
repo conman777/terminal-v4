@@ -336,7 +336,7 @@ authenticated owner; malformed IDs and unsupported operations are rejected.
 | GET, PUT | /api/workspace/scripts?path= | Saved project scripts `{scripts: [{name, command}]}` (≤20) |
 | GET | /api/workspace/git/pull-request?path= | Pull request for the current branch with check counts and review decision (GitHub CLI) |
 | GET | /api/structured/usage | Tokens and cost per agent conversation, from reported usage |
-| PATCH | /api/structured/sessions/{id}/access | Set `{mode}`: supervised, auto-edit or full; applies from the next turn |
+| PATCH | /api/structured/sessions/{id}/access | Set `{mode}`: supervised, auto-edit (shown as Auto) or full; applies from the next turn |
 | PATCH | /api/structured/sessions/{id}/folders | Send `{remove}` with a folder path to stop passing it to Claude as `--add-dir`; applies from the next turn. Folders are added by choosing "Allow <folder> for this chat" on an approval |
 | GET, PUT, PATCH, DELETE | /api/messaging/telegram | Telegram gateway: status, connect `{token}`, `{enabled?, newPairingCode?}`, disconnect |
 | POST | /api/system/open-in-editor | Open an existing folder in an installed editor |

@@ -128,7 +128,7 @@ fn values_after(args: &[String], flag: &str) -> Vec<String> {
 }
 
 #[test]
-fn auto_edit_claude_asks_through_the_prompt_tool_like_supervised() {
+fn auto_claude_runs_in_auto_mode_and_asks_through_the_prompt_tool() {
     let (_dir, connection) = browser();
     let prompt_tool = |access: Option<&str>, connection| {
         let args = ClaudeStructuredProvider::args(&options(access, &[], connection), false);
@@ -147,11 +147,55 @@ fn auto_edit_claude_asks_through_the_prompt_tool_like_supervised() {
             prompt_tool(Some("auto-edit"), None),
         ],
         [
-            (vec!["acceptEdits".to_owned()], tool.clone()),
-            (vec!["acceptEdits".to_owned()], tool.clone()),
+            (vec!["auto".to_owned()], tool.clone()),
+            (vec!["auto".to_owned()], tool.clone()),
             (vec!["manual".to_owned()], tool),
             (vec![], vec![]),
-            (vec!["acceptEdits".to_owned()], vec![]),
+            (vec!["auto".to_owned()], vec![]),
+        ]
+    );
+}
+
+#[test]
+fn an_older_claude_cli_keeps_accept_edits_with_the_prompt_tool() {
+    let (_dir, connection) = browser();
+    let args = ClaudeStructuredProvider::args_with_default_mode(
+        &options(Some("auto-edit"), &[], Some(connection)),
+        false,
+        "acceptEdits",
+    );
+    assert_eq!(
+        (
+            values_after(&args, "--permission-mode"),
+            values_after(&args, "--permission-prompt-tool")
+        ),
+        (vec!["acceptEdits".to_owned()], vec![PROMPT_TOOL.to_owned()])
+    );
+}
+
+#[test]
+fn the_fallback_mode_never_changes_supervised_full_or_plan() {
+    let (_dir, connection) = browser();
+    let modes = |access: Option<&str>, plan: bool| {
+        let mut options = options(access, &[], Some(connection.clone()));
+        options.plan = plan;
+        let args = ClaudeStructuredProvider::args_with_default_mode(&options, false, "acceptEdits");
+        (
+            values_after(&args, "--permission-mode"),
+            args.iter()
+                .any(|arg| arg == "--dangerously-skip-permissions"),
+        )
+    };
+    assert_eq!(
+        [
+            modes(Some("supervised"), false),
+            modes(Some("full"), false),
+            modes(Some("auto-edit"), true),
+        ],
+        [
+            (vec!["manual".to_owned()], false),
+            (vec![], true),
+            (vec!["plan".to_owned()], false),
         ]
     );
 }

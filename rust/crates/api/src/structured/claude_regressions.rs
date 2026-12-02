@@ -295,7 +295,7 @@ fn shared_browser_keeps_native_permissions_and_adds_only_its_named_mcp_server() 
     assert_eq!(args, ClaudeStructuredProvider::args(&options, false));
     assert!(args
         .windows(2)
-        .any(|pair| pair == ["--permission-mode", "acceptEdits"]));
+        .any(|pair| pair == ["--permission-mode", "auto"]));
     let config = args
         .windows(2)
         .find(|pair| pair[0] == "--mcp-config")
@@ -326,7 +326,7 @@ fn shared_browser_keeps_native_permissions_and_adds_only_its_named_mcp_server() 
     )));
     assert!(args
         .windows(2)
-        .any(|pair| pair == ["--permission-mode", "acceptEdits"]));
+        .any(|pair| pair == ["--permission-mode", "auto"]));
 }
 
 #[cfg(unix)]
@@ -1501,8 +1501,8 @@ fn claude_access_modes_choose_how_tools_are_permitted() {
     assert_eq!(
         [None, Some("auto-edit"), Some("supervised"), Some("full")].map(flags),
         [
-            (Some("acceptEdits".to_owned()), false),
-            (Some("acceptEdits".to_owned()), false),
+            (Some("auto".to_owned()), false),
+            (Some("auto".to_owned()), false),
             (Some("manual".to_owned()), false),
             (None, true),
         ]
