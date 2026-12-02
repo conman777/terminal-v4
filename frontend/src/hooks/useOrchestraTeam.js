@@ -157,6 +157,7 @@ export function useOrchestraTeam({ lead, messages, steps, sessions }) {
       tasks: run.tasks.map(task => ({
         state: task.state, error: task.error || '', merge: task.merge, mergeNote: task.mergeNote || '', skippedBecause: task.skippedBecause ?? null,
         waitingForApprovalSince: task.waitingForApprovalSince || null, lastActivityAt: task.lastActivityAt || null,
+        startedAt: task.startedAt ?? null, reply: task.reply || '',
       })),
       status: run.status,
       lookOnly: run.lookOnly === true,

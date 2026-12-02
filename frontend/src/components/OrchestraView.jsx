@@ -7,10 +7,12 @@ import { PLAN_ACCEPTED_TEXT, PLAN_CHANGE_PREFIX, RESULT_REVISE_PREFIX, planTasks
 import { TEAM_START_TEXT, addBuilderFor, inThreadBuilderLimit, memberFor, normalizeTeam, pinAgents, reassignAgents, sameTeam } from '../utils/orchestraTeam';
 import { RUN_MODES, canvasDocks, progressSummary, runModeFlags, taskCounts, waveLayout } from '../utils/orchestraBoard';
 import { modelAppearance, taskSegments } from '../utils/orchestraAppearance';
+import { buildResultTiles, canRetryTask, mergedTotals } from '../utils/orchestraResults';
 import { useConversationScroll } from '../hooks/useConversationScroll';
 import { useThreadLinkCopy } from '../hooks/useThreadLinkCopy';
 import { EIGHT_BUILDERS_API_LEVEL, LOOK_ONLY_API_LEVEL, useServerSupports } from '../utils/serverCapabilities';
 import { AgentQuestionCard } from './AgentQuestionCard';
+import { OrchestraResultsWall } from './OrchestraResultsWall';
 import { teamModelOptions } from './OrchestraTeamPicker';
 import { PrivateOutputReview } from './PrivateOutputReview';
 import { UncertainApprovalReview } from './UncertainApprovalReview';
@@ -555,9 +557,7 @@ function TeamLane({ team, task, showOpen = true, detail = false }) {
   const approval = snapshot?.approval;
   const command = approvalTarget(approval);
   const waiting = Boolean(info?.waitingForApprovalSince) && !approval && worker && team.onOpenWorker;
-  // A task skipped because an earlier one failed comes back by itself when that one is retried.
-  const dependent = info?.state === 'skipped' && info.skippedBecause != null;
-  const failed = !dependent && (Boolean(failure) || info?.state === 'failed' || snapshot?.state === 'failed' || info?.state === 'skipped');
+  const failed = canRetryTask({ info, failure, workerFailed: snapshot?.state === 'failed' });
   const unmerged = info?.state === 'done' && info.merge === 'notMerged';
   const canStop = detail && info?.state === 'working' && control?.status === 'running';
   if (!worker && !failure && !failed && !unmerged) return null;
@@ -692,7 +692,21 @@ function StartError({ control }) {
   );
 }
 
-function BuildCanvas({ step, isStreaming, selectedKey, onSelect, onClose, onSend, renderInline, team = null, merge = 0, model = '', modelLabel = '' }) {
+// Under a started run's board: one tile per task showing a picture of its work. Only for a run the server
+// has, with more than one task, since a lone task's panel and detail already say everything.
+function ResultsWall({ tasks, team, selectedKey, onSelect, workspacePath, onSend, isStreaming }) {
+  const { control } = team;
+  const tiles = buildResultTiles({
+    tasks, control, results: team.results, workers: team.workers, failures: team.failures, labels: tasks.map(task => taskMember(team, task)?.label || ''), now: Date.now(),
+  });
+  const canSumUp = Boolean(onSend) && !isStreaming && control.status === 'reported';
+  return (
+    <OrchestraResultsWall tiles={tiles} totals={mergedTotals(tiles)} selectedKey={selectedKey} onSelect={onSelect} workspacePath={workspacePath} busy={control.busy}
+      onOpenThread={team.onOpenWorker} onRetry={team.onRetryWorker} onMerge={control.mergeAgain} onSumUp={canSumUp ? onSend : null} />
+  );
+}
+
+function BuildCanvas({ step, isStreaming, selectedKey, onSelect, onClose, onSend, renderInline, team = null, merge = 0, model = '', modelLabel = '', workspacePath = '' }) {
   const live = isStreaming && step.working;
   const tasks = team ? teamTasks(step, team) : step.tasks;
   const reviewing = team && step.events.some(event => event.kind === 'results');
@@ -707,6 +721,7 @@ function BuildCanvas({ step, isStreaming, selectedKey, onSelect, onClose, onSend
       {team?.control?.actionError && <p className="orc-error orc-action-error" role="alert">{team.control.actionError}</p>}
       <TaskTree tasks={tasks} current={step.current} live={live} finished={step.finished} selectedKey={selectedKey} onSelect={onSelect} onClose={onClose}
         attach={attached ? asks : null} renderInline={renderInline} lane={team ? teamLane(team) : null} leadModel={model} leadLabel={modelLabel} />
+      {team?.control?.tasks?.length > 1 && tasks.length > 1 && <ResultsWall tasks={tasks} team={team} selectedKey={selectedKey} onSelect={onSelect} workspacePath={workspacePath} onSend={onSend} isStreaming={isStreaming} />}
       {team?.notice && !step.finished && <><div className="orc-link" /><div className="orc-needs" role="status"><span className="orc-needs-label">Team</span>{team.notice}
         {team.control?.status === 'failed' && <div className="orc-card-actions"><button type="button" className="orc-btn is-primary" disabled={team.control.busy} onClick={() => team.control.resumeRun()}>Resume</button></div>}</div></>}
       {!step.tracked && !step.finished && (!team || reviewing) && (step.latest || step.hasWork || live) && <><div className="orc-link" />
@@ -1179,7 +1194,7 @@ export const OrchestraView = memo(function OrchestraView({
     }
     if (step.kind === 'build') {
       return <BuildCanvas step={step} isStreaming={isStreaming} selectedKey={selectedKey} onSelect={onSelect} onClose={closeDetail} onSend={onSend}
-        renderInline={inner => renderStep(inner, -1)} team={runTeam(team, step.key === latestBuildKey)} model={model} modelLabel={modelLabel} merge={index >= 0 && visibleSteps[index + 1] ? mergeCount(step, visibleSteps[index + 1]) : 0} />;
+        renderInline={inner => renderStep(inner, -1)} team={runTeam(team, step.key === latestBuildKey)} model={model} modelLabel={modelLabel} workspacePath={workspacePath} merge={index >= 0 && visibleSteps[index + 1] ? mergeCount(step, visibleSteps[index + 1]) : 0} />;
     }
     if (step.kind === 'work') {
       return (

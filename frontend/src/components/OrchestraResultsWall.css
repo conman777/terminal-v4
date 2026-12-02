@@ -1,0 +1,64 @@
+/* The Orchestra results wall: flat tiles under the board, one per task, each a picture of its work. */
+.orw { box-sizing: border-box; width: 100%; margin-top: 14px; }
+.orw-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+@container (max-width: 680px) { .orw-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container (max-width: 440px) { .orw-grid { grid-template-columns: minmax(0, 1fr); } }
+
+.orw-tile { position: relative; box-sizing: border-box; display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--border-default); border-radius: 8px; background: var(--bg-surface); }
+.orw-tile.is-running, .orw-tile.is-waiting { border-style: dashed; }
+.orw-tile.is-selected { border-color: var(--accent-primary); }
+.orw-tile:has(> .orw-hit:hover) { border-color: var(--border-hover); }
+.orw-tile.is-selected:has(> .orw-hit:hover) { border-color: var(--accent-primary); }
+.orw-tile > :not(.orw-hit) { position: relative; z-index: 1; pointer-events: none; }
+.orw-tile > .orw-actions, .orw-tile > .orw-actions * { pointer-events: auto; }
+.orw-hit { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; padding: 0; border: 0; border-radius: inherit; background: transparent; cursor: pointer; }
+.orw-hit:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+
+.orw-head { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 7px 9px 5px; }
+.orw-title { min-width: 0; overflow: hidden; font: 600 12px/1.3 var(--font-ui); text-overflow: ellipsis; white-space: nowrap; }
+.orw-who { flex: none; max-width: 48%; margin-left: auto; overflow: hidden; color: var(--text-muted); font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
+
+.orw-vis { position: relative; box-sizing: border-box; height: 92px; margin: 0 9px; overflow: hidden; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--bg-base); }
+.orw-tag { position: absolute; right: 5px; bottom: 5px; padding: 0 6px; border: 1px solid var(--border-default); border-radius: 99px; background: var(--bg-surface); color: var(--text-secondary); font-size: 9.5px; line-height: 1.5; white-space: nowrap; }
+
+.orw-map { position: absolute; inset: 6px; }
+.orw-block { position: absolute; box-sizing: border-box; overflow: hidden; border: 1.5px solid var(--bg-base); border-radius: 4px; color: var(--text-secondary); font-size: 9.5px; line-height: 1.3; }
+.orw-block span { display: block; padding: 2px 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.orw-block.is-add { background: color-mix(in srgb, var(--success) 22%, var(--bg-surface)); }
+.orw-block.is-del { background: color-mix(in srgb, var(--error) 22%, var(--bg-surface)); }
+.orw-block.is-more { background: var(--bg-elevated); color: var(--text-muted); }
+
+.orw-diff { position: absolute; inset: 0; display: flex; flex-direction: column; padding: 6px 8px; overflow: hidden; font: 10.5px/1.45 var(--font-mono); }
+.orw-diff > span { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.orw-diff .is-add { color: var(--success); }
+.orw-diff .is-del { color: var(--error); }
+.orw-diff .orw-more { color: var(--text-muted); font-family: var(--font-ui); font-size: 10px; }
+.orw-diff .orw-tag { right: 5px; bottom: 5px; }
+
+.orw-lines { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 3px; padding: 7px 8px; overflow: hidden; font-size: 11px; line-height: 1.4; }
+.orw-lines > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.orw-lines .is-bad { color: var(--error); white-space: normal; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.orw-lines.is-live > span:first-child { color: color-mix(in srgb, var(--accent-primary) 75%, var(--text-primary)); }
+.orw-muted { color: var(--text-muted); }
+
+.orw-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding: 6px 9px 8px; color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.orw-foot > span { min-width: 0; }
+.orw-add, .orw-totals .orw-add { color: var(--success); }
+.orw-del, .orw-totals .orw-del { color: var(--error); }
+.orw-bad { color: var(--error); }
+.orw-merge { margin-left: auto; overflow-wrap: anywhere; text-align: right; }
+.orw-merge.is-ok { color: var(--success); }
+.orw-merge.is-warn { color: var(--warning); }
+
+.orw-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 0 9px 8px; }
+.orw-actions .orc-btn { min-height: 28px; padding: 3px 10px; font-size: 12px; }
+
+.orw-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; box-sizing: border-box; margin-top: 8px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--success) 40%, var(--border-default)); border-radius: 8px; background: var(--bg-surface); font-size: 12px; }
+.orw-summary b { font-size: 12px; }
+.orw-totals { display: inline-flex; gap: 8px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.orw-totals .orw-add { color: var(--success); }
+.orw-totals .orw-del { color: var(--error); }
+.orw-summary .orc-btn { min-height: 28px; padding: 3px 10px; font-size: 12px; }
+.orw-summary .orc-error { flex: 1 1 100%; margin: 0; }
+
+@media (max-width: 768px), (pointer: coarse) { .orw-actions .orc-btn, .orw-actions .orc-link-btn, .orw-summary .orc-btn { min-height: 44px; } .orw-actions .orc-link-btn { padding: 2px 10px; } }

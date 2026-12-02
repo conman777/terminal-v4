@@ -264,3 +264,15 @@ describe('useOrchestraTeam', () => {
     ]);
   });
 });
+
+describe('useOrchestraTeam results wall data', () => {
+  it('passes each task\'s start time and stored reply on to the controls, empty when the server has none', async () => {
+    const run = serverRun({ 0: 'working', 1: 'done' });
+    run.tasks[0].startedAt = 1_700_000_000_000;
+    run.tasks[1].reply = '- one finding';
+    server.started = run;
+    const { hook } = setup();
+    await waitFor(() => expect(hook.result.current.run?.id).toBe('run-1'));
+    expect(hook.result.current.control.tasks.map(task => [task.startedAt, task.reply])).toEqual([[1_700_000_000_000, ''], [null, '- one finding'], [null, '']]);
+  });
+});
