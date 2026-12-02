@@ -1930,6 +1930,7 @@ function AppContent({ serverControl }) {
                       onOpenImageConversation={handleOpenWorkspaceImageConversation}
                       onReviewImageConversation={handleSelectHistorySession}
                       onAddWorkspace={openAddProjectModal}
+                      onAddWorkspacePath={handleAddProjectSelect}
                       onLaunchProviderTerminal={handleLaunchProviderTerminal}
                       onOpenSettings={handleOpenSettings}
                     />
@@ -2207,6 +2208,7 @@ function AppContent({ serverControl }) {
                   recentFolders={recentFolders}
                   onSelectWorkspace={setWorkspaceDraftPath}
                   onAddWorkspace={openAddProjectModal}
+                  onAddWorkspacePath={handleAddProjectSelect}
                   projectInfo={projectInfo || (!activeSessionId ? { cwd: startupWorkspacePath, projectType: 'unknown' } : null)}
                   sessionActivity={sessionActivity}
                   onSessionBusyChange={handleSessionBusyChange}

@@ -185,6 +185,7 @@ export function WorkspaceStartView({
   onOpenImageConversation,
   onReviewImageConversation,
   onAddWorkspace,
+  onAddWorkspacePath,
   onSelectSession,
   onSelectHistorySession,
   onLaunchProviderTerminal,
@@ -563,7 +564,8 @@ export function WorkspaceStartView({
               icon={<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /></svg>}
               options={projectPaths.map(path => ({ value: path, label: projects.find(project => project.path === path)?.name || path.split(/[\\/]/).filter(Boolean).pop() || path, description: path }))}
               onChange={path => { if (path === selectedPath) return; setSelectedPath(path); setSelection(null); onSelectWorkspace?.(path); }}
-              action={onAddWorkspace ? { label: hasWorkspace ? 'Change workspace' : 'Add workspace', text: 'Add project folder…', onClick: onAddWorkspace } : undefined} />
+              action={onAddWorkspace ? { label: hasWorkspace ? 'Change workspace' : 'Add workspace', text: 'Browse for a folder…', onClick: onAddWorkspace } : undefined}
+              pathEntry={onAddWorkspacePath ? { onAddPath: path => { setSelectedPath(path); setSelection(null); onAddWorkspacePath(path); } } : undefined} />
             <span className="workspace-start-context-divider" aria-hidden="true" />
             <ComposerPicker label="Where" className={`workspace-start-placement-picker${placement === 'worktree' ? ' is-worktree' : ''}`} value={placement} disabled={starting || !selectedPath}
               icon={placement === 'worktree'
