@@ -914,6 +914,23 @@ describe('WorkspaceStartView', () => {
     expect(screen.getByRole('button', { name: 'Start task' })).toBeDisabled();
   });
 
+  it('adds a pasted folder path as a project and selects it, keeping Browse for a folder as the fallback', async () => {
+    const onAddWorkspace = vi.fn();
+    const onAddWorkspacePath = vi.fn();
+    const defaultFetch = apiFetchMock.getMockImplementation();
+    apiFetchMock.mockImplementation(async (url, ...rest) => String(url).startsWith('/api/fs/list')
+      ? { ok: true, json: async () => ({ path: '/Users/ada/new-app', folders: ['src'], parent: '/Users/ada' }) }
+      : defaultFetch(url, ...rest));
+    render(<AutocorrectProvider><WorkspaceStartView onAddWorkspace={onAddWorkspace} onAddWorkspacePath={onAddWorkspacePath} onCreateSession={vi.fn()} /></AutocorrectProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Project' }));
+    expect(onAddWorkspace).not.toHaveBeenCalled();
+    expect(screen.getByRole('menuitem', { name: 'Add workspace' })).toHaveTextContent('Browse for a folder…');
+    fireEvent.change(screen.getByRole('combobox', { name: 'Project path or name' }), { target: { value: '/Users/ada/new-app' } });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Add new-app/ }));
+    expect(onAddWorkspacePath).toHaveBeenCalledWith('/Users/ada/new-app');
+    expect(screen.getByRole('button', { name: 'Project' })).toHaveTextContent('new-app');
+  });
+
   it('retains the task after a launch failure and does not submit twice while starting', async () => {
     let rejectLaunch;
     const onSubmitPrompt = vi.fn(() => new Promise((_, reject) => { rejectLaunch = reject; }));

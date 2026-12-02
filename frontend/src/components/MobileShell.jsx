@@ -100,6 +100,7 @@ function MobileShellContent({
   onReviewImageConversation,
   onSubmitPrompt,
   onAddWorkspace,
+  onAddWorkspacePath,
   startWorkspacePath,
   startProjects = [],
   recentFolders = [],
@@ -1041,6 +1042,7 @@ function MobileShellContent({
             onOpenImageConversation={onOpenImageConversation}
             onReviewImageConversation={onReviewImageConversation}
             onAddWorkspace={onAddWorkspace}
+            onAddWorkspacePath={onAddWorkspacePath}
           />
         )}
       </section>
