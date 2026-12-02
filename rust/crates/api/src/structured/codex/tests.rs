@@ -2,6 +2,7 @@ use super::*;
 
 fn options(path: &Path, prompt: &str) -> StructuredSpawnOptions {
     StructuredSpawnOptions {
+        extra_folders: Vec::new(),
         prompt: prompt.into(),
         cwd: path.to_string_lossy().into(),
         session_id: None,

@@ -363,6 +363,10 @@ pub fn app(state: AppState) -> Router {
             "/api/structured/sessions/{id}/access",
             axum::routing::patch(update_structured_access),
         )
+        .route(
+            "/api/structured/sessions/{id}/folders",
+            axum::routing::patch(update_structured_folders),
+        )
         .route("/api/structured/usage", get(structured_usage))
         .route(
             "/api/structured/sessions/{id}/message",
@@ -1516,6 +1520,26 @@ async fn update_structured_selection(
 #[serde(deny_unknown_fields)]
 struct StructuredAccessInput {
     mode: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StructuredFoldersInput {
+    remove: String,
+}
+
+async fn update_structured_folders(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    Path(session_id): Path<String>,
+    Json(input): Json<StructuredFoldersInput>,
+) -> Result<Json<StructuredSessionSnapshot>, ApiError> {
+    state
+        .structured_session_manager()
+        .remove_extra_folder(&user.user_id, &session_id, &input.remove)
+        .await
+        .map(Json)
+        .map_err(structured_control_error)
 }
 
 async fn structured_usage(

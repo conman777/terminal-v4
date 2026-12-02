@@ -356,6 +356,15 @@ pub struct ImageAttachment {
     pub name: String,
 }
 
+/// A folder outside a chat's project that one request would reach.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct OutsideFolder {
+    /// The folder as shown to the user, with `~` for the home folder.
+    pub path: String,
+    /// Whether the user may allow this whole folder for the chat (never `/` or the home folder).
+    pub grantable: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StructuredSessionEvent {
@@ -466,6 +475,13 @@ pub enum StructuredSessionEvent {
         #[serde(rename = "toolInput")]
         tool_input: Value,
         description: String,
+        /// Set when the request reaches outside the chat's folders: the folder involved.
+        #[serde(
+            default,
+            rename = "outsideFolder",
+            skip_serializing_if = "Option::is_none"
+        )]
+        outside_folder: Option<OutsideFolder>,
     },
     UserMessageAccepted {
         ts: i64,
@@ -844,6 +860,9 @@ pub struct StructuredSessionSnapshot {
     /// "supervised", "auto-edit" (the default when absent) or "full".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_mode: Option<String>,
+    /// Folders outside the project the user allowed this chat to reach, passed as `--add-dir`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_folders: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     pub id: String,

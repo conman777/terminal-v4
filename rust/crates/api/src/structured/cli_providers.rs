@@ -1180,6 +1180,7 @@ mod tests {
 
     fn options(prompt: &str) -> StructuredSpawnOptions {
         StructuredSpawnOptions {
+            extra_folders: Vec::new(),
             prompt: prompt.into(),
             cwd: ".".into(),
             session_id: None,

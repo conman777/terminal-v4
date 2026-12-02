@@ -549,8 +549,18 @@ async fn claude_decisions_are_rejected_after_hold_before_monitor_cancels_them() 
     assert!(manager
         .resolve_claude_permission(&session.id, &approvals[0], true, None)
         .is_err());
+    let live = manager
+        .owned_session("owner", &session.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(manager
-        .resolve_claude_session_permission(&session.id, &approvals[1], None)
+        .resolve_claude_session_permission(
+            &session.id,
+            &approvals[1],
+            &mut *live.state.lock().await,
+            None
+        )
         .is_err());
     assert_eq!(manager.inner.claude_permissions.lock().unwrap().len(), 2);
     manager.start_owner_cleanup_workers().unwrap();

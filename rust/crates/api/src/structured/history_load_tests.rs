@@ -80,6 +80,7 @@ fn private_file(path: &Path, bytes: &[u8]) {
 /// A snapshot that needs no recovery, so loading it should leave its file alone.
 fn quiet_snapshot(id: &str, events: Vec<StructuredSessionEvent>) -> StructuredSessionSnapshot {
     StructuredSessionSnapshot {
+        extra_folders: Vec::new(),
         id: id.into(),
         title: "Saved".into(),
         cwd: "/tmp".into(),

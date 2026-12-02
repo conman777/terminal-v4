@@ -398,6 +398,7 @@ mod tests {
 
     fn snapshot() -> StructuredSessionSnapshot {
         StructuredSessionSnapshot {
+            extra_folders: Vec::new(),
             id: format!("ss-{}", Uuid::new_v4()),
             title: "Saved conversation".into(),
             cwd: std::env::temp_dir().to_string_lossy().into(),

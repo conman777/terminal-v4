@@ -20,6 +20,9 @@ mod codex;
 #[cfg(test)]
 mod codex_queue_prerequisites;
 pub(crate) mod context;
+mod folder_access;
+#[cfg(test)]
+mod folder_access_tests;
 pub(crate) mod guest_share;
 mod history_load;
 #[cfg(test)]
@@ -175,6 +178,8 @@ struct ClaudePermission {
     session_id: String,
     tool_name: String,
     allow_key: Option<String>,
+    /// The outside folder "Allow for this chat" opens, when this request reaches one.
+    allow_folder: Option<PathBuf>,
     decision: oneshot::Sender<bool>,
 }
 
@@ -313,6 +318,7 @@ struct StructuredSessionState {
     reasoning: Option<String>,
     service_tier: Option<String>,
     access_mode: Option<String>,
+    extra_folders: Vec<String>,
     generation: u64,
     deleting: bool,
     retiring: bool,
@@ -570,6 +576,8 @@ pub(crate) struct StructuredSpawnOptions {
     pub reasoning: Option<String>,
     pub service_tier: Option<String>,
     pub access_mode: Option<String>,
+    /// Folders outside the project the user opened to this chat, passed as `--add-dir`.
+    pub extra_folders: Vec<String>,
     /// Plan-only turn: the agent investigates and proposes, without changing anything.
     pub plan: bool,
     pub turn_id: Option<String>,
@@ -1732,6 +1740,7 @@ impl StructuredSessionManager {
             reasoning: reasoning.map(str::to_owned),
             service_tier: service_tier.map(str::to_owned),
             access_mode: None,
+            extra_folders: Vec::new(),
             created_at: now.clone(),
             updated_at: now.clone(),
             thread: Some(default_structured_thread(Some(cwd), &now)),
@@ -1983,6 +1992,7 @@ impl StructuredSessionManager {
                 reasoning: metadata.reasoning,
                 service_tier: metadata.service_tier,
                 access_mode: metadata.access_mode,
+                extra_folders: metadata.extra_folders,
                 status: metadata.status,
                 created_at: metadata.created_at,
                 updated_at: metadata.updated_at,
@@ -3053,13 +3063,49 @@ impl StructuredSessionManager {
             let _ = entered.send(());
             let _ = release.await;
         }
-        {
+        let (cwd, supervised, granted) = {
             let state = session.state.lock().await;
             if state.provider != "claude" {
                 return Err("Only Claude chats use this approval prompt".into());
             }
+            (
+                state.cwd.clone(),
+                state.access_mode.as_deref() == Some("supervised"),
+                state.extra_folders.clone(),
+            )
+        };
+        let home = folder_access::home_dir();
+        let granted_roots: Vec<PathBuf> = granted
+            .iter()
+            .map(|folder| folder_access::resolve(Path::new(folder)))
+            .collect();
+        if folder_access::is_covered_read(tool_name, &input, &granted_roots, home.as_deref()) {
+            return Ok(self.permission_admission_open() && self.permission_owner_open(user_id));
         }
-        let allow_key = claude_allow_key(tool_name, &input);
+        let outside = if supervised {
+            None
+        } else {
+            let mut roots = vec![folder_access::resolve(Path::new(&cwd))];
+            roots.extend(granted_roots.iter().cloned());
+            folder_access::outside_folder(tool_name, &input, &roots, home.as_deref())
+        };
+        let grantable = outside.as_ref().is_some_and(|folder| {
+            folder_access::is_grantable(folder, home.as_deref())
+                && (granted_roots.contains(folder)
+                    || granted.len() < folder_access::MAX_EXTRA_FOLDERS)
+        });
+        // A file read outside the project is only ever allowed once or for its whole folder.
+        let allow_key = if outside.is_some() && folder_access::is_file_read_tool(tool_name) {
+            None
+        } else {
+            claude_allow_key(tool_name, &input)
+        };
+        let outside_folder = outside
+            .as_ref()
+            .map(|folder| terminal_v4_core::OutsideFolder {
+                path: folder_access::display(folder, home.as_deref()),
+                grantable,
+            });
         if allow_key.as_ref().is_some_and(|key| {
             self.inner
                 .claude_session_allows
@@ -3089,6 +3135,7 @@ impl StructuredSessionManager {
                     session_id: id.to_owned(),
                     tool_name: tool_name.to_owned(),
                     allow_key,
+                    allow_folder: outside.filter(|_| grantable),
                     decision,
                 },
             );
@@ -3108,6 +3155,7 @@ impl StructuredSessionManager {
                     tool_name: tool_name.to_owned(),
                     tool_input: input,
                     description: format!("Claude wants to use {tool_name}."),
+                    outside_folder,
                 },
             )
             .await;
@@ -3274,6 +3322,7 @@ impl StructuredSessionManager {
                 reasoning: state.reasoning.clone(),
                 service_tier: state.service_tier.clone(),
                 access_mode: state.access_mode.clone(),
+                extra_folders: state.extra_folders.clone(),
                 turn_id: turn_id.map(str::to_owned),
                 browser: Some(browser),
             })
@@ -6084,6 +6133,7 @@ impl StructuredSessionManager {
         &self,
         id: &str,
         approval_id: &str,
+        state: &mut StructuredSessionState,
         context: Option<&PairedDecisionContext>,
     ) -> Result<Option<DecisionReceipt>, StructuredControlError> {
         let mut pending =
@@ -6115,6 +6165,12 @@ impl StructuredSessionManager {
         }
         #[cfg(not(unix))]
         let _ = context;
+        if let Some(folder) = pending
+            .get(approval_id)
+            .and_then(|permission| permission.allow_folder.as_ref())
+        {
+            self.grant_extra_folder(state, folder)?;
+        }
         let permission = pending
             .remove(approval_id)
             .expect("matching pending approval");
@@ -6133,6 +6189,63 @@ impl StructuredSessionManager {
             approval_id: approval_id.into(),
             approved: true,
         }))
+    }
+
+    /// Opens an outside folder to the chat from its next turn on.
+    fn grant_extra_folder(
+        &self,
+        state: &mut StructuredSessionState,
+        folder: &Path,
+    ) -> Result<(), StructuredControlError> {
+        let value = folder.to_string_lossy().into_owned();
+        let known = state
+            .extra_folders
+            .iter()
+            .any(|existing| folder_access::resolve(Path::new(existing)) == folder);
+        if known {
+            return Ok(());
+        }
+        if state.extra_folders.len() >= folder_access::MAX_EXTRA_FOLDERS {
+            return Err(StructuredControlError::conflict(
+                "This chat already has the most extra folders allowed. Remove one first",
+            ));
+        }
+        let mut snapshot = snapshot_from_state(state);
+        snapshot.extra_folders.push(value);
+        self.persist_snapshot(&state.user_id, &snapshot, state.session_incarnation)
+            .map_err(StructuredControlError::internal)?;
+        state.extra_folders = snapshot.extra_folders;
+        Ok(())
+    }
+
+    /// Stops opening an outside folder to the chat from its next turn on.
+    pub(crate) async fn remove_extra_folder(
+        &self,
+        user_id: &str,
+        id: &str,
+        folder: &str,
+    ) -> Result<StructuredSessionSnapshot, StructuredControlError> {
+        let session = self
+            .owned_session(user_id, id)
+            .await
+            .map_err(StructuredControlError::internal)?
+            .ok_or_else(StructuredControlError::not_found)?;
+        let mut state = session.state.lock().await;
+        if state.deleting || state.retiring {
+            return Err(StructuredControlError::conflict(
+                "Session is no longer active",
+            ));
+        }
+        let mut snapshot = snapshot_from_state(&state);
+        let before = snapshot.extra_folders.len();
+        snapshot.extra_folders.retain(|existing| existing != folder);
+        if snapshot.extra_folders.len() == before {
+            return Err(StructuredControlError::not_found());
+        }
+        self.persist_snapshot(user_id, &snapshot, state.session_incarnation)
+            .map_err(StructuredControlError::internal)?;
+        state.extra_folders = snapshot.extra_folders.clone();
+        Ok(snapshot)
     }
 
     pub(crate) async fn codex_approval_capability(
@@ -6572,7 +6685,7 @@ impl StructuredSessionManager {
             let _ = entered.send(());
         }
         if let Some(receipt) =
-            self.resolve_claude_session_permission(id, approval_id, context.as_deref())?
+            self.resolve_claude_session_permission(id, approval_id, &mut state, context.as_deref())?
         {
             return Ok(receipt);
         }
@@ -7601,6 +7714,7 @@ impl StructuredSessionManager {
                             reasoning: snapshot.reasoning,
                             service_tier: snapshot.service_tier,
                             access_mode: snapshot.access_mode,
+                            extra_folders: snapshot.extra_folders,
                             created_at: snapshot.created_at,
                             updated_at: snapshot.updated_at,
                             thread: snapshot.thread,
@@ -8177,6 +8291,8 @@ pub struct StructuredSessionInventory {
     service_tier: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     access_mode: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    extra_folders: Vec<String>,
     status: Option<String>,
     created_at: String,
     updated_at: String,
@@ -8902,6 +9018,7 @@ fn metadata_from_state(state: &StructuredSessionState) -> StructuredSessionSnaps
         reasoning: state.reasoning.clone(),
         service_tier: state.service_tier.clone(),
         access_mode: state.access_mode.clone(),
+        extra_folders: state.extra_folders.clone(),
         status: Some(if state.retiring {
             "cleanup_required".into()
         } else if state
@@ -9150,9 +9267,13 @@ impl ClaudeStructuredProvider {
             args.push(effort.to_string());
         }
 
-        if !options.cwd.trim().is_empty() {
+        for folder in folder_access::add_dir_values(
+            &options.cwd,
+            &options.extra_folders,
+            folder_access::home_dir().as_deref(),
+        ) {
             args.push("--add-dir".to_string());
-            args.push(options.cwd.clone());
+            args.push(folder);
         }
 
         if let Some(session_id) = options
@@ -9185,7 +9306,16 @@ impl ClaudeStructuredProvider {
                 }
             }
             Some("plan") => args.extend(["--permission-mode".to_owned(), "plan".to_owned()]),
-            _ => args.extend(["--permission-mode".to_owned(), "acceptEdits".to_owned()]),
+            _ => {
+                args.extend(["--permission-mode".to_owned(), "acceptEdits".to_owned()]);
+                // Whatever acceptEdits would ask about becomes an approval card instead of a refusal.
+                if options.browser.is_some() {
+                    args.extend([
+                        "--permission-prompt-tool".to_owned(),
+                        "mcp__terminal_v4_browser__permission_prompt".to_owned(),
+                    ]);
+                }
+            }
         }
 
         if let Some(browser) = &options.browser {
@@ -11541,6 +11671,7 @@ mod finalization_regressions {
             .unwrap()
             .id;
         let approval = StructuredSessionEvent::ApprovalRequired {
+            outside_folder: None,
             expires_at: None,
             approval_id: Some("push-approval".into()),
             turn_id: Some("turn".into()),

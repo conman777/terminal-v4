@@ -869,6 +869,7 @@ impl Connection {
             fields.retain(|_, value| !value.is_null());
         }
         self.emit(StructuredSessionEvent::ApprovalRequired {
+            outside_folder: None,
             ts: now_ts(),
             seq: 0,
             approval_id: Some(pending.approval_id.clone()),
