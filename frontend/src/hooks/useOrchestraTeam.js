@@ -159,6 +159,7 @@ export function useOrchestraTeam({ lead, messages, steps, sessions }) {
         waitingForApprovalSince: task.waitingForApprovalSince || null, lastActivityAt: task.lastActivityAt || null,
       })),
       status: run.status,
+      lookOnly: run.lookOnly === true,
       error: run.error || '',
       leftovers: Array.isArray(run.leftovers) ? run.leftovers : [],
       startError: '', actionError, busy: acting,

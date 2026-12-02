@@ -19,6 +19,7 @@ const FIXTURE = `
   import { buildOrchestraGraph } from './src/utils/orchestraGraph';
   import { TEAM_START_TEXT, normalizeTeam, teamResultsText } from './src/utils/orchestraTeam';
   import { useOrchestraThreadTeam } from './src/hooks/useOrchestraThreadTeam';
+  import { checkServerInfo } from './src/utils/serverCapabilities';
   const card = value => '\`\`\`orchestra\\n' + JSON.stringify(value) + '\\n\`\`\`';
   const members = normalizeTeam({ members: [
     { role: 'builder', agentId: 'codex', model: 'gpt-6-astra', label: 'Codex · gpt-6-astra' },
@@ -75,6 +76,10 @@ const FIXTURE = `
     [{ state: 'working', waitingForApprovalSince: 1700000000000 }, { state: 'working' }, { state: 'waiting' }]) };
   scenarios.controlResume = { messages: [request, plan(base), start], team: controlled({}, {}, {}, [{ state: 'done', merge: 'merged' }, { state: 'waiting' }, { state: 'waiting' }], { status: 'failed', actionError: 'Couldn\u2019t resume the run: The server is busy.' },
     'The team stopped after 5 failed attempts at the same step: the lead could not be reached.') };
+  scenarios.controlLookOnly = { messages: [request, plan(base), start], isStreaming: true, team: controlled({ 0: 'working', 1: 'working' }, {
+    a: { state: 'working', activity: 'Reading OrchestraView.css…', reply: '', steps: 3 }, b: { state: 'working', activity: 'Reading the menu', reply: '', steps: 2 } }, {},
+    [{ state: 'working' }, { state: 'working' }, { state: 'waiting' }], { lookOnly: true }) };
+  scenarios.onePlan = { messages: [request, plan([{ title: 'Review the whole interface and report what is wrong with it on a phone', agent: 'builder-1' }])], team: view({}, {}), interactive: true };
   const members10 = normalizeTeam({ members: [
     { role: 'builder', agentId: 'codex', model: 'gpt-6-astra', label: 'Codex · GPT 6.2' },
     { role: 'builder', agentId: 'claude', model: 'sonnet', label: 'Claude · Sonnet 5.5' },
@@ -131,10 +136,13 @@ const FIXTURE = `
     return <OrchestraView steps={steps} flow={flow} model="claude-sonnet-4-6" modelLabel={query.has('plainlead') ? '' : 'Claude Code · Sonnet 4.6'} isStreaming={Boolean(scenario.isStreaming)} team={scenario.edit ? (history ? { members: history.members } : null) : scenario.team} teamEdit={teamEdit} onSend={scenario.interactive ? async () => {} : undefined}
       selectedKey={selected?.key ?? null} onSelect={value => { (window.__log ||= []).push(['select', value]); setSelected(value); }} />;
   }
-  createRoot(document.getElementById('root')).render(
+  // ?level=3 plays a server that reports that API level, which is what shows the Look only switch.
+  const level = Number(query.get('level') || 0);
+  const answer = level ? checkServerInfo({ fetcher: async () => ({ ok: true, json: async () => ({ status: 'ok', apiLevel: level }) }), force: true }) : Promise.resolve();
+  answer.then(() => createRoot(document.getElementById('root')).render(
     <div style={{ height: '100vh', width: pane ? pane + 'px' : '100%', display: 'flex' }}>
       <Harness />
-    </div>);
+    </div>));
 `;
 
 beforeAll(async () => {
@@ -159,13 +167,15 @@ afterAll(async () => {
   if (server) await new Promise(resolve => server.close(resolve));
 });
 
-async function open(scenario, width, { theme = 'dark', touch = false, height = 900, pane = 0, select = null, act = '', task = 2 } = {}) {
+async function open(scenario, width, { theme = 'dark', touch = false, height = 900, pane = 0, select = null, act = '', task = 2, level = 0 } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, ...(touch ? { hasTouch: true, isMobile: true } : {}) });
   await context.addInitScript(mode => { localStorage.setItem('theme', mode); }, theme);
   const page = await context.newPage();
-  await page.goto(`${origin}/${select === null ? '' : `?sel=${select}`}#${scenario}${pane ? `@${pane}` : ''}`);
+  const params = new URLSearchParams([...(select === null ? [] : [['sel', select]]), ...(level ? [['level', level]] : [])]).toString();
+  await page.goto(`${origin}/${params ? `?${params}` : ''}#${scenario}${pane ? `@${pane}` : ''}`);
   await page.evaluate(mode => document.documentElement.setAttribute('data-theme', mode), theme);
   await page.locator('.orc-tree-task').first().waitFor();
+  if (act === 'look') await page.getByRole('switch', { name: 'Look only' }).click();
   if (act === 'add') await page.getByRole('button', { name: '+ Add model' }).click();
   if (act === 'checker') await page.getByRole('button', { name: /^Checked by: / }).click();
   if (act === 'menu') await page.getByRole('button', { name: new RegExp(`^Model for task ${task}: `) }).click();
@@ -178,7 +188,7 @@ const fits = page => page.evaluate(() => {
   const inner = document.querySelector('.orc-inner').getBoundingClientRect();
   const view = document.querySelector('.orchestra-view');
   const docked = document.querySelector('.orc-pane');
-  const outside = [...document.querySelectorAll('.orc-tree-task, .orc-say, .orc-fork, .orc-card, .orc-node, .orc-detail, .orc-progress, .orc-modes, .orc-models, .orc-mchip, .orc-run-head, .orc-start-error, .orc-lane-wait, .orc-lane-merge, .orc-needs, .orc-action-error, .orc-pm-trigger, .orc-pm-menu, .orc-hint')].filter(node => !docked?.contains(node)).flatMap(node => {
+  const outside = [...document.querySelectorAll('.orc-tree-task, .orc-say, .orc-fork, .orc-card, .orc-node, .orc-detail, .orc-progress, .orc-modes, .orc-models, .orc-mchip, .orc-run-head, .orc-start-error, .orc-lane-wait, .orc-lane-merge, .orc-needs, .orc-action-error, .orc-pm-trigger, .orc-pm-menu, .orc-hint, .orc-look-only, .orc-look-tag')].filter(node => !docked?.contains(node)).flatMap(node => {
     const box = node.getBoundingClientRect();
     return box.left < inner.left - 0.5 || box.right > inner.right + 0.5 ? [`${node.className}: ${Math.round(box.left)}–${Math.round(box.right)} outside ${Math.round(inner.left)}–${Math.round(inner.right)}`] : [];
   });
@@ -235,6 +245,30 @@ describe('Orchestra task panels in a real browser', () => {
     }
     expect(overflowing).toEqual([]);
   }, 600000);
+
+  it('keeps the Look only switch, its hint and the Look only tag inside the canvas from 360 to 1300px', async () => {
+    const overflowing = [];
+    for (const [scenario, act] of [['proposed', 'look'], ['onePlan', 'look'], ['tenProposed', ''], ['controlLookOnly', '']]) {
+      for (let width = 360; width <= 1300; width += 40) {
+        const { context, page } = await open(scenario, width, { touch: width < 500, level: 3, act });
+        try {
+          const result = await fits(page);
+          const shown = await page.locator('.orc-look-only, .orc-look-tag').count();
+          if (result.outside.length || result.clipped.length || result.sideways || shown !== 1) overflowing.push({ scenario, width, shown, ...result });
+        } finally { await context.close(); }
+      }
+    }
+    expect(overflowing).toEqual([]);
+  }, 420000);
+
+  it('offers the Look only switch only on a level 3 server, and keeps its target 44px high on a phone', async () => {
+    const old = await open('proposed', 390, { touch: true, level: 2 });
+    const current = await open('proposed', 390, { touch: true, level: 3 });
+    try {
+      const box = await current.page.getByRole('switch', { name: 'Look only' }).boundingBox();
+      expect([await old.page.getByRole('switch').count(), box.height >= 43.5, await current.page.getByText('Agents can read but not change anything').count()]).toEqual([0, true, 1]);
+    } finally { await old.context.close(); await current.context.close(); }
+  }, 60000);
 
   it('shows a plain model menu: the lead when there is no team, or the models in use with counts, then the rest', async () => {
     const bare = await open('noTeam', 880, { act: 'menu', task: 1 });

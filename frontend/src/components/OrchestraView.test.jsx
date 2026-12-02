@@ -5,6 +5,7 @@ import { useOrchestraThreadTeam } from '../hooks/useOrchestraThreadTeam';
 import { PLAN_ACCEPTED_TEXT, RESULT_REVISE_PREFIX, buildOrchestraGraph, parsePlanEdits, withPlanEdits } from '../utils/orchestraGraph';
 import { withOrchestraInstructions } from '../utils/orchestraMode';
 import { IN_THREAD_BUILDER_LIMIT, TEAM_START_TEXT, normalizeTeam, teamResultsText } from '../utils/orchestraTeam';
+import { checkServerInfo, resetServerCapabilitiesForTests } from '../utils/serverCapabilities';
 
 const prompts = ['Find where the attachment tray should go. Report paths.', 'Measure how tall the input can grow'];
 const approval = { approvalId: 'ap1', toolName: 'delegate_tasks', toolInput: { prompts }, description: 'Run 2 read-only investigations' };
@@ -949,6 +950,76 @@ describe('OrchestraView big plans', () => {
       expect(screen.queryByText(/not a Git project/)).toBeNull();
     });
 
+    describe('look only', () => {
+      const serverLevel = apiLevel => checkServerInfo({ fetcher: async () => ({ ok: true, json: async () => ({ status: 'ok', apiLevel }) }), force: true });
+      const toggle = () => screen.queryByRole('switch', { name: 'Look only' });
+      const lookStart = list => `${TEAM_START_TEXT}\n\n<orchestra-plan-edits>\nThe user edited the plan. Use exactly these tasks:\n{"tasks":${JSON.stringify(list)},"lookOnly":true}\n</orchestra-plan-edits>`;
+      afterEach(() => resetServerCapabilitiesForTests());
+
+      it('is hidden until the server reports API level 3, and says what it does once shown', async () => {
+        resetServerCapabilitiesForTests();
+        const hidden = [];
+        mountPlan();
+        hidden.push(toggle() === null);
+        cleanup();
+        await serverLevel(2);
+        mountPlan();
+        hidden.push(toggle() === null);
+        cleanup();
+        await serverLevel(3);
+        mountPlan();
+        expect([hidden, toggle()?.getAttribute('aria-checked'), toggle()?.getAttribute('aria-describedby'), screen.getByText('Agents can read but not change anything').id]).toEqual([[true, true], 'false', 'orc-look-only-hint', 'orc-look-only-hint']);
+      });
+
+      it('changes the start message to exactly the edits block with the switch, and back to the bare text when switched off', async () => {
+        await serverLevel(3);
+        const { onSend } = mountPlan();
+        fireEvent.click(toggle());
+        start();
+        await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+        const sent = onSend.mock.calls[0][0];
+        expect([sent, toggle().getAttribute('aria-checked')]).toEqual([lookStart([
+          { title: 'Add filters', parallel: true, agent: 'builder-1' }, { title: 'Add editing', parallel: true, agent: 'builder-2' },
+          { title: 'Write the docs', parallel: false, agent: 'builder-1' }, { title: 'Check it all', parallel: false, agent: 'reviewer' },
+        ]), 'true']);
+        fireEvent.click(toggle());
+        start();
+        await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+        expect(onSend.mock.calls[1][0]).toBe(TEAM_START_TEXT);
+      });
+
+      it('works for a team plan with a single task and is absent without a team', async () => {
+        await serverLevel(3);
+        const { onSend, unmount } = mountPlan([{ title: 'Only', agent: 'builder-1' }]);
+        expect(screen.queryByRole('radiogroup', { name: 'Run mode' })).toBeNull();
+        fireEvent.click(toggle());
+        start();
+        await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+        expect(onSend.mock.calls[0][0]).toBe(lookStart([{ title: 'Only', parallel: false, agent: 'builder-1' }]));
+        unmount();
+        mountPlan(lead, { team: null });
+        expect(toggle()).toBeNull();
+      });
+
+      it('replaces the merge hint, which no longer applies when nobody writes', async () => {
+        await serverLevel(3);
+        mountPlan();
+        const hint = /separate copies/;
+        fireEvent.click(screen.getByRole('radio', { name: 'All at once' }));
+        const before = screen.queryByText(hint) !== null;
+        fireEvent.click(toggle());
+        expect([before, screen.queryByText(hint) !== null]).toEqual([true, false]);
+      });
+
+      it('does not hide the other plan controls while switched on', async () => {
+        await serverLevel(3);
+        mountPlan();
+        fireEvent.click(toggle());
+        expect(['Start', 'Change plan'].map(name => screen.getByRole('button', { name }).disabled)).toEqual([false, false]);
+        expect(screen.getByRole('radiogroup', { name: 'Run mode' })).toBeInTheDocument();
+      });
+    });
+
     it('offers no run mode without a team or with a single task', () => {
       const alone = mountPlan(lead, { team: null });
       expect(screen.queryByRole('radiogroup', { name: 'Run mode' })).toBeNull();
@@ -1542,6 +1613,15 @@ describe('OrchestraView run controls', () => {
   });
   const show = (team, selectedKey = null) => renderView({ messages: started }, { team, selectedKey });
   const panelOf = title => screen.getByText(title, { selector: '.orc-tree-title' }).closest('.orc-tree-task');
+
+  it('tags a look-only run in the status line above the tasks, and only that run', () => {
+    const states = [{ state: 'working' }, { state: 'working' }, { state: 'waiting' }];
+    show(view({ 0: 'working', 1: 'working' }, states, { lookOnly: true }));
+    const on = document.querySelector('.orc-run-head .orc-look-tag')?.textContent;
+    cleanup();
+    show(view({ 0: 'working', 1: 'working' }, states));
+    expect([on, document.querySelector('.orc-look-tag')]).toEqual(['Look only', null]);
+  });
 
   it('stops a running task from its menu and from its detail', () => {
     const team = view({ 0: 'working', 1: 'working' }, [{ state: 'working' }, { state: 'working' }, { state: 'waiting' }]);

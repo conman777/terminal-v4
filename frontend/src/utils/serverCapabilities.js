@@ -1,12 +1,14 @@
 import { useSyncExternalStore } from 'react';
 import { getActiveEnvironment, subscribeEnvironment } from './remoteEnvironments';
 
-// The newest server capability this screen depends on. It matches API_LEVEL in
-// rust/crates/core/src/lib.rs: the server raises its level when the frontend starts to depend on
-// something new, and this raises with it. A server whose level is lower is older than this screen.
+// The oldest server this screen works with at all. API_LEVEL in rust/crates/core/src/lib.rs is the
+// server's own level and may be higher: a newer capability is offered only on servers that report it
+// (see serverSupports), so raise this only when the screen cannot work without a capability.
 export const REQUIRED_API_LEVEL = 2;
 // The first level whose server reads up to 8 builders in an Orchestra team (it read 4 before).
 export const EIGHT_BUILDERS_API_LEVEL = 2;
+// The first level whose server runs a team plan look only when the start message asks for it.
+export const LOOK_ONLY_API_LEVEL = 3;
 
 const CHECK_GAP_MS = 5 * 60 * 1000;
 const DISMISSED_KEY = 'terminal-v4-server-banner-dismissed';

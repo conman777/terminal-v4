@@ -274,7 +274,62 @@ the task's detail. `orchestra/cleanup.rs` still removes only merged worktrees.
 
 Folders that are not Git projects, are on a detached HEAD or have no commits fall back to
 the shared folder. There, tasks run one at a time, and the worker prompt says the folder is
-shared.
+shared. A look-only run (below) uses no worktrees at all and runs a wave together.
+
+## Look-only runs
+
+A plan can be started **Look only**: the agents read the project and report, and nothing is changed. It
+is meant for reviews and audits, where "please don't edit anything" in the prompt is not enough. Next to
+the run mode in the proposed plan a **Look only** switch ("Agents can read but not change anything")
+turns it on for that start. It is offered for team plans (also with one task) and only when the server
+reports API level 3 or newer (`LOOK_ONLY_API_LEVEL` in `utils/serverCapabilities.js`, `API_LEVEL` in
+`rust/crates/core/src/lib.rs`). `REQUIRED_API_LEVEL` stays 2, so the screen still works against a level 2
+server and simply does not show the switch. It never turns itself on from the request's wording.
+
+What the server enforces (it is not only words in the prompt):
+
+- **No Git work.** No worktree is created, nothing is committed or merged, and a run has no merge
+  state, `leftovers` or merge needs-attention items. Workers run in the lead's folder (also for a
+  folder that is not a Git project, which gets no `sharedReason`).
+- **Still parallel.** Nobody writes, so a wave's tasks run together in the shared folder (`Run::waves`);
+  the plan's own `parallel` flags decide the waves, as with worktrees.
+- **Read-only turns.** Each worker prompt starts with the plan marker (`[Plan] `, `PLAN_MARKER`), which
+  is how the Plan mode of the composer works: the provider runs that turn in its own read-only plan mode
+  (Claude `--permission-mode plan`, Codex sandbox `read-only` with approval `never`, V4's read-only
+  tools, and the plan modes of Gemini, Antigravity, OpenCode and Grok). Plan mode never asks for reads,
+  so there are no approval cards, and the coordinator does not change the worker's access mode
+  (`team_access_mode` is skipped). A turn in plan mode ends like any other turn, so a task still counts as
+  done on its explicit end with an assistant reply.
+- **A provider without a look-only mode is refused**, never run with write access: the task fails with
+  "Could not start: <member> has no look-only mode." and the usual failure rules apply (`has_look_only_mode`
+  in `orchestra.rs`: only the providers listed above, default deny).
+- **The prompt** (`text::Workspace::LookOnly`) says the run is look only, that this is not a planning
+  request, and asks for a short report of findings. It leaves out the editing, commit and browser-check lines.
+- **The lead** is not put in plan mode. Its results message ends with "This was a look-only run: the
+  agents only read the project and nobody changed any files." instead of anything about merges.
+
+How it travels: no new endpoint. The switch is a `"lookOnly":true` key in the JSON of the
+`<orchestra-plan-edits>` block of the start message, after `tasks`:
+
+```
+Start the plan. V4 is giving each task to its agent.
+
+<orchestra-plan-edits>
+The user edited the plan. Use exactly these tasks:
+{"tasks":[{"title":"Look","parallel":false,"agent":"builder-1","brief":"Read it."}],"lookOnly":true}
+</orchestra-plan-edits>
+```
+
+With the switch on the block is always sent, with the full task list, even when nothing else was edited.
+With it off, an unchanged plan still sends the bare `TEAM_START_TEXT`. The server reads the flag in
+`split_plan_edits` (`plan.rs`); only a JSON `true` counts. It is saved on the run as `look_only`
+(`#[serde(default)]`, so runs saved earlier load as `false`) and shown as `lookOnly` in the run response.
+After Start the status line above the tasks carries a muted "Look only" tag, read from `lookOnly`, so it is
+visible on every device. The choice before Start is kept in the plan proposal's state only.
+
+Two things to know. A message the user sends to a look-only worker's own thread carries no plan marker,
+so it runs with that thread's normal access mode. And the worker's thread shows the composer's
+"Plan ready" bar under its report, because the thread started with a plan message.
 
 ## Saved state and restarts
 
@@ -294,7 +349,7 @@ On startup (`start_services`) unfinished runs resume:
   becomes **interrupted**. Nothing more starts until the user retries those tasks.
 
 Runs saved before the run controls load as they were: every new field (`startedAt`,
-`skippedBecause`, `mergeNote`, `leftovers`) is optional with a default
+`skippedBecause`, `mergeNote`, `leftovers`, `lookOnly`) is optional with a default
 (`orchestra/fixtures/old_run.json` is a saved run in the old format that a test loads). Such a run has no
 deadline for the task that was already working, and its already-skipped tasks are not re-queued
 automatically.
@@ -310,7 +365,9 @@ down as failed work.
   restart recovery, start failures, a busy lead, owner scoping and the routes, and the run controls:
   stopping a task and a run, both deadlines with an injected clock, the approval wait, skipping later
   waves and re-queueing them on retry, merge again, a partial-wave merge, worktree clean-up on retry,
-  the step-failure limit with resume and loading a run saved in the old format.
+  the step-failure limit with resume and loading a run saved in the old format, and look-only runs: the
+  exact start message, no worktree, branch or merge, a wave running together in the lead's folder,
+  plan-marker prompts, the refusal of a provider with no look-only mode, and the results message.
 - `frontend/src/hooks/useOrchestraTeam.test.jsx` covers the viewer: starting a run once, a refused or
   unreachable start with Try again, mapping states, retries, stop, merge again and resume, refusals
   shown to the user, and visibility-aware refreshes. `OrchestraView.test.jsx` ("run controls") covers
@@ -325,3 +382,6 @@ down as failed work.
   jsdom; `OrchestraView.browser.test.jsx` checks real Chromium layout (grid columns, nothing past
   the canvas from 360 to 1300px with ten tasks, the docked pane staying put, 44px touch targets), including a sweep with the Models row or a task
   menu open.
+- Look only: `orchestraGraph.test.js` pins the exact start text, `serverCapabilities.test.js` the level,
+  `OrchestraView.test.jsx` the switch (hidden below level 3, exact start message, single-task plans) and the tag,
+  `useOrchestraTeam.test.jsx` the `lookOnly` field, and `OrchestraView.browser.test.jsx` the layout from 360 to 1300px.

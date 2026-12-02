@@ -393,6 +393,22 @@ describe('plan edits', () => {
     expect(parsePlanEdits(withPlanEdits(PLAN_ACCEPTED_TEXT, edited))).toEqual({ text: PLAN_ACCEPTED_TEXT, tasks: edited });
   });
 
+  it('carries the look-only switch in the same block, after the tasks, only when it is on', () => {
+    const tasks = [{ title: 'Look', parallel: false, agent: 'builder-1', brief: 'Read it.' }];
+    const on = withPlanEdits(TEAM_START_TEXT, tasks, { lookOnly: true });
+    expect([
+      on,
+      withPlanEdits(TEAM_START_TEXT, tasks, { lookOnly: false }) === withPlanEdits(TEAM_START_TEXT, tasks),
+      withPlanEdits(TEAM_START_TEXT, tasks).includes('lookOnly'),
+      parsePlanEdits(on),
+      parsePlanEdits(withPlanEdits(TEAM_START_TEXT, tasks)).lookOnly,
+      parsePlanEdits(on.replace('"lookOnly":true', '"lookOnly":"true"')).lookOnly,
+    ]).toEqual([
+      `${TEAM_START_TEXT}\n\n<orchestra-plan-edits>\nThe user edited the plan. Use exactly these tasks:\n{"tasks":[{"title":"Look","parallel":false,"agent":"builder-1","brief":"Read it."}],"lookOnly":true}\n</orchestra-plan-edits>`,
+      true, false, { text: TEAM_START_TEXT, tasks, lookOnly: true }, undefined, undefined,
+    ]);
+  });
+
   it('adds nothing when there are no usable tasks and drops blank, oversized or malformed entries', () => {
     expect([
       withPlanEdits(PLAN_ACCEPTED_TEXT, []),

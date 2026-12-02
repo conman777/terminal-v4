@@ -9,7 +9,7 @@ import { RUN_MODES, canvasDocks, progressSummary, runModeFlags, taskCounts, wave
 import { modelAppearance, taskSegments } from '../utils/orchestraAppearance';
 import { useConversationScroll } from '../hooks/useConversationScroll';
 import { useThreadLinkCopy } from '../hooks/useThreadLinkCopy';
-import { EIGHT_BUILDERS_API_LEVEL, useServerSupports } from '../utils/serverCapabilities';
+import { EIGHT_BUILDERS_API_LEVEL, LOOK_ONLY_API_LEVEL, useServerSupports } from '../utils/serverCapabilities';
 import { AgentQuestionCard } from './AgentQuestionCard';
 import { teamModelOptions } from './OrchestraTeamPicker';
 import { PrivateOutputReview } from './PrivateOutputReview';
@@ -183,7 +183,18 @@ function RunModeControl({ mode, onChange, disabled }) {
   );
 }
 
-function PlanActions({ onSend, startText = PLAN_ACCEPTED_TEXT, buildStart = () => ({ text: startText }), runMode = null, modelsRow = null, notice = '' }) {
+export const LOOK_ONLY_HINT = 'Agents can read but not change anything';
+
+// A switch beside the run mode: the server then runs every agent read-only in the lead's folder.
+function LookOnlyToggle({ on, onChange, disabled }) {
+  return (
+    <button type="button" role="switch" aria-checked={on} aria-describedby="orc-look-only-hint" className="orc-look-only" disabled={disabled} onClick={() => onChange(!on)}>
+      <span className="orc-look-only-box" aria-hidden="true" />Look only
+    </button>
+  );
+}
+
+function PlanActions({ onSend, startText = PLAN_ACCEPTED_TEXT, buildStart = () => ({ text: startText }), runMode = null, lookOnly = null, modelsRow = null, notice = '' }) {
   const [changing, setChanging] = useState(false);
   const [change, setChange] = useState('');
   const { send, sending, error, setError } = useCardSend(onSend);
@@ -206,13 +217,15 @@ function PlanActions({ onSend, startText = PLAN_ACCEPTED_TEXT, buildStart = () =
             <button type="button" className="orc-btn" disabled={sending} onClick={() => { setChanging(false); setError(''); }}>Cancel</button></>
           : <><button type="button" className="orc-btn is-primary" disabled={sending} onClick={start}>Start</button>
             <button type="button" className="orc-btn" disabled={sending} onClick={() => setChanging(true)}>Change plan</button>
-            {runMode && <RunModeControl {...runMode} disabled={sending} />}</>}
+            {runMode && <RunModeControl {...runMode} disabled={sending} />}
+            {lookOnly && <LookOnlyToggle {...lookOnly} disabled={sending} />}</>}
         {error && <span className="orc-error" role="alert">{error}</span>}
       </div>
+      {!changing && lookOnly && <p className="orc-hint" id="orc-look-only-hint">{LOOK_ONLY_HINT}</p>}
       {!changing && modelsRow}
       {!changing && notice && <p className="orc-hint" role="status">{notice}</p>}
-      {!changing && runMode?.sharedFolder && <p className="orc-hint">This folder is not a Git project, so tasks run one at a time whichever mode you pick.</p>}
-      {!changing && !runMode?.sharedFolder && runMode?.mode === 'parallel' && <p className="orc-hint">Agents work in separate copies; edits to the same file may need your help to merge.</p>}
+      {!changing && !lookOnly?.on && runMode?.sharedFolder && <p className="orc-hint">This folder is not a Git project, so tasks run one at a time whichever mode you pick.</p>}
+      {!changing && !lookOnly?.on && !runMode?.sharedFolder && runMode?.mode === 'parallel' && <p className="orc-hint">Agents work in separate copies; edits to the same file may need your help to merge.</p>}
     </div>
   );
 }
@@ -657,6 +670,7 @@ function RunHead({ tasks, control }) {
   return (
     <div className="orc-run-head">
       <ProgressSummary tasks={tasks} />
+      {control?.lookOnly && <span className="orc-look-tag" title={LOOK_ONLY_HINT}>Look only</span>}
       {running && (confirming
         ? <div className="orc-run-confirm" role="group" aria-label="Stop every task?">
           <span>Stop every task?</span>
@@ -895,6 +909,8 @@ const reassignDraft = (draft, from, to) => {
 // carries it, and the server reads it from there.
 function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, workspacePath, onFileClick, team = null, teamEdit = null, model = '', modelLabel = '', sharedFolder = false }) {
   const builderLimit = inThreadBuilderLimit(useServerSupports(EIGHT_BUILDERS_API_LEVEL));
+  const lookOnlyServer = useServerSupports(LOOK_ONLY_API_LEVEL);
+  const [lookOnly, setLookOnly] = useState(false);
   const editable = active && Boolean(onSend);
   const editTeam = teamEdit ? teamEdit.team : team;
   const planTeam = editable ? editTeam : team;
@@ -946,17 +962,20 @@ function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, wo
   };
   const removeTask = id => setDraft(current => (current.length > 1 ? current.filter(item => item.id !== id) : current));
   const startText = planTeam ? TEAM_START_TEXT : PLAN_ACCEPTED_TEXT;
+  // Only a team run can be look only, and only a server that reads the switch (level 3) is offered it.
+  const lookOnlyOffered = lookOnlyServer && Boolean(planTeam);
+  const lookOnlyOn = lookOnlyOffered && lookOnly;
   const buildStart = () => {
     const blank = draft.filter(item => !item.title.trim());
     if (blank.length) {
       setOpen(current => new Set([...current, ...blank.map(item => item.id)]));
       return { error: 'Give every task a title.' };
     }
-    if (sameDraft(effective, original) && sameTeam(planTeam, team)) return { text: startText };
+    if (!lookOnlyOn && sameDraft(effective, original) && sameTeam(planTeam, team)) return { text: startText };
     // A changed team names every task's member, so the server never has to guess from positions.
     return { text: withPlanEdits(startText, effective.map(({ title, brief, parallel, agent }, index) => ({
       title: title.trim(), brief: brief.trim(), parallel, agent: planTeam ? memberFor(planTeam, { agent }, index).name : agent,
-    }))) };
+    })), { lookOnly: lookOnlyOn }) };
   };
   const applyTeamMembers = members => {
     if (!normalizeTeam({ members }) && (members.length || team)) {
@@ -1043,7 +1062,7 @@ function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, wo
           : <span className="orc-say-text">{tasks.length === 1 ? 'One task' : `${tasks.length} tasks`}</span>}
       </LeadSay>
       {active && <PlanActions onSend={onSend} startText={startText} buildStart={buildStart} runMode={planTeam && tasks.length > 1 ? { mode, onChange: setMode, sharedFolder } : null}
-        modelsRow={modelsRow} notice={notice} />}
+        lookOnly={lookOnlyOffered ? { on: lookOnlyOn, onChange: setLookOnly } : null} modelsRow={modelsRow} notice={notice} />}
       <TaskTree tasks={tasks} selectedKey={selectedKey} onSelect={onSelect} onClose={onClose} renderInline={() => null} lane={lane} leadModel={model} leadLabel={modelLabel} proposed />
       {editable && draft.length < MAX_PLAN_TASKS && <button type="button" className="orc-btn orc-add-task" onClick={addTask}>+ Add task</button>}
     </div>
