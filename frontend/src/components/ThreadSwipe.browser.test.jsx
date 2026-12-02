@@ -235,29 +235,151 @@ describe('thread row swipe in a real browser', () => {
     } finally { await context.close(); }
   }, 60000);
 
-  it('desktop 1300: a sideways mouse drag never swipes and leaves no offset or duplicate row, and reorder still works', async () => {
+});
+
+// Small real mouse steps, like a hand: the native drag starts a few pixels in, before any axis could lock.
+async function mouseDrag(page, from, to, { stepPx = 2, stepMs = 8, release = true } = {}) {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  const steps = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / stepPx));
+  for (let i = 1; i <= steps; i += 1) {
+    await page.mouse.move(from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps);
+    await page.waitForTimeout(stepMs);
+  }
+  if (release) await page.mouse.up();
+}
+const rowState = (page, id) => page.evaluate(rowId => {
+  const row = document.querySelector(`[data-thread-id="${rowId}"]`);
+  return { transform: row?.style.transform ?? null, phase: row?.parentElement.dataset.phase ?? null, draggable: row?.getAttribute('draggable') ?? null, action: row?.querySelector('.threads-swipe-action')?.textContent ?? null, selection: String(getSelection()), overflow: document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1 };
+}, id);
+const cleanRows = page => page.evaluate(() => ({
+  transforms: [...document.querySelectorAll('.threads-session-item')].map(row => row.style.transform).filter(Boolean),
+  actions: document.querySelectorAll('.threads-swipe-action').length,
+  dragging: document.querySelectorAll('.thread-reorder-dragging').length,
+}));
+
+describe('thread row mouse drag in a real browser', () => {
+  it('desktop 1300: a sideways mouse drag slides the row, archives past the commit point, and Undo restores it', async () => {
     const context = await browser.newContext({ viewport: { width: 1300, height: 800 } });
     try {
       orderState = { revision: 0, projects: {} };
       const page = await openPage(context);
+      expect(await page.locator('[data-thread-id="b"]').getAttribute('draggable')).toBe('true');
       const box = await rowBox(page, 'b');
-      await page.mouse.move(box.x + 60, box.y + box.height / 2);
-      await page.mouse.down();
-      for (let i = 1; i <= 10; i += 1) { await page.mouse.move(box.x + 60 - i * 6, box.y + box.height / 2 + 1); await page.waitForTimeout(12); }
+      const y = box.y + box.height / 2;
+      await mouseDrag(page, { x: box.x + box.width * 0.8, y }, { x: box.x + box.width * 0.8 - box.width * 0.35, y: y + 1 }, { release: false });
+      const mid = await rowState(page, 'b');
+      expect(mid.transform).toMatch(/translate3d\(-/);
+      expect({ phase: mid.phase, draggable: mid.draggable, action: mid.action, selection: mid.selection, overflow: mid.overflow }).toEqual({ phase: 'swiping', draggable: null, action: 'Archive', selection: '', overflow: true });
+      expect(await page.evaluate(() => document.querySelectorAll('.thread-reorder-dragging').length)).toBe(0);
+      await page.mouse.move(box.x + box.width * 0.8 - box.width * 0.7, y + 1, { steps: 20 });
       await page.mouse.up();
-      await settle(page, 300);
-      expect(await page.evaluate(() => ({
-        transforms: [...document.querySelectorAll('.threads-session-item')].map(row => row.style.transform).filter(Boolean),
-        actions: document.querySelectorAll('.threads-swipe-action').length,
-        copies: document.querySelectorAll('[data-thread-id="b"]').length,
-        dragging: document.querySelectorAll('.thread-reorder-dragging').length,
-      }))).toEqual({ transforms: [], actions: 0, copies: 1, dragging: 0 });
-      expect((await log(page)).filter(entry => /archive|pin/.test(entry))).toEqual([]);
+      await page.waitForFunction(() => !document.querySelector('[data-thread-id="b"]'));
+      expect(await ids(page)).toEqual(['a', 'c', 'd']);
+      expect((await log(page)).filter(entry => /archive|select|pin/.test(entry))).toEqual(['archive:b']);
+      expect(await page.evaluate(() => String(getSelection()))).toBe('');
+      await page.getByRole('status').filter({ hasText: 'Thread archived' }).waitFor();
+      await page.getByRole('button', { name: 'Undo' }).click();
+      await page.waitForFunction(() => document.querySelector('[data-thread-id="b"]'));
+      expect(await ids(page)).toEqual(['a', 'b', 'c', 'd']);
+      expect((await log(page)).filter(entry => entry.startsWith('unarchive'))).toEqual(['unarchive:b']);
+      expect(await cleanRows(page)).toEqual({ transforms: [], actions: 0, dragging: 0 });
+    } finally { await context.close(); }
+  }, 60000);
 
-      await page.locator('[data-thread-id="c"]').dragTo(page.locator('[data-thread-id="a"]'), { targetPosition: { x: 20, y: 2 } });
+  it('desktop 1300: dragging right pins, and a running thread springs back with a notice', async () => {
+    const context = await browser.newContext({ viewport: { width: 1300, height: 800 } });
+    try {
+      const page = await openPage(context);
+      const c = await rowBox(page, 'c');
+      await mouseDrag(page, { x: c.x + 30, y: c.y + c.height / 2 }, { x: c.x + c.width * 0.8, y: c.y + c.height / 2 });
+      await page.waitForFunction(() => window.__log.includes('pin:c'));
+      await settle(page);
+      expect(await page.locator('[role="status"]').count()).toBe(0);
+      const d = await rowBox(page, 'd');
+      await mouseDrag(page, { x: d.x + d.width * 0.85, y: d.y + d.height / 2 }, { x: d.x + d.width * 0.15, y: d.y + d.height / 2 });
+      await page.getByRole('status').filter({ hasText: 'Stop the thread first' }).waitFor();
+      await page.waitForFunction(() => !document.querySelector('.threads-swipe-action'));
+      expect((await log(page)).filter(entry => entry.startsWith('archive'))).toEqual([]);
+      expect((await rowState(page, 'd')).transform).toBe('');
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('desktop 1300: a short sideways drag springs back, the click after it does not open the thread, and a later click does', async () => {
+    const context = await browser.newContext({ viewport: { width: 1300, height: 800 } });
+    try {
+      const page = await openPage(context);
+      const box = await rowBox(page, 'a');
+      const y = box.y + box.height / 2;
+      await mouseDrag(page, { x: box.x + 150, y }, { x: box.x + 150 - 28, y }, { release: false });
+      const mid = await rowState(page, 'a');
+      expect({ phase: mid.phase, moved: /translate3d\(-/.test(mid.transform), draggable: mid.draggable }).toEqual({ phase: 'swiping', moved: true, draggable: null });
+      await page.mouse.up();
+      await page.waitForFunction(() => document.querySelector('[data-thread-id="a"]').parentElement.dataset.phase === 'idle');
+      expect(await cleanRows(page)).toEqual({ transforms: [], actions: 0, dragging: 0 });
+      expect(await log(page)).toEqual([]);
+      await settle(page, 450);
+      await page.mouse.click(box.x + 150, y);
+      expect(await log(page)).toEqual(['select:a']);
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('desktop 1300: a medium sideways drag leaves the action open, and a click elsewhere closes it', async () => {
+    const context = await browser.newContext({ viewport: { width: 1300, height: 800 } });
+    try {
+      const page = await openPage(context);
+      const box = await rowBox(page, 'a');
+      const y = box.y + box.height / 2;
+      await mouseDrag(page, { x: box.x + 180, y }, { x: box.x + 180 - 70, y });
+      await page.getByRole('button', { name: 'Archive' }).waitFor();
+      await settle(page, 300);
+      expect((await rowState(page, 'a')).phase).toBe('open');
+      expect(await log(page)).toEqual([]);
+      await page.mouse.click(box.x + 20, 700);
+      await page.waitForFunction(() => !document.querySelector('.threads-swipe-action'));
+      expect(await log(page)).toEqual([]);
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('desktop 1300: vertical mouse drags still reorder, straight or with a little sideways drift', async () => {
+    const context = await browser.newContext({ viewport: { width: 1300, height: 800 } });
+    try {
+      orderState = { revision: 0, projects: {} };
+      const page = await openPage(context);
+      const c = await rowBox(page, 'c');
+      const a = await rowBox(page, 'a');
+      await mouseDrag(page, { x: c.x + 60, y: c.y + c.height / 2 }, { x: c.x + 60, y: a.y + 3 });
       await page.waitForFunction(() => document.querySelector('.threads-recent .threads-session-topic').textContent.startsWith('Charlie'));
       expect(orderState.projects['/repo']).toEqual(['c', 'a', 'b', 'd']);
-      expect(await page.evaluate(() => document.querySelectorAll('.thread-reorder-dragging').length)).toBe(0);
+      expect(await cleanRows(page)).toEqual({ transforms: [], actions: 0, dragging: 0 });
+      expect((await log(page)).filter(entry => /archive|pin|select/.test(entry))).toEqual([]);
+
+      const first = await rowBox(page, 'c');
+      const last = await rowBox(page, 'd');
+      await mouseDrag(page, { x: first.x + 60, y: first.y + first.height / 2 }, { x: first.x + 60 + 40, y: last.y + last.height - 3 }, { stepPx: 3 });
+      await page.waitForFunction(() => [...document.querySelectorAll('.threads-recent [data-thread-id]')].at(-1).dataset.threadId === 'c');
+      expect(orderState.projects['/repo']).toEqual(['a', 'b', 'd', 'c']);
+      expect(await cleanRows(page)).toEqual({ transforms: [], actions: 0, dragging: 0 });
+      expect((await log(page)).filter(entry => /archive|pin|select/.test(entry))).toEqual([]);
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('desktop 1300: plain clicks still work: row opens the thread, the actions button opens its menu, rename keeps its text drag', async () => {
+    const context = await browser.newContext({ viewport: { width: 1300, height: 800 } });
+    try {
+      const page = await openPage(context);
+      const box = await rowBox(page, 'b');
+      await page.mouse.click(box.x + 120, box.y + box.height / 2);
+      expect(await log(page)).toEqual(['select:b']);
+      await page.getByRole('button', { name: 'Thread actions for Bravo fork of alpha' }).click();
+      await page.getByRole('menuitem', { name: 'Rename thread' }).click();
+      const input = page.getByRole('textbox', { name: 'Thread title' });
+      await input.waitFor();
+      const inputBox = await input.boundingBox();
+      await mouseDrag(page, { x: inputBox.x + inputBox.width - 10, y: inputBox.y + inputBox.height / 2 }, { x: inputBox.x + 6, y: inputBox.y + inputBox.height / 2 });
+      expect(await page.evaluate(() => ({ focused: document.activeElement?.tagName, selected: String(getSelection()) || document.activeElement.value.slice(document.activeElement.selectionStart, document.activeElement.selectionEnd) }))).toMatchObject({ focused: 'INPUT' });
+      expect((await rowState(page, 'b')).phase).toBe('idle');
+      expect((await log(page)).filter(entry => /archive|pin/.test(entry))).toEqual([]);
     } finally { await context.close(); }
   }, 60000);
 });

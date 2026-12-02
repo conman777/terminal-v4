@@ -12,7 +12,7 @@ const session = (id = 'session-1', extra = {}, thread = {}) => ({ id, title: 'Ol
 const settleable = { supported: true, settlementSupported: true, settled: false, canSettle: true, requiresAttention: false };
 
 const pointer = (node, type, x, y = 100, pointerType = 'touch') => fireEvent(node, new PointerEvent(type, {
-  bubbles: true, cancelable: true, pointerId: 7, pointerType, isPrimary: true, button: 0, clientX: x, clientY: y,
+  bubbles: true, cancelable: true, pointerId: 7, pointerType, isPrimary: true, button: 0, buttons: type === 'pointerup' || type === 'pointercancel' ? 0 : 1, clientX: x, clientY: y,
 }));
 const drag = (node, xs, { y = 100, release = true, pointerType } = {}) => {
   pointer(node, 'pointerdown', xs[0], y, pointerType);
@@ -107,12 +107,6 @@ describe('swiping a thread row', () => {
     expect({ archived: onArchive.mock.calls.length, pinned: onPin.mock.calls.length, phase: shellOf(select).dataset.phase, transform: rowOf(select).style.transform }).toEqual({ archived: 0, pinned: 0, phase: 'idle', transform: '' });
   });
 
-  it('does not start a swipe for a mouse drag', () => {
-    const { onArchive } = renderItem();
-    drag(selectButton(), FAR_LEFT, { pointerType: 'mouse' });
-    expect({ archived: onArchive.mock.calls.length, phase: shellOf(selectButton()).dataset.phase }).toEqual({ archived: 0, phase: 'idle' });
-  });
-
   it('springs back with a shake and a notice when the thread is running, and still pins', async () => {
     const { onArchive, onPin, onNotice } = renderItem({ isBusy: true });
     drag(selectButton(), FAR_LEFT);
@@ -177,6 +171,185 @@ describe('swiping a thread row', () => {
     drag(selectButton('Bravo'), SHORT_LEFT);
     await waitFor(() => expect(shellOf(selectButton('Alpha')).dataset.phase).toBe('idle'));
     expect(shellOf(selectButton('Bravo')).dataset.phase).toBe('open');
+  });
+});
+
+describe('dragging a row sideways with the mouse', () => {
+  const reorder = () => ({ draggable: true, dragging: false, dropMark: null, canMoveUp: false, canMoveDown: false, onMove: vi.fn(), onDragStart: vi.fn(), onDragOver: vi.fn(), onDragLeave: vi.fn(), onDrop: vi.fn(), onDragEnd: vi.fn() });
+  const mouse = (node, type, x, y = 100) => pointer(node, type, x, y, 'mouse');
+  const wait = ms => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
+  // The order a real browser reports: press, one small move, then the native dragstart, then the rest of the drag.
+  function sidewaysDrag(node, row, xs, { release = true } = {}) {
+    mouse(node, 'pointerdown', xs[0]);
+    mouse(node, 'pointermove', xs[1]);
+    const accepted = fireEvent.dragStart(row);
+    xs.slice(2).forEach(x => mouse(node, 'pointermove', x));
+    if (release) mouse(node, 'pointerup', xs.at(-1));
+    return accepted;
+  }
+
+  it('archives on a long drag left, cancelling the native drag so reorder never starts', async () => {
+    const dnd = reorder();
+    const { onArchive, onSelect } = renderItem({ reorder: dnd });
+    const select = selectButton();
+    const accepted = sidewaysDrag(select, rowOf(select), [250, 246, 230, 180, 120, 70]);
+    fireEvent.click(select);
+    await waitFor(() => expect(onArchive).toHaveBeenCalledWith('session-1', { via: 'swipe' }));
+    expect({ accepted, starts: dnd.onDragStart.mock.calls.length, selected: onSelect.mock.calls.length, archived: onArchive.mock.calls.length }).toEqual({ accepted: false, starts: 0, selected: 0, archived: 1 });
+  });
+
+  it('shows the action label under the row while it follows the pointer', () => {
+    renderItem({ reorder: reorder() });
+    const select = selectButton();
+    sidewaysDrag(select, rowOf(select), [250, 246, 220, 200], { release: false });
+    expect({ phase: shellOf(select).dataset.phase, transform: rowOf(select).style.transform, label: screen.getByRole('button', { name: 'Archive' }).textContent }).toEqual({ phase: 'swiping', transform: 'translate3d(-46px,0,0)', label: 'Archive' });
+  });
+
+  it('pins on a long drag right', async () => {
+    const { onPin, onArchive } = renderItem({ reorder: reorder() });
+    const select = selectButton();
+    sidewaysDrag(select, rowOf(select), [40, 44, 90, 150, 220]);
+    await waitFor(() => expect(onPin).toHaveBeenCalledWith('session-1'));
+    expect(onArchive).not.toHaveBeenCalled();
+  });
+
+  it('springs back on a tiny drag and the click that follows does not open the thread', async () => {
+    const { onArchive, onSelect } = renderItem({ reorder: reorder() });
+    const select = selectButton();
+    sidewaysDrag(select, rowOf(select), [250, 246, 236]);
+    fireEvent.click(select);
+    await waitFor(() => expect(shellOf(select).dataset.phase).toBe('idle'));
+    expect({ archived: onArchive.mock.calls.length, selected: onSelect.mock.calls.length, transform: rowOf(select).style.transform, actions: screen.queryAllByRole('button', { name: 'Archive' }).length }).toEqual({ archived: 0, selected: 0, transform: '', actions: 0 });
+  });
+
+  it('opens on a medium drag like the touch swipe, and a click on the open row only closes it', async () => {
+    const { onArchive, onSelect } = renderItem({ reorder: reorder() });
+    const select = selectButton();
+    sidewaysDrag(select, rowOf(select), [250, 246, 215, 185]);
+    expect(shellOf(select).dataset.phase).toBe('open');
+    fireEvent.click(select);
+    expect({ archived: onArchive.mock.calls.length, selected: onSelect.mock.calls.length }).toEqual({ archived: 0, selected: 0 });
+  });
+
+  it('opens the thread on a click after the swipe-click window has passed', async () => {
+    const { onSelect } = renderItem({ reorder: reorder() });
+    const select = selectButton();
+    sidewaysDrag(select, rowOf(select), [250, 246, 236]);
+    await waitFor(() => expect(shellOf(select).dataset.phase).toBe('idle'));
+    await wait(400);
+    mouse(select, 'pointerdown', 100);
+    mouse(select, 'pointerup', 100);
+    fireEvent.click(select);
+    expect(onSelect).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets a vertical drag start reorder and never swipes', () => {
+    const dnd = reorder();
+    const { onArchive } = renderItem({ reorder: dnd });
+    const select = selectButton();
+    mouse(select, 'pointerdown', 250, 100);
+    mouse(select, 'pointermove', 251, 104);
+    const accepted = fireEvent.dragStart(rowOf(select));
+    mouse(select, 'pointermove', 150, 140);
+    expect({ accepted, starts: dnd.onDragStart.mock.calls.length, archived: onArchive.mock.calls.length, phase: shellOf(select).dataset.phase, transform: rowOf(select).style.transform }).toEqual({ accepted: true, starts: 1, archived: 0, phase: 'idle', transform: '' });
+  });
+
+  it.each([
+    ['a diagonal start', 254, 104],
+    ['no movement yet', 250, 100],
+    ['a mostly vertical start', 252, 106],
+  ])('leaves %s to reorder', (_name, x, y) => {
+    const dnd = reorder();
+    renderItem({ reorder: dnd });
+    const select = selectButton();
+    mouse(select, 'pointerdown', 250, 100);
+    mouse(select, 'pointermove', x, y);
+    expect(fireEvent.dragStart(rowOf(select))).toBe(true);
+    expect({ starts: dnd.onDragStart.mock.calls.length, phase: shellOf(select).dataset.phase }).toEqual({ starts: 1, phase: 'idle' });
+  });
+
+  it('swipes a row that cannot be reordered once the drag is clearly sideways', async () => {
+    const { onArchive } = renderItem();
+    const select = selectButton();
+    mouse(select, 'pointerdown', 250);
+    [240, 220, 170, 120, 70].forEach(x => mouse(select, 'pointermove', x));
+    mouse(select, 'pointerup', 70);
+    await waitFor(() => expect(onArchive).toHaveBeenCalledTimes(1));
+  });
+
+  it('ignores a vertical drag on a row that cannot be reordered', () => {
+    const { onArchive, onSelect } = renderItem();
+    const select = selectButton();
+    mouse(select, 'pointerdown', 150, 100);
+    mouse(select, 'pointermove', 152, 140);
+    mouse(select, 'pointermove', 100, 190);
+    mouse(select, 'pointerup', 100, 190);
+    expect({ archived: onArchive.mock.calls.length, phase: shellOf(select).dataset.phase, transform: rowOf(select).style.transform }).toEqual({ archived: 0, phase: 'idle', transform: '' });
+    fireEvent.click(select);
+    expect(onSelect).toHaveBeenCalledTimes(1);
+  });
+
+  it('selects the thread on a plain click and opens the actions menu from the button', async () => {
+    const { onSelect } = renderItem({ reorder: reorder() });
+    const select = selectButton();
+    mouse(select, 'pointerdown', 100);
+    mouse(select, 'pointermove', 101);
+    mouse(select, 'pointerup', 101);
+    fireEvent.click(select);
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    const more = screen.getByRole('button', { name: 'Thread actions for Old title' });
+    mouse(more, 'pointerdown', 280);
+    mouse(more, 'pointerup', 280);
+    fireEvent.click(more);
+    expect(await screen.findByRole('menu')).toBeInTheDocument();
+  });
+
+  it('does not swipe from a press inside the rename box', () => {
+    const { onArchive } = renderItem({ reorder: reorder() });
+    fireEvent.doubleClick(selectButton());
+    const input = screen.getByRole('textbox', { name: 'Thread title' });
+    mouse(input, 'pointerdown', 250);
+    mouse(input, 'pointermove', 246);
+    mouse(input, 'pointermove', 150);
+    mouse(input, 'pointerup', 150);
+    expect({ archived: onArchive.mock.calls.length, phase: shellOf(input).dataset.phase }).toEqual({ archived: 0, phase: 'idle' });
+  });
+
+  it('forgets a press released outside the row, so later hovering does not drag it', () => {
+    renderItem();
+    const select = selectButton();
+    mouse(select, 'pointerdown', 250);
+    mouse(select, 'pointermove', 245);
+    fireEvent(select, new PointerEvent('pointermove', { bubbles: true, cancelable: true, pointerId: 7, pointerType: 'mouse', isPrimary: true, buttons: 0, clientX: 40, clientY: 100 }));
+    expect({ phase: shellOf(select).dataset.phase, transform: rowOf(select).style.transform }).toEqual({ phase: 'idle', transform: '' });
+  });
+
+  it('does not select text while the row is being dragged', () => {
+    renderItem({ reorder: reorder() });
+    const select = selectButton();
+    const atRest = fireEvent(select, new Event('selectstart', { bubbles: true, cancelable: true }));
+    sidewaysDrag(select, rowOf(select), [250, 246, 220], { release: false });
+    const swiping = fireEvent(select, new Event('selectstart', { bubbles: true, cancelable: true }));
+    expect({ atRest, swiping }).toEqual({ atRest: true, swiping: false });
+  });
+
+  it('puts the row back when the window loses focus mid-drag', async () => {
+    const { onSelect } = renderItem({ reorder: reorder() });
+    const select = selectButton();
+    sidewaysDrag(select, rowOf(select), [250, 246, 220], { release: false });
+    fireEvent.blur(window);
+    await waitFor(() => expect(shellOf(select).dataset.phase).toBe('idle'));
+    fireEvent.click(select);
+    expect({ transform: rowOf(select).style.transform, selected: onSelect.mock.calls.length }).toEqual({ transform: '', selected: 1 });
+  });
+
+  it('settles a thread and offers Undo, like the touch swipe', async () => {
+    const { onUpdateThreadMetadata, onNotice } = renderItem({ reorder: reorder(), session: session('ss-work', { runtime: 'v4', status: 'idle', threadLifecycle: settleable }) });
+    const select = selectButton();
+    sidewaysDrag(select, rowOf(select), [250, 246, 190, 120, 60]);
+    await waitFor(() => expect(onUpdateThreadMetadata).toHaveBeenCalledWith('ss-work', { settled: true }));
+    await waitFor(() => expect(onNotice).toHaveBeenCalledTimes(1));
+    expect(onNotice.mock.calls[0][0]).toMatchObject({ message: 'Thread settled', actionLabel: 'Undo' });
   });
 });
 

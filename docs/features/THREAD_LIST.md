@@ -23,13 +23,28 @@ Every swipe action is also available without the gesture (the row's "⋯" menu o
 - **Mac trackpad**: a two-finger sideways swipe (`wheel` events, accumulated until 120 ms without events).
   Horizontal wheel events over a row are `preventDefault`ed and the list scroller has
   `overscroll-behavior-x: contain`, so the browser's back/forward swipe does not trigger.
-- **Mouse**: a click-and-drag never swipes. It stays selection and drag-to-reorder.
+- **Mouse** (desktop sidebar only; the phone drawer ignores it): a sideways click-and-drag swipes the row
+  exactly like touch, with the same commit point, Undo toast and spring-back. A vertical drag still starts
+  drag-to-reorder. A short or medium drag behaves as a touch swipe does: under about 35 px it springs back,
+  past that it leaves the action open, and a click on the row then only closes it. The click that follows any
+  mouse swipe is swallowed, so the thread does not open, and text selection is suppressed while the row moves.
+  Presses on the rename box and on the open action button are left alone.
 
 ## Swipe and drag-to-reorder
 
 Native drag (`draggable`) and a swipe cannot both be active. A row is not draggable while it is offset, a
-`dragstart` during a swipe is cancelled, and starting a swipe clears any stale reorder drag state. The row
-offset is cleared on `pointercancel`, window blur, lost pointer capture, and when the row is re-rendered as a
+`dragstart` during a swipe is cancelled, and starting a swipe clears any stale reorder drag state.
+
+A mouse press on a draggable row gets a native `dragstart` a few pixels in, before the 10 px axis lock could
+decide, and a cancelled `dragstart` cannot be restarted (nor can a drag be started later by re-adding
+`draggable`; checked in Chromium and WebKit). So the decision is made inside the capture-phase `dragstart`
+from the last tracked `pointermove` (the event's own coordinates are the press point): a start that is more
+than 1.5x wider than it is tall cancels the native drag and begins the swipe, and anything else (vertical,
+diagonal, no movement) is left alone so reorder is exactly as before. Rows that are not draggable never get a
+`dragstart` and lock through the normal `pointermove` path. A mouse gesture is dropped when `pointermove`
+reports no pressed button, so releasing outside the row cannot leave a stale gesture.
+
+The row offset is cleared on `pointercancel`, window blur, lost pointer capture, and when the row is re-rendered as a
 different thread or its archived, pinned or settled state changes.
 
 ## Code

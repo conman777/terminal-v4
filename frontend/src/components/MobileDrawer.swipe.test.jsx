@@ -73,6 +73,16 @@ describe('swiping a drawer thread row', () => {
     expect(screen.queryByText('Thread archived')).not.toBeInTheDocument();
   });
 
+  it('keeps ignoring a mouse drag on a drawer row', async () => {
+    const { props } = await mount([thread('a'), thread('b')]);
+    const row = target('a');
+    const mouse = (type, x) => fireEvent(row, new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 7, pointerType: 'mouse', isPrimary: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: 100 }));
+    mouse('pointerdown', 250);
+    [246, 200, 150, 90, 40].forEach(x => mouse('pointermove', x));
+    mouse('pointerup', 40);
+    expect({ archived: props.onArchiveSession.mock.calls.length, phase: shell('a').dataset.phase || 'idle', transform: mainOf('a').style.transform }).toEqual({ archived: 0, phase: 'idle', transform: '' });
+  });
+
   it('leaves a short swipe open with a tappable Archive action', async () => {
     const { props } = await mount([thread('a'), thread('b')]);
     drag(target('a'), SHORT_LEFT);

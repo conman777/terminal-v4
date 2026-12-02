@@ -25,6 +25,12 @@ export function lockAxis(dx, dy, current = null) {
   return null;
 }
 
+// A native drag starts a few pixels into a mouse press, long before lockAxis has 10 px to judge. Only a start that
+// is clearly sideways (same 1.5x rule) cancels the native drag; anything else, ties included, is left to reorder.
+export function isSidewaysDrag(dx, dy) {
+  return Math.abs(dx) > AXIS_RATIO * Math.abs(dy);
+}
+
 export function rubberBand(offset, width) {
   const magnitude = Math.abs(offset);
   const threshold = width * COMMIT_FRACTION;
@@ -78,14 +84,14 @@ function releaseOpenRow(close) {
 const translate = offset => (offset ? `translate3d(${offset}px,0,0)` : '');
 const sideOffset = side => (side === 'end' ? -ACTION_WIDTH : side === 'start' ? ACTION_WIDTH : 0);
 
-export function useSwipeRow({ enabled = true, canEnd = true, canStart = true, endBlocked = false, resetKey = '', onCommit, onBlocked, onSwipeStart }) {
+export function useSwipeRow({ enabled = true, mouse = false, canEnd = true, canStart = true, endBlocked = false, resetKey = '', onCommit, onBlocked, onSwipeStart }) {
   const shellRef = useRef(null);
   const [phase, setPhase] = useState('idle');
   const [shake, setShake] = useState(false);
   const [armed, setArmed] = useState(false);
   const [side, setSide] = useState(null);
   const live = useRef({});
-  live.current = { enabled, canEnd, canStart, endBlocked, onCommit, onBlocked, onSwipeStart, phase };
+  live.current = { enabled, mouse, canEnd, canStart, endBlocked, onCommit, onBlocked, onSwipeStart, phase };
   const closeRef = useRef(null);
   const stableClose = useRef(null);
   if (!stableClose.current) stableClose.current = () => closeRef.current?.();
@@ -270,30 +276,46 @@ export function useSwipeRow({ enabled = true, canEnd = true, canStart = true, en
     const shell = shellRef.current;
     if (!shell) return undefined;
 
+    const swipeAllowed = () => live.current.enabled && (live.current.canEnd || live.current.canStart);
+
+    const lockSwipe = (gesture, event, x) => {
+      gesture.axis = 'x';
+      gesture.originX = x;
+      gesture.lastX = x;
+      gesture.lastT = event.timeStamp;
+      beginSwipe();
+      try { shell.setPointerCapture?.(gesture.id); } catch { /* not capturable */ }
+      g.swallowClick = Infinity;
+      if (gesture.mouse) {
+        const selection = window.getSelection?.();
+        if (selection?.anchorNode && shell.contains(selection.anchorNode)) selection.removeAllRanges();
+      }
+    };
+
     const onPointerDown = event => {
       const cur = live.current;
-      if (!cur.enabled || cur.phase === 'leaving' || event.pointerType !== 'touch' || !event.isPrimary || (event.button ?? 0) > 0) return;
+      const isMouse = event.pointerType === 'mouse';
+      if (isMouse) g.gesture = null;
+      if (!cur.enabled || cur.phase === 'leaving' || !(event.pointerType === 'touch' || (isMouse && cur.mouse)) || !event.isPrimary || (event.button ?? 0) > 0) return;
+      if (isMouse && event.ctrlKey) return;
       if (event.target.closest?.('input, textarea, select, [contenteditable="true"], .threads-swipe-action')) return;
-      g.gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, lastX: event.clientX, lastT: event.timeStamp, velocity: 0, axis: null, originX: event.clientX };
+      g.gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, lastX: event.clientX, lastT: event.timeStamp, velocity: 0, axis: null, originX: event.clientX, mouse: isMouse, curX: event.clientX, curY: event.clientY };
     };
 
     const onPointerMove = event => {
       const gesture = g.gesture;
       if (!gesture || gesture.id !== event.pointerId) return;
+      if (gesture.mouse && event.buttons === 0) { g.gesture = null; return; }
+      gesture.curX = event.clientX;
+      gesture.curY = event.clientY;
       const dx = event.clientX - gesture.x;
       const dy = event.clientY - gesture.y;
       if (!gesture.axis) {
-        gesture.axis = lockAxis(dx, dy);
-        if (gesture.axis === 'y') { g.gesture = null; return; }
-        if (gesture.axis === 'x') {
-          const { canEnd: end, canStart: start } = live.current;
-          if ((!end && !start) || !live.current.enabled) { g.gesture = null; return; }
-          gesture.originX = event.clientX;
-          gesture.lastX = event.clientX;
-          gesture.lastT = event.timeStamp;
-          beginSwipe();
-          try { shell.setPointerCapture?.(event.pointerId); } catch { /* not capturable */ }
-          g.swallowClick = Infinity;
+        const axis = lockAxis(dx, dy);
+        if (axis === 'y') { g.gesture = null; return; }
+        if (axis === 'x') {
+          if (!swipeAllowed()) { g.gesture = null; return; }
+          lockSwipe(gesture, event, event.clientX);
         }
         return;
       }
@@ -353,12 +375,21 @@ export function useSwipeRow({ enabled = true, canEnd = true, canStart = true, en
       finishRelease(wheel.raw ?? wheel.base, 0);
     };
 
+    // The browser reports the press point as the dragstart position, so the decision uses the last tracked move.
     const onDragStart = event => {
+      const gesture = g.gesture;
+      if (gesture?.mouse && !gesture.axis && live.current.phase === 'idle' && swipeAllowed() && isSidewaysDrag(gesture.curX - gesture.x, gesture.curY - gesture.y)) {
+        lockSwipe(gesture, event, gesture.curX);
+      }
       if (g.gesture?.axis === 'x' || g.wheelSwiping || live.current.phase !== 'idle') {
         event.preventDefault();
         event.stopPropagation();
       }
       if (g.gesture && g.gesture.axis !== 'x') g.gesture = null;
+    };
+
+    const onSelectStart = event => {
+      if (g.gesture?.axis === 'x') event.preventDefault();
     };
 
     const onClickCapture = event => {
@@ -395,6 +426,7 @@ export function useSwipeRow({ enabled = true, canEnd = true, canStart = true, en
     shell.addEventListener('lostpointercapture', endGesture);
     shell.addEventListener('wheel', onWheel, { passive: false });
     shell.addEventListener('dragstart', onDragStart, true);
+    shell.addEventListener('selectstart', onSelectStart, true);
     shell.addEventListener('click', onClickCapture, true);
     shell.addEventListener('keydown', onKeyDown);
     document.addEventListener('pointerdown', onDocumentPointerDown, true);
@@ -407,6 +439,7 @@ export function useSwipeRow({ enabled = true, canEnd = true, canStart = true, en
       shell.removeEventListener('lostpointercapture', endGesture);
       shell.removeEventListener('wheel', onWheel);
       shell.removeEventListener('dragstart', onDragStart, true);
+      shell.removeEventListener('selectstart', onSelectStart, true);
       shell.removeEventListener('click', onClickCapture, true);
       shell.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('pointerdown', onDocumentPointerDown, true);
