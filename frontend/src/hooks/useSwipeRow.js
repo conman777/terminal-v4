@@ -297,6 +297,7 @@ export function useSwipeRow({ enabled = true, canEnd = true, canStart = true, en
     const endGesture = event => {
       const gesture = g.gesture;
       if (!gesture || gesture.id !== event.pointerId) return;
+      if (event.type === 'lostpointercapture' && (event.target !== shell || gesture.axis !== 'x')) return;
       g.gesture = null;
       try { shell.releasePointerCapture?.(event.pointerId); } catch { /* already released */ }
       if (gesture.axis !== 'x') return;
