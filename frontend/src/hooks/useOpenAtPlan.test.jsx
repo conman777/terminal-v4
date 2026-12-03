@@ -86,4 +86,35 @@ describe('useOpenAtPlan', () => {
     hook.rerender({ ...props, awaitingPlan: true, content: 5 });
     expect(container.scrollTop).toBe(0);
   });
+  it('tells the canvas its own move is not the reader, so stick-to-bottom stays off', () => {
+    const { container, hook, autoScrollRef } = start();
+    let held;
+    act(() => { held = hook.result.current(); });
+    expect([held, autoScrollRef.current, container.scrollTop]).toEqual([true, false, 888]);
+  });
+
+  it('hands scrolling back once the reader moves', () => {
+    const { container, hook } = start();
+    container.scrollTop = 1200;
+    let held;
+    act(() => { held = hook.result.current(); });
+    expect(held).toBe(false);
+  });
+
+  it('keeps the plan in view when the canvas grows after the steps render', () => {
+    const observers = [];
+    const Original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class { constructor(callback) { this.callback = callback; observers.push(this); } observe() {} disconnect() {} };
+    try {
+      const container = canvas();
+      container.children = [];
+      const autoScrollRef = { current: true };
+      renderHook(props => useOpenAtPlan(props), { initialProps: { containerRef: { current: container }, autoScrollRef, sessionKey: 'ss-1', hasContent: true, awaitingPlan: true, isStreaming: false, content: 1 } });
+      container.scrollTop = 1400;
+      act(() => { observers.forEach(observer => observer.callback([])); });
+      expect([container.scrollTop, autoScrollRef.current]).toEqual([888, false]);
+    } finally {
+      globalThis.ResizeObserver = Original;
+    }
+  });
 });

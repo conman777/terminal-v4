@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 
 // How long after a thread's first content a plan that waits for Start still counts as "there when it opened".
 const OPENING_MS = 3000;
@@ -13,6 +13,18 @@ const MOVED = 3;
 export function useOpenAtPlan({ containerRef, autoScrollRef, sessionKey, hasContent, awaitingPlan, isStreaming, content }) {
   const state = useRef({ key: undefined, phase: 'opening', openedAt: 0, top: 0 });
 
+  const holdPlan = useCallback(() => {
+    const pin = state.current;
+    const container = containerRef.current;
+    const plan = container?.querySelector('[data-plan-awaiting]');
+    if (!plan) return;
+    autoScrollRef.current = false;
+    const top = Math.max(0, plan.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - MARGIN);
+    if (typeof container.scrollTo === 'function') container.scrollTo({ top, behavior: 'instant' });
+    else container.scrollTop = top;
+    pin.top = container.scrollTop;
+  }, [containerRef, autoScrollRef]);
+
   useLayoutEffect(() => {
     const pin = state.current;
     if (pin.key !== sessionKey) Object.assign(pin, { key: sessionKey, phase: 'opening', openedAt: 0, top: 0 });
@@ -26,19 +38,34 @@ export function useOpenAtPlan({ containerRef, autoScrollRef, sessionKey, hasCont
       pin.phase = 'pinned';
     }
     if (!awaitingPlan) { pin.phase = 'released'; return; }
-    const container = containerRef.current;
-    const plan = container?.querySelector('[data-plan-awaiting]');
-    if (!plan) return;
-    autoScrollRef.current = false;
-    const top = Math.max(0, plan.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - MARGIN);
-    if (typeof container.scrollTo === 'function') container.scrollTo({ top, behavior: 'instant' });
-    else container.scrollTop = top;
-    pin.top = container.scrollTop;
-  }, [containerRef, autoScrollRef, sessionKey, hasContent, awaitingPlan, isStreaming, content]);
+    holdPlan();
+  }, [holdPlan, sessionKey, hasContent, awaitingPlan, isStreaming, content]);
 
-  // Called on every scroll of the canvas: a move that was not ours means the reader took over.
+  // Parts of the canvas (team cards, the rest of the history) can grow after the steps render. While the plan is
+  // held, keep it in view as the content settles instead of letting the canvas drift to the bottom.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver !== 'function') return undefined;
+    const observer = new ResizeObserver(() => {
+      const pin = state.current;
+      if (pin.phase !== 'pinned') return;
+      if (Date.now() - pin.openedAt > OPENING_MS) return;
+      holdPlan();
+    });
+    for (const child of container.children) observer.observe(child);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [containerRef, holdPlan, sessionKey, hasContent]);
+
+  // Called on every scroll of the canvas. Returns true while the plan is still held, so the caller can skip its
+  // stick-to-bottom bookkeeping for our own moves; a move that was not ours means the reader took over.
   return useCallback(() => {
     const pin = state.current;
-    if (pin.phase === 'pinned' && Math.abs((containerRef.current?.scrollTop ?? pin.top) - pin.top) > MOVED) pin.phase = 'released';
+    if (pin.phase !== 'pinned') return false;
+    if (Math.abs((containerRef.current?.scrollTop ?? pin.top) - pin.top) > MOVED) {
+      pin.phase = 'released';
+      return false;
+    }
+    return true;
   }, [containerRef]);
 }

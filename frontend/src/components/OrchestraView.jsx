@@ -1253,7 +1253,7 @@ export const OrchestraView = memo(function OrchestraView({
   return (
     <DetailContext.Provider value={dock}>
     <div className="orc-shell" ref={shellRef} onKeyDown={handleKeyDown}>
-    <section className="orchestra-view" aria-label="Orchestra canvas" ref={containerRef} onScroll={() => { noteScroll(); handleScroll(); }}>
+    <section className="orchestra-view" aria-label="Orchestra canvas" ref={containerRef} onScroll={() => { if (!noteScroll()) handleScroll(); }}>
       {sessionId && <CopyThreadLink sessionId={sessionId} />}
       <div className="orc-inner">
         {steps.length === 0 ? (
