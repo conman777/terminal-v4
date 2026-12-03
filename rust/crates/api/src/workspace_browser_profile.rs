@@ -79,6 +79,44 @@ pub(super) fn set_keep_sign_ins(profile: &Path, keep: bool) -> Result<(), String
     Ok(())
 }
 
+const VIEW: &str = "view.json";
+/// Device presets the worker knows; `fit` follows the panel size.
+pub(super) const DEVICES: [&str; 5] = ["fit", "iphone-15", "iphone-se", "ipad", "desktop"];
+
+/// The account's last "View as" choice, as `{"name","rotated"}`, if it is valid.
+pub(super) fn view(profile: &Path) -> Option<serde_json::Value> {
+    let path = profile.join(VIEW);
+    if !std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+        return None;
+    }
+    let value = std::fs::read(&path)
+        .ok()
+        .filter(|bytes| bytes.len() <= 1024)
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())?;
+    let name = value["name"]
+        .as_str()
+        .filter(|name| DEVICES.contains(name))?;
+    Some(serde_json::json!({ "name": name, "rotated": value["rotated"] == true }))
+}
+
+pub(super) fn set_view(profile: &Path, name: &str, rotated: bool) -> Result<(), String> {
+    if !DEVICES.contains(&name) {
+        return Err("Choose a supported device".into());
+    }
+    let mut file =
+        tempfile::NamedTempFile::new_in(profile).map_err(|_| "Cannot save the browser device")?;
+    file.write_all(
+        serde_json::json!({ "name": name, "rotated": rotated })
+            .to_string()
+            .as_bytes(),
+    )
+    .and_then(|_| file.as_file().sync_all())
+    .map_err(|_| "Cannot save the browser device")?;
+    file.persist(profile.join(VIEW))
+        .map_err(|_| "Cannot save the browser device")?;
+    Ok(())
+}
+
 pub(super) fn forget_sign_ins(profile: &Path) -> Result<(), String> {
     match std::fs::remove_file(profile.join(STATE)) {
         Ok(()) => Ok(()),
@@ -125,6 +163,23 @@ mod tests {
         forget_sign_ins(&first).unwrap();
         assert!(!first.join(STATE).exists());
         forget_sign_ins(&first).unwrap();
+    }
+
+    #[test]
+    fn device_choice_is_remembered_per_account_and_validated() {
+        let data = tempfile::tempdir().unwrap();
+        let first = prepare(data.path(), "owner-a").unwrap();
+        let second = prepare(data.path(), "owner-b").unwrap();
+        assert_eq!(view(&first), None);
+        set_view(&first, "iphone-se", true).unwrap();
+        assert_eq!(
+            view(&first),
+            Some(serde_json::json!({"name":"iphone-se","rotated":true}))
+        );
+        assert_eq!(view(&second), None);
+        assert!(set_view(&first, "watch", false).is_err());
+        std::fs::write(first.join(VIEW), br#"{"name":"../etc","rotated":true}"#).unwrap();
+        assert_eq!(view(&first), None);
     }
 
     #[cfg(unix)]

@@ -576,6 +576,10 @@ pub(crate) fn routes() -> Router<AppState> {
         )
         .route("/api/workspace-browser/sessions/{id}/frame", get(frame))
         .route(
+            "/api/workspace-browser/sessions/{id}/logs",
+            get(logs).delete(clear_logs),
+        )
+        .route(
             "/api/workspace-browser/profile",
             get(profile_settings).put(update_profile_settings),
         )
@@ -617,10 +621,15 @@ impl Worker {
     async fn launch() -> Result<Self, ApiError> {
         Self::launch_with_profile(None).await
     }
-    async fn launch_with_profile(profile: Option<(PathBuf, bool)>) -> Result<Self, ApiError> {
+    async fn launch_with_profile(
+        profile: Option<(PathBuf, bool, Option<Value>)>,
+    ) -> Result<Self, ApiError> {
         let runtime = crate::browser_runtime::resolve().map_err(unavailable)?;
         let mut command = Command::new(&runtime.node);
-        if let Some((directory, keep)) = profile {
+        if let Some((directory, keep, view)) = profile {
+            if let Some(view) = view {
+                command.env("TERMINAL_V4_BROWSER_VIEW", view.to_string());
+            }
             command
                 .env("TERMINAL_V4_BROWSER_PROFILE_DIR", directory)
                 .env(
@@ -810,7 +819,8 @@ async fn ensure_entry(key: Owner, require_new: bool) -> Result<Entry, ApiError> 
         let profile = match profile::prepare(&key.0, &key.1) {
             Ok(directory) => {
                 let keep = profile::keep_sign_ins(&directory);
-                Some((directory, keep))
+                let view = profile::view(&directory);
+                Some((directory, keep, view))
             }
             Err(error) => {
                 tracing::warn!(%error, "Workspace browser sign-ins are unavailable");
@@ -957,11 +967,25 @@ async fn command(
                 | "key"
                 | "text"
                 | "dialog"
+                | "pick"
+                | "device"
         )
     ) {
         return Err(ApiError::bad_request("Unsupported browser command."));
     }
     let entry = entry(&state, &user, id).await?;
+    if value["type"] == "pick" {
+        // Pointing only reads the page, so it works while an agent has control.
+        let mut pick = json!({"type":"pick","x":value["x"],"y":value["y"]});
+        if value.get("frame").is_some_and(|frame| !frame.is_null()) {
+            pick["frame"] = value["frame"].clone();
+        }
+        let result = entry.call(pick, Caller::Observer).await?;
+        return Ok(Json(result));
+    }
+    if value["type"] == "device" {
+        return change_device(&state, &user, entry, &value).await;
+    }
     if value["type"] != "resize" {
         entry.human_input(value["type"] == "dialog")?;
     }
@@ -975,6 +999,93 @@ async fn command(
     }
     let result = entry.call(value, caller).await?;
     Ok(Json(entry.decorate(result)?))
+}
+/// "View as" may open a new browser context, which changes tab and document ids, so it is
+/// refused while an agent has control and invalidates any approval reviewed before it.
+async fn change_device(
+    state: &AppState,
+    user: &AuthenticatedUser,
+    entry: Entry,
+    value: &Value,
+) -> Result<Json<Value>, ApiError> {
+    let name = value["name"]
+        .as_str()
+        .filter(|name| profile::DEVICES.contains(name))
+        .ok_or_else(|| ApiError::bad_request("Choose a supported device."))?;
+    let rotated = match value.get("rotated") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(rotated)) => *rotated,
+        _ => return Err(ApiError::bad_request("Choose a supported device.")),
+    };
+    entry.human_input(false).map_err(|_| ApiError {
+        status: axum::http::StatusCode::LOCKED,
+        message: "An agent is using the browser. Choose Take control, then change the device."
+            .into(),
+    })?;
+    let generation = entry.generation.load(Ordering::SeqCst);
+    let result = entry
+        .call(
+            json!({"type":"device","name":name,"rotated":rotated,"human":true}),
+            Caller::Human(generation),
+        )
+        .await?;
+    entry.generation.fetch_add(1, Ordering::SeqCst);
+    let key = owner(state, user);
+    mcp::cancel_owner(&key);
+    if let Err(error) = profile::prepare(&key.0, &key.1)
+        .and_then(|directory| profile::set_view(&directory, name, rotated))
+    {
+        tracing::warn!(%error, "Workspace browser device choice was not saved");
+    }
+    Ok(Json(entry.decorate(result)?))
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LogQuery {
+    tab_id: Option<String>,
+    since: Option<u64>,
+}
+fn log_command(kind: &str, query: &LogQuery) -> Result<Value, ApiError> {
+    let mut command = json!({ "type": kind });
+    if let Some(tab) = &query.tab_id {
+        if tab.is_empty() || tab.len() > 128 {
+            return Err(ApiError::bad_request("Invalid browser tab."));
+        }
+        command["tabId"] = json!(tab);
+    }
+    if let Some(since) = query.since {
+        if since > 9_007_199_254_740_991 {
+            return Err(ApiError::bad_request("Invalid log position."));
+        }
+        command["since"] = json!(since);
+    }
+    Ok(command)
+}
+/// Console messages, page errors and failed requests for one tab (the active tab by
+/// default), newer than `since`. Headers and bodies are never captured.
+async fn logs(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    Path(id): Path<Uuid>,
+    axum::extract::Query(query): axum::extract::Query<LogQuery>,
+) -> Result<([(axum::http::HeaderName, &'static str); 1], Json<Value>), ApiError> {
+    let command = log_command("logs", &query)?;
+    let entry = entry(&state, &user, id).await?;
+    let result = entry.call(command, Caller::Observer).await?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(result),
+    ))
+}
+async fn clear_logs(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    Path(id): Path<Uuid>,
+    axum::extract::Query(query): axum::extract::Query<LogQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let command = log_command("clearLogs", &query)?;
+    let entry = entry(&state, &user, id).await?;
+    Ok(Json(entry.call(command, Caller::Observer).await?))
 }
 async fn frame(
     State(state): State<AppState>,
@@ -1504,6 +1615,123 @@ mod tests {
                     .body(Body::empty())
                     .unwrap(),
             )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+    #[tokio::test]
+    async fn point_view_as_and_logs_routes_follow_browser_control() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(terminal_v4_core::AppConfig {
+            data_dir: dir.path().to_path_buf(),
+            ..Default::default()
+        })
+        .unwrap();
+        let user = AuthenticatedUser {
+            user_id: "device-fixture".into(),
+            username: "device-fixture".into(),
+        };
+        let guard = register_shared_test_session(
+            dir.path(),
+            "device-fixture",
+            json!({"tabs":[],"activeTabId":null}),
+        )
+        .await;
+        let id = guard.entry.id;
+        let app = routes().layer(Extension(user)).with_state(state);
+        let call = |method: &str, uri: String, body: Option<Value>| {
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
+                .unwrap()
+        };
+        let command = format!("/api/workspace-browser/sessions/{id}/command");
+        *guard.entry.control.lock().unwrap() = BrowserControl::Agent("synthetic-agent".into());
+        let response = app
+            .clone()
+            .oneshot(call(
+                "POST",
+                command.clone(),
+                Some(json!({"type":"device","name":"iphone-se"})),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::LOCKED);
+        let response = app
+            .clone()
+            .oneshot(call(
+                "POST",
+                command.clone(),
+                Some(json!({"type":"pick","x":10,"y":10})),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "pointing only reads the page"
+        );
+        *guard.entry.control.lock().unwrap() = BrowserControl::Available;
+        for body in [
+            json!({"type":"device","name":"watch"}),
+            json!({"type":"device","name":"ipad","rotated":"yes"}),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(call("POST", command.clone(), Some(body)))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+        let before = guard.entry.generation.load(Ordering::SeqCst);
+        let response = app
+            .clone()
+            .oneshot(call(
+                "POST",
+                command.clone(),
+                Some(json!({"type":"device","name":"iphone-se","rotated":true})),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            guard.entry.generation.load(Ordering::SeqCst),
+            before + 1,
+            "tab and document ids may change, so reviewed approvals expire"
+        );
+        let profile = profile::directory(dir.path(), "device-fixture").unwrap();
+        assert_eq!(
+            profile::view(&profile),
+            Some(json!({"name":"iphone-se","rotated":true}))
+        );
+        let logs = format!("/api/workspace-browser/sessions/{id}/logs");
+        for (uri, status) in [
+            (format!("{logs}?since=5"), StatusCode::OK),
+            (format!("{logs}?since=-1"), StatusCode::BAD_REQUEST),
+            (format!("{logs}?tabId="), StatusCode::BAD_REQUEST),
+            (format!("{logs}?headers=true"), StatusCode::BAD_REQUEST),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(call("GET", uri.clone(), None))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status, "{uri}");
+        }
+        let response = app
+            .clone()
+            .oneshot(call("DELETE", logs.clone(), None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = app
+            .oneshot(call(
+                "GET",
+                format!("/api/workspace-browser/sessions/{}/logs", Uuid::new_v4()),
+                None,
+            ))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
