@@ -622,19 +622,34 @@ describe('WorkspaceBrowser', () => {
     });
 
     it('lets agents use only the open local page, and shows when it is already allowed', async () => {
-      let config = { enabled: false, allowedOrigins: [] };
+      // Allowed in Settings only: the one-tap is still offered, since only it lets agents look without asking.
+      let config = { enabled: true, allowedOrigins: ['http://localhost:5173'], localOrigins: [], checkUiChanges: true };
       serve(LOCAL, {
         '/api/workspace-browser/profile': () => ({ keepSignIns: true }),
         '/api/agent/browser': () => config,
-        '/api/agent/browser/local-origins': options => { config = { enabled: true, allowedOrigins: ['http://localhost:5173', 'http://127.0.0.1:5173'] }; expect(options.body).toEqual({ origin: 'http://localhost:5173' }); return config; },
+        '/api/agent/browser/local-origins': options => { config = { enabled: true, allowedOrigins: ['http://localhost:5173', 'http://127.0.0.1:5173'], localOrigins: ['http://localhost:5173', 'http://127.0.0.1:5173'], checkUiChanges: true }; expect(options.body).toEqual({ origin: 'http://localhost:5173' }); return config; },
       });
       render(<WorkspaceBrowser onClose={() => {}} />);
       await waitFor(() => expect(screen.getByLabelText('Browser address')).toHaveValue(LOCAL.tabs[0].url));
       await openMenu();
       const allow = await screen.findByRole('button', { name: /^Let agents use this page/ });
       await waitFor(() => expect(allow).toBeEnabled());
+      expect(allow).toHaveAccessibleName(/Agents can look without asking; clicking and typing still ask/);
       fireEvent.click(allow);
       expect(await screen.findByRole('button', { name: /^Agents can use this page/ })).toBeDisabled();
+    });
+
+    it('shows what agents looked at without asking', async () => {
+      const now = Date.now();
+      serve({ ...LOCAL, agentLooks: [
+        { at: now - 120000, agent: 'Codex', action: 'console', url: 'http://localhost:5173/' },
+        { at: now - 2000, agent: 'Claude', action: 'screenshot', url: 'http://localhost:5173/menu' },
+      ] });
+      render(<WorkspaceBrowser onClose={() => {}} />);
+      const activity = await screen.findByRole('status', { name: 'Agent activity' });
+      expect(activity).toHaveTextContent('Claude took a screenshot of localhost:5173/menu without asking');
+      expect(activity).toHaveTextContent('just now');
+      expect(activity).toHaveTextContent('Codex checked the console of localhost:5173');
     });
 
     it('turns Keep sign-ins off, asks twice before clearing, and hands the page to Simple preview', async () => {

@@ -7,6 +7,7 @@ import { RESERVED_LOCAL_PORTS, localAppOrigin, requestSimplePreview, subscribeBr
 import './WorkspaceBrowser.css';
 import { PreviewIcon } from './preview/PreviewIcon';
 import BrowserAppBar from './BrowserAppBar';
+import BrowserAgentLooks from './BrowserAgentLooks';
 import BrowserConsole from './BrowserConsole';
 import BrowserPointSheet from './BrowserPointSheet';
 import BrowserViewMenu from './BrowserViewMenu';
@@ -24,6 +25,10 @@ function runningApps(ports) {
     .filter(row => !seen.has(row.port) && seen.add(row.port))
     .slice(0, 6)
     .map(row => ({ port: row.port, folder: typeof row.cwd === 'string' ? row.cwd.split(/[\\/]/).filter(Boolean).pop() || '' : '' }));
+}
+function agentAccessFrom(value) {
+  const list = items => (Array.isArray(items) ? items.filter(item => typeof item === 'string') : []);
+  return { enabled: value?.enabled === true, allowedOrigins: list(value?.allowedOrigins), localOrigins: list(value?.localOrigins), checkUiChanges: value?.checkUiChanges !== false };
 }
 function viewportSize(rect) {
   if (!rect || rect.width <= 0 || rect.height <= 0) return null;
@@ -374,12 +379,15 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
     return () => controller.abort();
   }, [blankPage]);
   const pageOrigin = localAppOrigin(active?.url);
-  const agentsAllowed = Boolean(pageOrigin && agentAccess?.enabled && agentAccess.allowedOrigins?.includes(pageOrigin));
+  // Only pages added here count: agents may look at those without asking.
+  const agentsAllowed = Boolean(pageOrigin && agentAccess?.enabled && agentAccess.allowedOrigins?.includes(pageOrigin) && agentAccess.localOrigins?.includes(pageOrigin));
+  const looksFreely = agentAccess?.checkUiChanges !== false;
+  const agentRule = looksFreely ? 'Agents can look without asking; clicking and typing still ask.' : 'Agents still ask before each action.';
   function menuOpened(event) {
     if (!event.currentTarget.open) { setConfirmClear(false); return; }
     const signal = lifecycle.current?.signal;
     request(PROFILE, { signal }).then(value => { if (typeof value?.keepSignIns === 'boolean') setKeepSignIns(value.keepSignIns); }).catch(() => {});
-    request('/api/agent/browser', { signal }).then(value => setAgentAccess({ enabled: value?.enabled === true, allowedOrigins: Array.isArray(value?.allowedOrigins) ? value.allowedOrigins : [] })).catch(() => {});
+    request('/api/agent/browser', { signal }).then(value => setAgentAccess(agentAccessFrom(value))).catch(() => {});
   }
   function closeMenu() { if (menuRef.current) menuRef.current.open = false; setConfirmClear(false); }
   async function menuAction(name, run) {
@@ -407,7 +415,7 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
     if (!pageOrigin) return;
     void menuAction('agents', async () => {
       const value = await request('/api/agent/browser/local-origins', { method: 'POST', body: { origin: pageOrigin }, signal: lifecycle.current.signal });
-      setAgentAccess({ enabled: value?.enabled === true, allowedOrigins: Array.isArray(value?.allowedOrigins) ? value.allowedOrigins : [] });
+      setAgentAccess(agentAccessFrom(value));
     });
   }
   function openSimplePreview() {
@@ -626,7 +634,7 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
       <div className="workspace-browser-menu">
         {pageOrigin && <button type="button" className="workspace-browser-menu-item" disabled={agentsAllowed || menuBusy === 'agents' || !agentAccess} onClick={letAgentsUsePage}>
           <span>{agentsAllowed ? 'Agents can use this page' : 'Let agents use this page'}</span>
-          <small>{agentsAllowed ? `${pageOrigin.replace(/^https?:\/\//, '')} is allowed. Agents still ask before each action.` : `Allows ${pageOrigin.replace(/^https?:\/\//, '')} only. Agents still ask before each action.`}</small>
+          <small>{agentsAllowed ? `${pageOrigin.replace(/^https?:\/\//, '')} is allowed. ${agentRule}` : `Allows ${pageOrigin.replace(/^https?:\/\//, '')} only. ${agentRule}`}</small>
         </button>}
         <button type="button" className="workspace-browser-menu-item" aria-pressed={keepSignIns} disabled={menuBusy === 'keep'} onClick={toggleSignIns}>
           <span><span className="workspace-browser-check" aria-hidden="true">{keepSignIns ? '✓' : ''}</span>Keep sign-ins</span>
@@ -653,6 +661,7 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
       <span>{takeoverPending ? state.keyboardRelease === 'unconfirmed' ? 'Keyboard release could not be confirmed. Reset the browser.' : 'Finishing the agent’s keyboard action' : agentHasControl ? 'Manual input is paused' : 'Agents are paused'}</span>
       {!takeoverPending && (agentHasControl ? <button type="button" onClick={() => control('human')}>Take control</button> : <button type="button" onClick={() => control('agents')}>Let agents control</button>)}
     </div>}
+    <BrowserAgentLooks looks={state.agentLooks} />
     {approvals.length > 0 && <div className="workspace-browser-approvals" aria-label="Browser action approvals">{approvals.map(row => {
       const info = getBrowserToolDisplayInfo(row.name, row.arguments || {});
       return <article key={row.id}>

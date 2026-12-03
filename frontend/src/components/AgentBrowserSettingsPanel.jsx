@@ -6,7 +6,7 @@ const API_PATH = '/api/agent/browser';
 const bytes = value => new TextEncoder().encode(value).length;
 
 function draftFromConfig(config) {
-  return { enabled: config.enabled, executable: config.executable || '', headless: config.headless, timeoutSeconds: String(config.timeoutSeconds), origins: config.allowedOrigins.join('\n') };
+  return { enabled: config.enabled, checkUiChanges: config.checkUiChanges !== false, executable: config.executable || '', headless: config.headless, timeoutSeconds: String(config.timeoutSeconds), origins: config.allowedOrigins.join('\n') };
 }
 
 function configFromDraft(draft) {
@@ -31,13 +31,15 @@ function configFromDraft(draft) {
     if (!allowedOrigins.includes(url.origin)) allowedOrigins.push(url.origin);
     if (allowedOrigins.length > 64) throw new Error('Allow at most 64 distinct origins.');
   }
-  return { enabled: draft.enabled, executable: executable || null, headless: draft.headless, timeoutSeconds, allowedOrigins };
+  return { enabled: draft.enabled, checkUiChanges: draft.checkUiChanges, executable: executable || null, headless: draft.headless, timeoutSeconds, allowedOrigins };
 }
 
 function normalizeConfig(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)
-    || Object.keys(payload).some(key => !['enabled', 'executable', 'headless', 'timeoutSeconds', 'allowedOrigins'].includes(key))
+    || Object.keys(payload).some(key => !['enabled', 'executable', 'headless', 'timeoutSeconds', 'allowedOrigins', 'localOrigins', 'checkUiChanges'].includes(key))
     || typeof payload.enabled !== 'boolean' || typeof payload.headless !== 'boolean'
+    || (payload.checkUiChanges != null && typeof payload.checkUiChanges !== 'boolean')
+    || (payload.localOrigins != null && (!Array.isArray(payload.localOrigins) || payload.localOrigins.some(origin => typeof origin !== 'string')))
     || (payload.executable != null && typeof payload.executable !== 'string') || !Number.isInteger(payload.timeoutSeconds)
     || !Array.isArray(payload.allowedOrigins) || payload.allowedOrigins.some(origin => typeof origin !== 'string')) {
     throw new Error('The browser configuration response is invalid. Reload settings to check its state.');
@@ -124,7 +126,7 @@ export function AgentBrowserSettingsPanel({ onDirtyChange }) {
     <div className="session-settings-section-heading">
       <span className="session-settings-section-kicker">Agent tools</span>
       <h3>Agent browser</h3>
-      <p>Configure the shared browser on Home. Each browser action requires explicit approval.</p>
+      <p>Configure the shared browser on Home. Actions that change a page always need your approval.</p>
     </div>
     {error && <p role="alert" className="agent-browser-settings-error">{error}</p>}
     {message && <p role="status" className="agent-browser-settings-message">{message}</p>}
@@ -138,6 +140,8 @@ export function AgentBrowserSettingsPanel({ onDirtyChange }) {
           <span role="status" className="agent-browser-settings-note">{cleanupPending ? (dirty ? 'Cleanup is unconfirmed and you have unsaved changes. Save to retry cleanup with these settings.' : 'Browser settings are saved. Cleanup is unconfirmed. Retry Save browser settings.') : dirty ? 'Unsaved changes' : draft.enabled ? 'Browser tools enabled; actions still require approval.' : 'Browser tools disabled.'}</span>
         </div>
         <label className="agent-browser-check"><input type="checkbox" checked={draft.enabled} onChange={event => update('enabled', event.target.checked)} />Enable browser tools for V4 agents</label>
+        <label className="agent-browser-check"><input type="checkbox" checked={draft.checkUiChanges} aria-describedby={field('check-help')} onChange={event => update('checkUiChanges', event.target.checked)} />Check UI changes in the browser</label>
+        <p id={field('check-help')} className="agent-browser-settings-note">After changing your app’s look, agents take before and after screenshots and check for console errors. They can look at pages you added with “Let agents use this page” without asking. Clicking and typing always ask.</p>
         <div className="agent-browser-field"><label htmlFor={field('origins')}>Allowed origins</label><textarea id={field('origins')} rows={4} aria-describedby={field('origins-help')} value={draft.origins} onChange={event => update('origins', event.target.value)} spellCheck="false" placeholder={'https://example.test\nhttp://127.0.0.1:3000'} /></div>
         <p id={field('origins-help')} className="agent-browser-settings-note">One exact HTTP or HTTPS origin per line, including a port when needed. No paths or wildcards. An empty list allows no sites.</p>
         <details className="agent-browser-disclosure">

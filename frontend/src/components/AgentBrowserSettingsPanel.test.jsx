@@ -4,7 +4,7 @@ import { AgentBrowserSettingsPanel } from './AgentBrowserSettingsPanel';
 
 const apiFetch = vi.hoisted(() => vi.fn());
 vi.mock('../utils/api', () => ({ apiFetch }));
-const defaults = { enabled: false, executable: null, headless: true, timeoutSeconds: 15, allowedOrigins: [] };
+const defaults = { enabled: false, checkUiChanges: true, executable: null, headless: true, timeoutSeconds: 15, allowedOrigins: [] };
 const response = (body, ok = true) => ({ ok, json: async () => body });
 const setup = async (config = defaults) => {
   apiFetch.mockResolvedValueOnce(response(config));
@@ -24,7 +24,7 @@ describe('AgentBrowserSettingsPanel', () => {
     expect(screen.getByLabelText('Action timeout (seconds)')).toHaveValue(15);
     expect(screen.getByLabelText('Allowed origins')).toHaveValue('');
     expect(screen.getByText(/separate disposable browser profile/i)).toBeInTheDocument();
-    expect(screen.getByText(/each browser action requires explicit approval/i)).toBeInTheDocument();
+    expect(screen.getByText(/actions that change a page always need your approval/i)).toBeInTheDocument();
     expect(apiFetch.mock.calls).toEqual([['/api/agent/browser', { home: true, signal: expect.any(AbortSignal) }]]);
   });
 
@@ -36,7 +36,7 @@ describe('AgentBrowserSettingsPanel', () => {
     fireEvent.change(screen.getByLabelText('Action timeout (seconds)'), { target: { value: '30' } });
     fireEvent.change(screen.getByLabelText('Allowed origins'), { target: { value: 'https://EXAMPLE.test:443/\nhttp://127.0.0.1:3042\nhttps://example.test\n' } });
     expect(apiFetch).toHaveBeenCalledTimes(1);
-    const config = { enabled: true, executable: '/opt/fixture/chromium', headless: false, timeoutSeconds: 30, allowedOrigins: ['https://example.test', 'http://127.0.0.1:3042'] };
+    const config = { enabled: true, checkUiChanges: true, executable: '/opt/fixture/chromium', headless: false, timeoutSeconds: 30, allowedOrigins: ['https://example.test', 'http://127.0.0.1:3042'] };
     apiFetch.mockResolvedValueOnce(response(config));
     save();
     expect(await screen.findByText('Browser settings saved. No browser was started.')).toBeInTheDocument();
@@ -128,6 +128,18 @@ describe('AgentBrowserSettingsPanel', () => {
     await act(async () => resolve(response(defaults)));
     expect(apiFetch).toHaveBeenCalledTimes(2);
   });
+});
+
+it('turns Check UI changes off with the saved settings and accepts pages added from the Browser', async () => {
+  await setup({ ...defaults, enabled: true, allowedOrigins: ['http://localhost:5173'], localOrigins: ['http://localhost:5173'] });
+  const check = screen.getByRole('checkbox', { name: 'Check UI changes in the browser' });
+  expect(check).toBeChecked();
+  fireEvent.click(check);
+  apiFetch.mockResolvedValueOnce(response({ ...defaults, enabled: true, checkUiChanges: false, allowedOrigins: ['http://localhost:5173'], localOrigins: ['http://localhost:5173'] }));
+  save();
+  await screen.findByText('Browser settings saved. No browser was started.');
+  expect(apiFetch.mock.calls[1][1].body).toEqual({ ...defaults, enabled: true, checkUiChanges: false, allowedOrigins: ['http://localhost:5173'] });
+  expect(screen.getByRole('checkbox', { name: 'Check UI changes in the browser' })).not.toBeChecked();
 });
 
 it('distinguishes saved browser settings from unconfirmed cleanup and retries the committed configuration', async () => {

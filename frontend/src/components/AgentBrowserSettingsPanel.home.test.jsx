@@ -3,7 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { AgentBrowserSettingsPanel } from './AgentBrowserSettingsPanel';
 import { setActiveEnvironment } from '../utils/remoteEnvironments';
 
-const defaults = { enabled: false, executable: null, headless: true, timeoutSeconds: 15, allowedOrigins: [] };
+const defaults = { enabled: false, checkUiChanges: true, executable: null, headless: true, timeoutSeconds: 15, allowedOrigins: [] };
 afterEach(() => { setActiveEnvironment(null); vi.unstubAllGlobals(); });
 
 it('loads and saves the shared browser on Home while a paired environment is selected', async () => {

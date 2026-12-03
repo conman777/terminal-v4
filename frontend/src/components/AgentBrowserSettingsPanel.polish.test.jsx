@@ -4,7 +4,7 @@ import { AgentBrowserSettingsPanel } from './AgentBrowserSettingsPanel';
 
 const apiFetch = vi.hoisted(() => vi.fn());
 vi.mock('../utils/api', () => ({ apiFetch }));
-const config = { enabled: false, executable: null, headless: true, timeoutSeconds: 15, allowedOrigins: [] };
+const config = { enabled: false, checkUiChanges: true, executable: null, headless: true, timeoutSeconds: 15, allowedOrigins: [] };
 beforeEach(() => { apiFetch.mockReset().mockResolvedValue({ ok: true, json: async () => config }); });
 
 it('puts saving before the origin editor and keeps policy and standalone options in accessible disclosures', async () => {
