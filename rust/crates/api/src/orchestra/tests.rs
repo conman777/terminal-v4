@@ -236,6 +236,34 @@ impl Host for FakeHost {
         self.put(session.clone());
         Ok(session)
     }
+    async fn project_of(&self, _: &str, id: &str) -> Result<Option<String>, String> {
+        Ok(self.sessions.lock().unwrap().get(id).map(|session| {
+            session
+                .thread
+                .as_ref()
+                .and_then(|thread| thread.project_path.clone())
+                .unwrap_or_else(|| session.cwd.clone())
+        }))
+    }
+    async fn set_project(&self, _: &str, id: &str, project: &str) -> Result<(), String> {
+        let mut sessions = self.sessions.lock().unwrap();
+        let session = sessions.get_mut(id).ok_or("Session not found")?;
+        let thread =
+            session
+                .thread
+                .get_or_insert_with(|| terminal_v4_core::StructuredThreadMetadata {
+                    topic: None,
+                    topic_auto_generated: false,
+                    pinned: false,
+                    archived: false,
+                    project_path: None,
+                    last_activity_at: String::new(),
+                    snooze: None,
+                    settlement: None,
+                });
+        thread.project_path = Some(project.into());
+        Ok(())
+    }
     async fn live(&self, _: &str, id: &str) -> Result<bool, String> {
         Ok(self.live.lock().unwrap().contains(id))
     }
@@ -2258,5 +2286,192 @@ async fn a_provider_with_no_look_only_mode_is_refused_and_never_started_with_wri
         .unwrap()
         .iter()
         .all(|(to, _, _)| to == LEAD));
+    coordinator.shutdown().await;
+}
+
+// ---- Worker projects ----
+
+const LEAD_PROJECT: &str = "/projects/terminal-v4";
+
+fn listed_under(host: &FakeHost, id: &str) -> Option<String> {
+    block_on(host.project_of(OWNER, id)).unwrap()
+}
+
+fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(future))
+}
+
+async fn reported_team_run(host: &Arc<FakeHost>, data: &Path) -> Arc<Coordinator> {
+    let coordinator = Coordinator::new(data.into(), host.clone());
+    coordinator.start(OWNER, LEAD).await.ok().unwrap();
+    eventually("both builders", || {
+        (host.sent_to("ss-w2").len() == 1).then_some(())
+    })
+    .await;
+    host.finish("ss-w1", "Added filters.");
+    host.finish("ss-w2", "Added editing.");
+    eventually("reviewer", || host.sent_to("ss-w3").pop()).await;
+    host.finish("ss-w3", "Reviewed.");
+    until_status(&coordinator, "reported").await;
+    coordinator
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_workers_are_listed_under_the_leads_project_but_run_in_their_worktree() {
+    let data = tempfile::tempdir().unwrap();
+    let repo = repository();
+    let root = repo.path().canonicalize().unwrap();
+    let host = FakeHost::with_lead(&root, lead_events(default_tasks()));
+    host.set_project(OWNER, LEAD, LEAD_PROJECT).await.unwrap();
+    let coordinator = Coordinator::new(data.path().into(), host.clone());
+    coordinator.start(OWNER, LEAD).await.ok().unwrap();
+    eventually("both builders", || {
+        (host.sent_to("ss-w2").len() == 1).then_some(())
+    })
+    .await;
+
+    let workers: Vec<_> = host
+        .created()
+        .into_iter()
+        .map(|worker| {
+            (
+                Path::new(&worker.cwd).starts_with(&root),
+                projects::is_managed_checkout(&worker.cwd),
+                listed_under(&host, &worker.id),
+            )
+        })
+        .collect();
+
+    assert_eq!(
+        workers,
+        vec![(false, true, Some(LEAD_PROJECT.to_owned())); 2]
+    );
+    coordinator.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workers_of_a_lead_without_a_saved_project_use_the_leads_folder() {
+    let data = tempfile::tempdir().unwrap();
+    let repo = repository();
+    let root = repo.path().canonicalize().unwrap();
+    let host = FakeHost::with_lead(&root, lead_events(default_tasks()));
+    let coordinator = Coordinator::new(data.path().into(), host.clone());
+    coordinator.start(OWNER, LEAD).await.ok().unwrap();
+    eventually("both builders", || {
+        (host.sent_to("ss-w2").len() == 1).then_some(())
+    })
+    .await;
+
+    assert_eq!(
+        listed_under(&host, "ss-w1"),
+        Some(root.to_str().unwrap().to_owned())
+    );
+    coordinator.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn old_workers_listed_under_a_deleted_worktree_move_to_the_leads_project() {
+    let data = tempfile::tempdir().unwrap();
+    let repo = repository();
+    let root = repo.path().canonicalize().unwrap();
+    let host = FakeHost::with_lead(&root, lead_events(default_tasks()));
+    host.set_project(OWNER, LEAD, LEAD_PROJECT).await.unwrap();
+    let coordinator = reported_team_run(&host, data.path()).await;
+    let old: Vec<_> = host
+        .created()
+        .into_iter()
+        .map(|worker| worker.cwd)
+        .collect();
+    assert!(old.iter().all(|cwd| !Path::new(cwd).exists()));
+    for (worker, cwd) in ["ss-w1", "ss-w2", "ss-w3"].iter().zip(&old) {
+        host.set_project(OWNER, worker, cwd).await.unwrap();
+    }
+    let normal = snapshot("ss-normal", "/projects/other", "claude", Vec::new());
+    host.put(normal);
+
+    let failures = projects::move_workers_to_lead_projects(host.as_ref(), data.path()).await;
+
+    assert_eq!(
+        (
+            failures,
+            ["ss-w1", "ss-w2", "ss-w3", "ss-normal", LEAD].map(|id| listed_under(&host, id))
+        ),
+        (
+            0,
+            [
+                Some(LEAD_PROJECT.to_owned()),
+                Some(LEAD_PROJECT.to_owned()),
+                Some(LEAD_PROJECT.to_owned()),
+                Some("/projects/other".to_owned()),
+                Some(LEAD_PROJECT.to_owned()),
+            ]
+        )
+    );
+    assert_eq!(
+        host.sessions.lock().unwrap()["ss-w1"].cwd,
+        old[0],
+        "the worker keeps its folder"
+    );
+    coordinator.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_in_a_worktree_that_no_run_names_is_left_alone() {
+    let data = tempfile::tempdir().unwrap();
+    let repo = repository();
+    let root = repo.path().canonicalize().unwrap();
+    let host = FakeHost::with_lead(&root, lead_events(default_tasks()));
+    let coordinator = reported_team_run(&host, data.path()).await;
+    let stray = "/data/workspace-git/aa/bb/checkouts/8f6f641a-d852-49ef-909b-7662db8924e9";
+    host.put(snapshot("ss-stray", stray, "claude", Vec::new()));
+
+    projects::move_workers_to_lead_projects(host.as_ref(), data.path()).await;
+
+    assert_eq!(listed_under(&host, "ss-stray"), Some(stray.to_owned()));
+    coordinator.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_lead_that_is_itself_in_a_worktree_gives_no_project() {
+    let host = FakeHost::default();
+    let inside = "/data/workspace-git/aa/bb/checkouts/8f6f641a-d852-49ef-909b-7662db8924e9";
+    host.put(snapshot(LEAD, inside, "claude", Vec::new()));
+
+    let project = projects::lead_project(&host, OWNER, LEAD, Some(inside)).await;
+    let gone = projects::lead_project(&host, OWNER, "ss-gone", Some(inside)).await;
+    let kept = projects::lead_project(&host, OWNER, "ss-gone", Some(LEAD_PROJECT)).await;
+
+    assert_eq!(
+        (project, gone, kept),
+        (None, None, Some(LEAD_PROJECT.to_owned()))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_earlier_worker_that_only_the_leads_forks_list_moves_too() {
+    let data = tempfile::tempdir().unwrap();
+    let repo = repository();
+    let root = repo.path().canonicalize().unwrap();
+    let host = FakeHost::with_lead(&root, lead_events(default_tasks()));
+    host.set_project(OWNER, LEAD, LEAD_PROJECT).await.unwrap();
+    let coordinator = reported_team_run(&host, data.path()).await;
+    let gone = "/data/workspace-git/aa/bb/checkouts/8f6f641a-d852-49ef-909b-7662db8924e9";
+    host.put(snapshot("ss-earlier", gone, "claude", Vec::new()));
+    crate::thread_lineage::record_orchestra_worker(
+        data.path(),
+        OWNER,
+        "ss-earlier",
+        LEAD,
+        "orchestra:earlier:task:0",
+        None,
+    )
+    .unwrap();
+
+    projects::move_workers_to_lead_projects(host.as_ref(), data.path()).await;
+
+    assert_eq!(
+        listed_under(&host, "ss-earlier"),
+        Some(LEAD_PROJECT.to_owned())
+    );
     coordinator.shutdown().await;
 }

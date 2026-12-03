@@ -7,6 +7,7 @@
 mod cleanup;
 mod git;
 mod plan;
+mod projects;
 mod run;
 #[cfg(test)]
 mod tests;
@@ -81,6 +82,10 @@ pub(crate) trait Host: Send + Sync {
         title: &str,
     ) -> Result<StructuredSessionSnapshot, String>;
     /// Whether a provider process is still working on the session's turn.
+    /// The project a thread is listed under: its own project, else its folder.
+    async fn project_of(&self, owner: &str, id: &str) -> Result<Option<String>, String>;
+    /// Lists a thread under a project without touching its folder or its activity time.
+    async fn set_project(&self, owner: &str, id: &str, project: &str) -> Result<(), String>;
     async fn live(&self, owner: &str, id: &str) -> Result<bool, String>;
     async fn set_access(&self, owner: &str, id: &str, mode: &str) -> Result<(), String>;
     async fn send(&self, owner: &str, id: &str, text: &str, request_id: &str)
@@ -127,6 +132,15 @@ impl Host for ManagerHost {
                 Some(title),
             )
             .await
+    }
+    async fn project_of(&self, owner: &str, id: &str) -> Result<Option<String>, String> {
+        self.0.thread_project(owner, id).await
+    }
+    async fn set_project(&self, owner: &str, id: &str, project: &str) -> Result<(), String> {
+        self.0
+            .set_thread_project(owner, id, project)
+            .await
+            .map(|_| ())
     }
     async fn live(&self, owner: &str, id: &str) -> Result<bool, String> {
         self.0.has_live_turn(owner, id).await
@@ -757,6 +771,22 @@ impl Coordinator {
                     run.tasks[index].worker_id = Some(created.id.clone())
                 })
                 .await?;
+                if let Some(project) = projects::lead_project(
+                    self.host.as_ref(),
+                    &run.owner,
+                    &run.lead_id,
+                    Some(&run.lead_cwd),
+                )
+                .await
+                {
+                    if let Err(error) = self
+                        .host
+                        .set_project(&run.owner, &created.id, &project)
+                        .await
+                    {
+                        tracing::warn!(%error, "A team worker was not listed under its lead's project");
+                    }
+                }
                 let key = format!("orchestra:{}:task:{index}", run.id);
                 if let Err(error) = crate::thread_lineage::record_orchestra_worker(
                     &self.data_dir,
@@ -1122,6 +1152,10 @@ fn coordinator(state: &AppState) -> Arc<Coordinator> {
 
 pub(crate) fn start(state: &AppState) {
     let coordinator = coordinator(state);
+    let tidy = coordinator.clone();
+    tokio::spawn(async move {
+        projects::move_workers_at_startup(tidy.host.as_ref(), &tidy.data_dir).await
+    });
     tokio::spawn(async move { coordinator.resume().await });
 }
 

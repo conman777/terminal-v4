@@ -40,4 +40,17 @@ describe('sessionDisplay', () => {
 
     expect(getCompactSessionSubtitle(session)).toBe('uplifting');
   });
+
+  it('never names a thread or its project after a raw id folder', () => {
+    const id = '8f6f641a-d852-49ef-909b-7662db8924e9';
+    const worker = { title: '', cwd: `/data/workspace-git/ab12/cd34/checkouts/${id}`, thread: { projectPath: `/data/workspace-git/ab12/cd34/checkouts/${id}` } };
+    const idFolder = { title: '', cwd: `/somewhere/${id}`, thread: {} };
+
+    expect([
+      getSessionFallbackLabel(worker, 'Worker'),
+      getSessionDisplayInfo(worker, 'Worker').projectName,
+      getSessionFallbackLabel(idFolder, 'Thread'),
+      getSessionDisplayInfo(idFolder, 'Thread').secondaryLabel,
+    ]).toEqual(['Orchestra worktree', 'Orchestra worktree', 'Thread', '']);
+  });
 });

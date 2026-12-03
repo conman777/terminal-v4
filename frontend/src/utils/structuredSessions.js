@@ -1,4 +1,5 @@
 import { getAiProvider, normalizeAiType } from './aiProviders';
+import { isOrchestraCheckoutPath } from './projectBadge';
 
 export const structuredSessionOrigin = Symbol('structured session');
 const MODEL_SWITCHING_AGENTS = new Set(['codex', 'claude', 'agy', 'gemini', 'opencode', 'grok']);
@@ -73,6 +74,8 @@ export function buildStructuredSession(snapshot, metadata = {}) {
     ...(typeof snapshot?.accessMode === 'string' ? { accessMode: snapshot.accessMode } : {}),
     ...(Array.isArray(snapshot?.extraFolders) && snapshot.extraFolders.length ? { extraFolders: snapshot.extraFolders.filter(folder => typeof folder === 'string') } : {}),
     cwd: snapshot?.cwd ?? '',
+    // An Orchestra worker is listed under its lead's project but still works in its worktree.
+    ...(isOrchestraCheckoutPath(snapshot?.cwd) ? { worktreeCwd: snapshot.cwd } : {}),
     groupPath: projectPath,
     workspaceRoot: snapshot?.cwd ?? '',
     isActive: true,

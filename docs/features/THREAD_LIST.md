@@ -103,6 +103,14 @@ The server decides whether a thread can be settled ("Wrapped up") and reports it
 - Automatic settling (`TERMINAL_AUTO_SETTLE_IDLE_SECONDS`) applies to V4 threads only; Claude and Codex threads are
   only settled by the user.
 
+## Project names
+
+A thread is listed under `thread.projectPath`, else its folder. Orchestra workers run in private
+worktrees (`.../workspace-git/<a>/<b>/checkouts/<id>`), so the server lists them under the lead's
+project (see Worker isolation in `ORCHESTRA.md`). If a thread still points into such a folder,
+`projectNameFromPath` (`utils/projectBadge.js`) names it "Orchestra worktree", and
+`sessionDisplay.js` never shows a raw id folder as a project or a secondary label.
+
 ## Code
 
 - `utils/threadShelf.js` (grouping, sorting, time badge, due-soon, next wake), `hooks/useThreadShelf.js`, `components/ThreadsShelf.jsx` (+ `.css`):
