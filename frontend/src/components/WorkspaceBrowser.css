@@ -541,16 +541,31 @@
   border-top: 1px solid var(--border-subtle);
 }
 
+/* Floats over the page so turning Point on never resizes it. */
 .workspace-browser-point-hint {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  z-index: 3;
   display: flex;
-  flex-shrink: 0;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  padding: 2px 8px 2px 12px;
-  border-bottom: 1px solid var(--border-subtle);
+  width: max-content;
+  max-width: calc(100% - 16px);
+  padding: 2px 4px 2px 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-surface);
   color: var(--text-secondary);
   font-size: 12px;
+  transform: translateX(-50%);
+  cursor: default;
+}
+
+.workspace-browser .workspace-browser-point-hint button {
+  flex-shrink: 0;
+  color: var(--text-primary);
 }
 
 .workspace-browser-point-hint > span {
