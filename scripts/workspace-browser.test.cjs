@@ -813,3 +813,60 @@ test('RPC IDs survive modal evaluation, late completions, errors and the embedde
   await new Promise(resolve => setTimeout(resolve, 700));
   assert.deepEqual(responses.map(value => value.id), [0, 11, 12, 13, 14, 15, 16, 1601, 1602, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]);
 });
+
+test('kept sign-ins survive a browser restart, stay private and clear completely', async t => {
+  const server = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html');
+    if (req.url === '/login') res.setHeader('Set-Cookie', 'sid=synthetic-session; Path=/; HttpOnly; SameSite=Lax');
+    const signedIn = req.url === '/login' || /(?:^|;\s*)sid=synthetic-session/.test(req.headers.cookie || '');
+    res.end(`<title>cookie:${signedIn ? 'yes' : 'no'}</title><script>${req.url === '/login' ? "localStorage.setItem('k','kept');" : ''}document.title += ' storage:' + (localStorage.getItem('k') || 'none');</script>`);
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const profileDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'v4-browser-profile-'));
+  fs.chmodSync(profileDir, 0o700);
+  t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+  const stateFile = path.join(profileDir, 'state.json');
+  const titleOf = value => value.tabs.find(tab => tab.id === value.activeTabId).title;
+
+  const first = await createBrowser({ profileDir });
+  t.after(() => first.close().catch(() => {}));
+  assert.equal(titleOf(await first.command({ type: 'navigate', url: base + '/login', human: true })), 'cookie:yes storage:kept');
+  const before = first.metadata();
+  await first.saveSignIns();
+  assert.deepEqual(first.metadata(), before, 'saving sign-ins must not open, close or switch tabs');
+  assert.equal(fs.statSync(stateFile).mode & 0o777, 0o600);
+  await first.close();
+  assert.deepEqual(fs.readdirSync(profileDir), ['state.json'], 'atomic writes leave no temporary files');
+
+  const second = await createBrowser({ profileDir });
+  t.after(() => second.close().catch(() => {}));
+  assert.equal(titleOf(await second.command({ type: 'navigate', url: base + '/', human: true })), 'cookie:yes storage:kept');
+  const resized = await second.recreateContext({ width: 390, height: 844 });
+  assert.equal(resized, undefined);
+  const afterRecreate = await second.command({ type: 'reload', human: true });
+  assert.equal(titleOf(afterRecreate), 'cookie:yes storage:kept', 're-creating the context keeps sign-ins');
+  assert.equal(afterRecreate.tabs.length, 1);
+  const cleared = await second.command({ type: 'clearData', human: true });
+  assert.ok(!JSON.stringify(cleared).includes('synthetic-session'), 'browser output never carries saved state');
+  assert.equal(fs.existsSync(stateFile), false);
+  assert.equal(cleared.tabs.length, 1);
+  assert.equal(cleared.tabs[0].url, base + '/', 'clearing data reopens the same pages');
+  assert.equal(titleOf(cleared), 'cookie:no storage:none');
+  await assert.rejects(second.command({ type: 'clearData' }), /human control/);
+  await second.command({ type: 'persistence', keep: false });
+  await second.command({ type: 'navigate', url: base + '/login', human: true });
+  await second.close();
+  assert.equal(fs.existsSync(stateFile), false, 'sign-ins are not saved while Keep sign-ins is off');
+});
+
+test('unreadable saved state starts a fresh browser and is discarded', async t => {
+  const profileDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'v4-browser-profile-'));
+  t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(profileDir, 'state.json'), '{"cookies":', { mode: 0o600 });
+  const session = await createBrowser({ profileDir, keepSignIns: true });
+  t.after(() => session.close().catch(() => {}));
+  assert.equal((await session.command({ type: 'state' })).tabs.length, 1);
+  assert.equal(fs.existsSync(path.join(profileDir, 'state.json')), false);
+});

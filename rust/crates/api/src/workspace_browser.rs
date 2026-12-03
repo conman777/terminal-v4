@@ -24,13 +24,17 @@ use uuid::Uuid;
 
 const HELPER: &str = include_str!("workspace_browser.cjs");
 const IMAGE_INVENTORY: &str = include_str!("browser_image_inventory.js");
-/// An idle browser session holds a Chromium process, so it closes after ten minutes.
+/// An idle browser session holds a Chromium process. It closes after three minutes
+/// with nobody watching, or ten while an agent holds control. Sign-ins are saved first.
 const IDLE: Duration = Duration::from_secs(600);
+const IDLE_UNWATCHED: Duration = Duration::from_secs(180);
 #[cfg(test)]
 #[path = "workspace_browser_integration_tests.rs"]
 mod integration_tests;
 #[path = "workspace_browser_mcp.rs"]
 mod mcp;
+#[path = "workspace_browser_profile.rs"]
+mod profile;
 
 pub(crate) fn has_pending_session(
     data: &FsPath,
@@ -571,6 +575,11 @@ pub(crate) fn routes() -> Router<AppState> {
         )
         .route("/api/workspace-browser/sessions/{id}/frame", get(frame))
         .route(
+            "/api/workspace-browser/profile",
+            get(profile_settings).put(update_profile_settings),
+        )
+        .route("/api/workspace-browser/profile/clear", post(clear_profile))
+        .route(
             "/api/workspace-browser/sessions/{id}/command",
             post(command),
         )
@@ -603,9 +612,21 @@ struct Worker {
     last_state: Value,
 }
 impl Worker {
+    #[cfg(test)]
     async fn launch() -> Result<Self, ApiError> {
+        Self::launch_with_profile(None).await
+    }
+    async fn launch_with_profile(profile: Option<(PathBuf, bool)>) -> Result<Self, ApiError> {
         let runtime = crate::browser_runtime::resolve().map_err(unavailable)?;
         let mut command = Command::new(&runtime.node);
+        if let Some((directory, keep)) = profile {
+            command
+                .env("TERMINAL_V4_BROWSER_PROFILE_DIR", directory)
+                .env(
+                    "TERMINAL_V4_BROWSER_KEEP_SIGNINS",
+                    if keep { "1" } else { "0" },
+                );
+        }
         command
             .arg("-e")
             .arg(format!(
@@ -776,9 +797,19 @@ async fn ensure_entry(key: Owner, require_new: bool) -> Result<Entry, ApiError> 
                 "All browser slots are in use. End an unused browser session first.",
             ));
         }
+        let profile = match profile::prepare(&key.0, &key.1) {
+            Ok(directory) => {
+                let keep = profile::keep_sign_ins(&directory);
+                Some((directory, keep))
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Workspace browser sign-ins are unavailable");
+                None
+            }
+        };
         let entry = Entry {
             id: Uuid::new_v4(),
-            worker: Arc::new(Mutex::new(Worker::launch().await?)),
+            worker: Arc::new(Mutex::new(Worker::launch_with_profile(profile).await?)),
             control: Arc::new(StdMutex::new(BrowserControl::Available)),
             last_state: Arc::new(StdMutex::new(
                 json!({"tabs":[],"activeTabId":null,"dialog":null}),
@@ -803,7 +834,12 @@ async fn ensure_entry(key: Owner, require_new: bool) -> Result<Entry, ApiError> 
                 let Some(found) = found else {
                     break;
                 };
-                if found.worker.lock().await.touched.elapsed() >= IDLE {
+                let agent = found
+                    .control
+                    .lock()
+                    .is_ok_and(|control| matches!(*control, BrowserControl::Agent(_)));
+                let limit = if agent { IDLE } else { IDLE_UNWATCHED };
+                if found.worker.lock().await.touched.elapsed() >= limit {
                     let _ = close_key(&key).await;
                     break;
                 }
@@ -943,6 +979,71 @@ async fn frame(
         [(axum::http::header::CACHE_CONTROL, "no-store")],
         Json(entry.decorate(result)?),
     ))
+}
+async fn profile_settings(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+) -> Result<Json<Value>, ApiError> {
+    let directory =
+        profile::prepare(&state.config().data_dir, &user.user_id).map_err(ApiError::internal)?;
+    Ok(Json(
+        json!({"keepSignIns": profile::keep_sign_ins(&directory)}),
+    ))
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProfileSettings {
+    keep_sign_ins: bool,
+}
+async fn update_profile_settings(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    Json(settings): Json<ProfileSettings>,
+) -> Result<Json<Value>, ApiError> {
+    let key = owner(&state, &user);
+    let directory = profile::prepare(&key.0, &key.1).map_err(ApiError::internal)?;
+    profile::set_keep_sign_ins(&directory, settings.keep_sign_ins).map_err(ApiError::internal)?;
+    let running = SESSIONS.lock().await.get(&key).cloned();
+    if let Some(entry) = running {
+        // The worker stops saving (and drops its file) before the server removes it.
+        entry
+            .call(
+                json!({"type":"persistence","keep":settings.keep_sign_ins}),
+                Caller::Observer,
+            )
+            .await?;
+    }
+    if !settings.keep_sign_ins {
+        profile::forget_sign_ins(&directory).map_err(ApiError::internal)?;
+    }
+    Ok(Json(json!({"keepSignIns": settings.keep_sign_ins})))
+}
+/// Clears cookies and site storage. A running browser keeps its tabs but starts a
+/// fresh context, so tab and document identities change.
+async fn clear_profile(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+) -> Result<Json<Value>, ApiError> {
+    let key = owner(&state, &user);
+    let directory = profile::prepare(&key.0, &key.1).map_err(ApiError::internal)?;
+    let running = SESSIONS.lock().await.get(&key).cloned();
+    let Some(entry) = running else {
+        profile::forget_sign_ins(&directory).map_err(ApiError::internal)?;
+        return Ok(Json(json!({"cleared":true})));
+    };
+    entry.human_input(false)?;
+    let generation = entry.generation.load(Ordering::SeqCst);
+    let result = entry
+        .call(
+            json!({"type":"clearData","human":true}),
+            Caller::Human(generation),
+        )
+        .await?;
+    entry.generation.fetch_add(1, Ordering::SeqCst);
+    mcp::cancel_owner(&key);
+    let mut value = entry.decorate(result)?;
+    value["cleared"] = json!(true);
+    Ok(Json(value))
 }
 async fn stop(
     State(state): State<AppState>,
@@ -1389,5 +1490,70 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+    #[tokio::test]
+    async fn keep_sign_ins_defaults_on_and_turning_it_off_forgets_saved_sign_ins() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(terminal_v4_core::AppConfig {
+            data_dir: dir.path().to_path_buf(),
+            ..Default::default()
+        })
+        .unwrap();
+        let user = AuthenticatedUser {
+            user_id: "profile-fixture".into(),
+            username: "profile-fixture".into(),
+        };
+        let app = routes().layer(Extension(user)).with_state(state);
+        let call = |method: &str, uri: &str, body: Option<Value>| {
+            let builder = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("content-type", "application/json");
+            builder
+                .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
+                .unwrap()
+        };
+        let read = |response: axum::response::Response| async move {
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        };
+        let profile = profile::directory(dir.path(), "profile-fixture").unwrap();
+        let response = app
+            .clone()
+            .oneshot(call("GET", "/api/workspace-browser/profile", None))
+            .await
+            .unwrap();
+        assert_eq!(read(response).await, json!({"keepSignIns":true}));
+        std::fs::write(profile.join(profile::STATE), b"{}").unwrap();
+        let response = app
+            .clone()
+            .oneshot(call(
+                "PUT",
+                "/api/workspace-browser/profile",
+                Some(json!({"keepSignIns":false})),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(read(response).await, json!({"keepSignIns":false}));
+        assert!(!profile.join(profile::STATE).exists());
+        std::fs::write(profile.join(profile::STATE), b"{}").unwrap();
+        let response = app
+            .clone()
+            .oneshot(call("POST", "/api/workspace-browser/profile/clear", None))
+            .await
+            .unwrap();
+        assert_eq!(read(response).await, json!({"cleared":true}));
+        assert!(!profile.join(profile::STATE).exists());
+        let response = app
+            .oneshot(call(
+                "PUT",
+                "/api/workspace-browser/profile",
+                Some(json!({"keepSignIns":"yes"})),
+            ))
+            .await
+            .unwrap();
+        assert!(response.status().is_client_error());
     }
 }
