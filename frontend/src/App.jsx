@@ -1628,7 +1628,7 @@ function AppContent({ serverControl }) {
   const navigationWorkspacePath = showWorkspaceStart || !navigationSession
     ? workspaceDraftPath || startupWorkspacePath
     : isStructuredSessionId(navigationSession.id)
-      ? navigationSession.thread?.projectPath || navigationSession.cwd || currentWorkspacePath
+      ? navigationSession.worktreeCwd || navigationSession.thread?.projectPath || navigationSession.cwd || currentWorkspacePath
       : currentWorkspacePath || navigationSession.cwd;
   const openIdeasPad = navigationSession?.id && navigationWorkspacePath ? () => requestIdeasPad(navigationSession.id) : undefined;
   const handleLaunchProviderTerminal = useCallback(async (provider, { mode = 'run' } = {}) => {

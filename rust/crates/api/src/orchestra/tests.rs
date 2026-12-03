@@ -2446,3 +2446,32 @@ async fn a_lead_that_is_itself_in_a_worktree_gives_no_project() {
         (None, None, Some(LEAD_PROJECT.to_owned()))
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_earlier_worker_that_only_the_leads_forks_list_moves_too() {
+    let data = tempfile::tempdir().unwrap();
+    let repo = repository();
+    let root = repo.path().canonicalize().unwrap();
+    let host = FakeHost::with_lead(&root, lead_events(default_tasks()));
+    host.set_project(OWNER, LEAD, LEAD_PROJECT).await.unwrap();
+    let coordinator = reported_team_run(&host, data.path()).await;
+    let gone = "/data/workspace-git/aa/bb/checkouts/8f6f641a-d852-49ef-909b-7662db8924e9";
+    host.put(snapshot("ss-earlier", gone, "claude", Vec::new()));
+    crate::thread_lineage::record_orchestra_worker(
+        data.path(),
+        OWNER,
+        "ss-earlier",
+        LEAD,
+        "orchestra:earlier:task:0",
+        None,
+    )
+    .unwrap();
+
+    projects::move_workers_to_lead_projects(host.as_ref(), data.path()).await;
+
+    assert_eq!(
+        listed_under(&host, "ss-earlier"),
+        Some(LEAD_PROJECT.to_owned())
+    );
+    coordinator.shutdown().await;
+}

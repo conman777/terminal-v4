@@ -310,7 +310,8 @@ thread's project (`thread.projectPath`) is the lead's project: the lead thread's
 lead's folder. This is set as soon as the worker is created (`orchestra/projects.rs`,
 `Host::set_project`), so workers sit under their real project in the thread list and never under a
 folder named after a worktree id. Only the project changes: the session, Files, Git and the results
-wall still use the worktree `cwd`. At startup the coordinator also moves older workers that are
+wall still use the worktree `cwd` (the built session carries it as `worktreeCwd`, which `App.jsx` prefers
+for Files, Git and project tools). At startup the coordinator also moves older workers that are
 still listed under a `workspace-git/*/*/checkouts/*` folder (even one that has been deleted) to
 their lead's project, using the saved runs (the worker, and the worker a retry replaced) and the
 lead's saved forks. It keeps each thread's folder, update time and activity time, so the list does

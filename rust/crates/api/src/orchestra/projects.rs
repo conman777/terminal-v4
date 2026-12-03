@@ -51,10 +51,13 @@ fn known_workers(data_dir: &Path) -> Vec<Worker> {
     let mut seen = HashSet::new();
     let mut workers = Vec::new();
     let mut owners = HashSet::new();
-    let mut leads = HashSet::new();
+    let mut leads = HashMap::new();
     for run in runs {
         owners.insert(run.owner.clone());
-        leads.insert((run.owner.clone(), run.lead_id.clone()));
+        leads.insert(
+            (run.owner.clone(), run.lead_id.clone()),
+            run.lead_cwd.clone(),
+        );
         for task in &run.tasks {
             for id in task.worker_id.iter().chain(task.replaces.iter()) {
                 if seen.insert((run.owner.clone(), id.clone())) {
@@ -70,14 +73,15 @@ fn known_workers(data_dir: &Path) -> Vec<Worker> {
     }
     for owner in owners {
         for (child, parent) in crate::thread_lineage::fork_parents(data_dir, &owner) {
-            if leads.contains(&(owner.clone(), parent.clone()))
-                && seen.insert((owner.clone(), child.clone()))
-            {
+            let Some(lead_cwd) = leads.get(&(owner.clone(), parent.clone())) else {
+                continue;
+            };
+            if seen.insert((owner.clone(), child.clone())) {
                 workers.push(Worker {
                     owner: owner.clone(),
                     id: child,
                     lead_id: parent,
-                    lead_cwd: None,
+                    lead_cwd: Some(lead_cwd.clone()),
                 });
             }
         }

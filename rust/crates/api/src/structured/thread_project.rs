@@ -150,4 +150,52 @@ mod tests {
             (Some(created.cwd.clone()), None::<String>)
         );
     }
+    #[tokio::test]
+    async fn a_thread_whose_folder_was_deleted_still_moves_and_stays_moved_after_a_reload() {
+        let data = tempfile::tempdir().unwrap();
+        let checkouts = tempfile::tempdir().unwrap();
+        let worktree = checkouts
+            .path()
+            .join("workspace-git/ab/cd/checkouts/8f6f641a-d852-49ef-909b-7662db8924e9");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let created = manager_in(data.path())
+            .create_session(
+                OWNER,
+                worktree.to_str().unwrap(),
+                Some("claude"),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(&worktree).unwrap();
+
+        let fresh = manager_in(data.path());
+        let before = fresh.thread_project(OWNER, &created.id).await.unwrap();
+        let moved = fresh
+            .set_thread_project(OWNER, &created.id, "/projects/terminal-v4")
+            .await
+            .unwrap();
+        let again = manager_in(data.path());
+        let after = again
+            .get_session(OWNER, &created.id)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            (
+                before,
+                moved,
+                after.cwd,
+                after.thread.and_then(|thread| thread.project_path),
+            ),
+            (
+                Some(created.cwd.clone()),
+                true,
+                created.cwd,
+                Some("/projects/terminal-v4".to_owned()),
+            )
+        );
+    }
 }
