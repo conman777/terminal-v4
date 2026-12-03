@@ -58,11 +58,15 @@ export function shelfDueSoon(sessions, now = Date.now()) {
 }
 
 // One timer is enough: wake when the soonest return enters the one-hour window, then when it returns.
-export function shelfNextWake(sessions, now = Date.now()) {
+export function shelfWakeAt(sessions, now = Date.now()) {
   const at = nextSnoozeExpiryAt(sessions, now);
   if (at === null) return null;
-  const fireAt = at - now > DUE_SOON_MS ? at - DUE_SOON_MS : at;
-  return Math.min(fireAt - now + 25, MAX_TIMER_MS);
+  return (at - now > DUE_SOON_MS ? at - DUE_SOON_MS : at) + 25;
+}
+
+export function shelfNextWake(sessions, now = Date.now()) {
+  const wakeAt = shelfWakeAt(sessions, now);
+  return wakeAt === null ? null : Math.min(wakeAt - now, MAX_TIMER_MS);
 }
 
 export function shelfKindLabel(kind) {

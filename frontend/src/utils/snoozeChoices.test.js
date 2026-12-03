@@ -33,6 +33,12 @@ describe('laterChoices', () => {
     expect(laterSeconds(tomorrow, local(2026, 0, 5, 7, 0).getTime())).toBe(26 * 3600);
   });
 
+  it('sends a whole hour or three hours however long the menu was open', () => {
+    const choices = laterChoices(local(2026, 0, 7, 10, 0));
+    const clickedLater = local(2026, 0, 7, 10, 0, 5).getTime();
+    expect(['1h', '3h'].map(id => laterSeconds(choices.find(choice => choice.id === id), clickedLater))).toEqual([3600, 10800]);
+  });
+
   it('measures the seconds again when a choice is clicked', () => {
     const choice = laterChoices(local(2026, 0, 7, 10, 0)).find(item => item.id === 'evening');
     expect(laterSeconds(choice, local(2026, 0, 7, 12, 0).getTime())).toBe(6 * 3600);

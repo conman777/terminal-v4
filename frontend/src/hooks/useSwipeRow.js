@@ -7,7 +7,9 @@ const AXIS_RATIO = 1.5;
 const COMMIT_FRACTION = 0.5;
 const OPEN_FRACTION = 0.4;
 const FLICK_VELOCITY = 0.8;
-const PAIR_COMMIT_MARGIN = 36;
+const PAIR_COMMIT_MARGIN = 28;
+const PAIR_MAX_ROW_FRACTION = 0.62;
+const NARROW_HOLD = 150;
 const BACK_VELOCITY = 0.5;
 const RESISTANCE = 0.35;
 const SPRING = 'transform 200ms cubic-bezier(.2,.8,.2,1)';
@@ -33,7 +35,11 @@ export function isSidewaysDrag(dx, dy) {
 }
 
 // A single button commits at half the row. Two held-open buttons would be reached before that on a narrow row,
-// so a full swipe there must go clearly past them.
+// so a full swipe there must go clearly past them. On a narrow row the pair is also held at most 62% of the row wide.
+export function holdWidth(rowWidth, wanted) {
+  return wanted > ACTION_WIDTH ? Math.min(wanted, Math.max(ACTION_WIDTH, Math.round(rowWidth * PAIR_MAX_ROW_FRACTION))) : wanted;
+}
+
 export function commitThreshold(width, actionWidth = ACTION_WIDTH) {
   const half = width * COMMIT_FRACTION;
   return actionWidth > ACTION_WIDTH ? Math.max(half, actionWidth + PAIR_COMMIT_MARGIN) : half;
@@ -105,7 +111,7 @@ export function useSwipeRow({ enabled = true, mouse = false, canEnd = true, canS
   const g = useRef({ gesture: null, rest: null, offset: 0, width: FALLBACK_WIDTH, timers: new Set(), swallowClick: 0, armed: false, engaged: false }).current;
 
   const rowOf = () => shellRef.current?.firstElementChild || null;
-  const widthOf = side => (side === 'end' ? live.current.endWidth : ACTION_WIDTH);
+  const widthOf = side => (side === 'end' ? g.hold ?? live.current.endWidth : ACTION_WIDTH);
   const sideOffset = side => (side === 'end' ? -widthOf('end') : side === 'start' ? ACTION_WIDTH : 0);
   const later = (fn, ms) => {
     const id = setTimeout(() => { g.timers.delete(id); fn(); }, ms);
@@ -274,6 +280,10 @@ export function useSwipeRow({ enabled = true, mouse = false, canEnd = true, canS
     const shell = shellRef.current;
     const row = rowOf();
     g.width = shell?.getBoundingClientRect().width || shell?.offsetWidth || FALLBACK_WIDTH;
+    const hold = holdWidth(g.width, live.current.endWidth);
+    g.hold = hold;
+    shell?.style.setProperty('--swipe-hold', `${hold}px`);
+    if (shell) shell.dataset.narrow = hold < NARROW_HOLD && live.current.endWidth > ACTION_WIDTH ? 'true' : '';
     cancelSettle();
     g.tapOnOpenUntil = 0;
     g.base = sideOffset(g.rest);

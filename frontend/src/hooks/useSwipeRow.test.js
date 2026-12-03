@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ACTION_WIDTH, WHEEL_IDLE_MS, commitThreshold, isSidewaysDrag, lockAxis, prefersReducedMotion, resolveRelease, rubberBand, wheelGestureEnded, wheelStep } from './useSwipeRow';
+import { ACTION_WIDTH, WHEEL_IDLE_MS, commitThreshold, holdWidth, isSidewaysDrag, lockAxis, prefersReducedMotion, resolveRelease, rubberBand, wheelGestureEnded, wheelStep } from './useSwipeRow';
 
 describe('lockAxis', () => {
   it.each([
@@ -139,12 +139,12 @@ describe('two buttons held open', () => {
   const width = 300;
 
   it('needs a swipe clearly past the held-open buttons to commit, even on a narrow row', () => {
-    expect([commitThreshold(300, pair), commitThreshold(390, pair), commitThreshold(300), commitThreshold(500), commitThreshold(222)]).toEqual([196, 196, 150, 250, 111]);
+    expect([commitThreshold(300, pair), commitThreshold(390, pair), commitThreshold(300), commitThreshold(500), commitThreshold(222)]).toEqual([188, 195, 150, 250, 111]);
   });
 
   it('rubber-bands from the commit threshold, not from half the row', () => {
-    expect(rubberBand(-190, width, 196)).toBe(-190);
-    expect(rubberBand(-290, width, 196)).toBeGreaterThan(-300);
+    expect(rubberBand(-180, width, 188)).toBe(-180);
+    expect(rubberBand(-290, width, 188)).toBeGreaterThan(-300);
   });
 
   it.each([
@@ -153,9 +153,22 @@ describe('two buttons held open', () => {
     ['closes a swipe shorter than the open distance', -50, 0, { outcome: 'close', side: null }],
     ['does not commit a fast flick that only reaches the buttons', -pair, -1.2, { outcome: 'open', side: 'end' }],
     ['commits a fast flick well past the buttons', -pair - 40, -1.2, { outcome: 'commit', side: 'end' }],
-    ['commits a full swipe', -200, 0, { outcome: 'commit', side: 'end' }],
+    ['commits a full swipe', -190, 0, { outcome: 'commit', side: 'end' }],
     ['closes when swiping back from the held position', -pair, 0.7, { outcome: 'close', side: null }],
   ])('%s', (_name, offset, velocity, expected) => {
     expect(resolveRelease({ offset, width, velocity, actionWidth: pair })).toEqual(expected);
+  });
+});
+
+describe('holdWidth', () => {
+  it('holds two buttons at most 62% of a narrow row, and one button at its own width', () => {
+    expect([holdWidth(340, 160), holdWidth(300, 160), holdWidth(222, 160), holdWidth(172, 160), holdWidth(120, 160), holdWidth(222, 88)]).toEqual([160, 160, 138, 107, 88, 88]);
+  });
+
+  it('still commits a full swipe on a narrow row, which a fixed pair width would not allow', () => {
+    const rowWidth = 172;
+    const hold = holdWidth(rowWidth, 160);
+    expect(commitThreshold(rowWidth, hold)).toBeLessThan(rowWidth);
+    expect(resolveRelease({ offset: -(commitThreshold(rowWidth, hold) + 1), width: rowWidth, velocity: 0, actionWidth: hold })).toEqual({ outcome: 'commit', side: 'end' });
   });
 });

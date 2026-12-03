@@ -15,9 +15,10 @@
 }
 :is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe-action .threads-swipe-face { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 /* Two buttons: Later keeps its width and the end action grows to fill the space a full swipe reveals. */
-:is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe-action-pair button { flex: 0 0 80px; width: 80px; }
-:is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe-action-pair button + button { flex: 1 1 80px; width: auto; min-width: 80px; justify-content: flex-start; border-left: 1px solid var(--border-default); }
-:is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe-action-pair .threads-swipe-face { flex: 0 0 80px; width: 80px; }
+:is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe-action-pair button { flex: 0 0 calc(var(--swipe-hold, 160px) / 2); width: calc(var(--swipe-hold, 160px) / 2); }
+:is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe-action-pair button + button { flex: 1 1 calc(var(--swipe-hold, 160px) / 2); width: auto; min-width: calc(var(--swipe-hold, 160px) / 2); justify-content: flex-start; border-left: 1px solid var(--border-default); }
+:is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe-action-pair .threads-swipe-face { flex: 0 0 calc(var(--swipe-hold, 160px) / 2); width: calc(var(--swipe-hold, 160px) / 2); }
+:is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe[data-narrow=true] .threads-swipe-action-pair .threads-swipe-face svg { display: none; }
 :is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe-action button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
 :is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe[data-armed=true] .threads-swipe-action:not(.threads-swipe-action-pair) { background: var(--bg-active); }
 :is(.pro-sidebar.threads-sidebar, .mobile-drawer-modern.mobile-ui) .threads-swipe[data-armed=true] .threads-swipe-action:not(.threads-swipe-action-pair) button { color: var(--text-primary); }

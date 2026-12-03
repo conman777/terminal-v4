@@ -69,7 +69,7 @@ beforeAll(async () => {
         return <MobileDrawer isOpen onClose={() => window.__log.push('close')} onCreateSession={noop} projects={[]} onViewChange={noop}
           activeSessions={live} archivedSessions={list.filter(item => item.thread.archived)} {...common} />;
       }
-      return <ThemeProvider><div style={{ width: hash === '#narrow' ? '100%' : 300, height: '100vh' }}><ThreadsSidebar
+      return <ThemeProvider><div style={{ width: hash === '#narrow' ? '100%' : hash === '#w250' ? 250 : 300, height: '100vh' }}><ThreadsSidebar
         isCollapsed={false} workspacePath="/repo" onToggle={noop} projects={[]} pinnedSessions={live.filter(item => item.thread.pinned)} archivedSessions={list.filter(item => item.thread.archived)}
         onTopicChange={noop} onCloseSession={noop} onCreateSession={noop} onCloseProject={noop} onAddProject={noop} onOpenSettings={noop} onTogglePreview={noop} onToggleFileManager={noop} logout={noop} {...common} /></div></ThemeProvider>;
     }
@@ -115,6 +115,8 @@ const metaLog = async page => (await log(page)).filter(entry => entry.startsWith
 const rowBox = (page, id) => page.locator(`[data-thread-id="${id}"]`).first().boundingBox();
 const settle = (page, ms = 450) => page.waitForTimeout(ms);
 const noOverflow = page => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
+// Two held-open buttons take 160px, but never more than 62% of a narrow row.
+const expectedHold = (page, id) => page.evaluate(rowId => Math.min(160, Math.max(88, Math.round(document.querySelector(`.threads-session-item[data-thread-id="${rowId}"]`).parentElement.getBoundingClientRect().width * 0.62))), id);
 const rowState = (page, id) => page.evaluate(rowId => {
   const row = document.querySelector(`.threads-session-item[data-thread-id="${rowId}"]`);
   return { transform: (row?.style.transform ?? '').replace(/translate3d\((-?\d+)px.*/, 'x$1'), phase: row?.parentElement.dataset.phase ?? null, buttons: [...(row?.querySelectorAll('.threads-swipe-action button') ?? [])].map(button => button.textContent) };
@@ -160,9 +162,10 @@ describe('the swipe left choices with a mouse and a trackpad', () => {
       await mouseDrag(page, { x: box.x + box.width * 0.85, y }, { x: box.x + box.width * 0.85 - 100, y: y + 1 });
       await page.getByRole('button', { name: 'Later' }).waitFor();
       await settle(page, 300);
-      expect(await rowState(page, 'ss-a')).toEqual({ transform: 'x-160', phase: 'open', buttons: ['Later', 'Wrap up'] });
+      const hold = await expectedHold(page, 'ss-a');
+      expect(await rowState(page, 'ss-a')).toEqual({ transform: `x-${hold}`, phase: 'open', buttons: ['Later', 'Wrap up'] });
       const [later, wrap] = await Promise.all([page.getByRole('button', { name: 'Later' }).boundingBox(), page.getByRole('button', { name: 'Wrap up' }).boundingBox()]);
-      expect([Math.round(later.width), wrap.width >= 80, later.x < wrap.x, later.height >= 36]).toEqual([80, true, true, true]);
+      expect([Math.round(later.width), wrap.width >= hold / 2 - 1, later.x < wrap.x, later.height >= 36]).toEqual([hold / 2, true, true, true]);
       expect(await metaLog(page)).toEqual([]);
       await page.mouse.click(box.x + 30, 550);
       await page.waitForFunction(() => !document.querySelector('.threads-swipe-action'));
@@ -174,6 +177,18 @@ describe('the swipe left choices with a mouse and a trackpad', () => {
       await settle(page, 450);
       await page.mouse.click(box.x + 40, y);
       expect(await log(page)).toEqual(['select:ss-a']);
+    } finally { await context.close(); }
+  }, 60000);
+
+  it.each(['', '#w250'])('a full mouse drag that stays inside the window commits Wrap up (sidebar %s)', async hash => {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+    try {
+      const page = await openPage(context, hash);
+      const box = await rowBox(page, 'ss-b');
+      const y = box.y + box.height / 2;
+      await mouseDrag(page, { x: box.x + box.width - 4, y }, { x: 1, y: y + 1 }, { stepPx: 3 });
+      await page.waitForFunction(() => !document.querySelector('.threads-recent [data-thread-id="ss-b"]'), null, { timeout: 5000 });
+      expect(await metaLog(page)).toEqual(['meta:ss-b:{"settled":true}']);
     } finally { await context.close(); }
   }, 60000);
 
@@ -201,7 +216,7 @@ describe('the swipe left choices with a mouse and a trackpad', () => {
       await wheelLeft(page, box, 9);
       await page.getByRole('button', { name: 'Wrap up' }).waitFor();
       await settle(page, 400);
-      expect(await rowState(page, 'ss-a')).toEqual({ transform: 'x-160', phase: 'open', buttons: ['Later', 'Wrap up'] });
+      expect(await rowState(page, 'ss-a')).toEqual({ transform: `x-${await expectedHold(page, 'ss-a')}`, phase: 'open', buttons: ['Later', 'Wrap up'] });
       expect(await noOverflow(page)).toBe(true);
       await page.mouse.click(box.x + 30, 550);
       await page.waitForFunction(() => !document.querySelector('.threads-swipe-action'));
@@ -359,7 +374,7 @@ describe.skipIf(webkitRun)('touch swipe on a phone-width sidebar', () => {
       await touchPath(page, line({ x: box.x + box.width * 0.85, y }, { x: box.x + box.width * 0.85 - 100, y }));
       await page.getByRole('button', { name: 'Later' }).waitFor();
       await settle(page, 300);
-      expect(await rowState(page, 'ss-a')).toEqual({ transform: 'x-160', phase: 'open', buttons: ['Later', 'Wrap up'] });
+      expect(await rowState(page, 'ss-a')).toEqual({ transform: `x-${await expectedHold(page, 'ss-a')}`, phase: 'open', buttons: ['Later', 'Wrap up'] });
       const wrap = await page.getByRole('button', { name: 'Wrap up' }).boundingBox();
       expect(wrap.x + wrap.width).toBeLessThanOrEqual(361);
       expect(wrap.height).toBeGreaterThanOrEqual(40);

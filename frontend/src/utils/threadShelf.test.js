@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { groupShelf, shelfDueSoon, shelfNextWake, shelfTimeBadge } from './threadShelf';
+import { groupShelf, shelfDueSoon, shelfNextWake, shelfTimeBadge, shelfWakeAt } from './threadShelf';
 
 const HOUR = 3600 * 1000;
 const NOW = new Date(2026, 0, 7, 10, 0, 0).getTime();
@@ -90,6 +90,13 @@ describe('shelfDueSoon', () => {
       shelfDueSoon([later('a', NOW - 1)], NOW),
       shelfDueSoon([], NOW),
     ]).toEqual([true, true, false, false, false]);
+  });
+});
+
+describe('shelfWakeAt', () => {
+  it('gives the same absolute time at any moment before it, so a timer is not reset by renders', () => {
+    const sessions = [later('a', NOW + 3 * HOUR)];
+    expect([shelfWakeAt(sessions, NOW), shelfWakeAt(sessions, NOW + 10 * 60 * 1000), shelfWakeAt(sessions, NOW + 2 * HOUR - 1)]).toEqual([NOW + 2 * HOUR + 25, NOW + 2 * HOUR + 25, NOW + 2 * HOUR + 25]);
   });
 });
 

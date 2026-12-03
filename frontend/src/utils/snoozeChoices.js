@@ -20,8 +20,8 @@ export function laterChoices(now = new Date()) {
   const daysToMonday = (8 - now.getDay()) % 7 || 7;
   const nextWeek = dayAt(daysToMonday, 9);
   const choices = [
-    { id: '1h', label: 'In 1 hour', at: new Date(now.getTime() + 3600 * 1000) },
-    { id: '3h', label: 'In 3 hours', at: new Date(now.getTime() + 3 * 3600 * 1000) },
+    { id: '1h', label: 'In 1 hour', seconds: 3600, at: new Date(now.getTime() + 3600 * 1000) },
+    { id: '3h', label: 'In 3 hours', seconds: 3 * 3600, at: new Date(now.getTime() + 3 * 3600 * 1000) },
     ...(now.getHours() < EVENING_CUTOFF_HOUR ? [{ id: 'evening', label: 'This evening', at: dayAt(0, 18) }] : []),
     { id: 'tomorrow', label: 'Tomorrow morning', at: tomorrow },
     ...(nextWeek.getTime() === tomorrow.getTime() ? [] : [{ id: 'next-week', label: 'Next week', at: nextWeek }]),
@@ -33,8 +33,9 @@ export function secondsUntil(date, now = Date.now()) {
   return Math.round((date.getTime() - now) / 1000);
 }
 
+// "In 1 hour" is an hour from the click, however long the menu was open; clock-time choices are measured to their time.
 export function laterSeconds(choice, now = Date.now()) {
-  return Math.max(SNOOZE_MIN_SECONDS, secondsUntil(choice.at, now));
+  return choice.seconds ?? Math.max(SNOOZE_MIN_SECONDS, secondsUntil(choice.at, now));
 }
 
 export function toLocalInputValue(date) {

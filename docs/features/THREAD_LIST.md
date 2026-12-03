@@ -38,24 +38,24 @@ Bringing a thread back is **Bring back** (Back later and Wrapped up) or **Restor
   Archived matches keep their Restore behaviour on the phone.
 - **No new polling.** `hooks/useThreadShelf.js` sets one timeout, only while a Back later thread exists: it wakes when the soonest return
   enters the one-hour window (for the dot), and again when it returns. The panel and sheet refresh their "in 42m" badges every 30 seconds
-  while they are open and a Back later thread exists.
+  while they are open and a Back later thread exists (a small interval, only while one of them is open).
 
 ## Swipe
 
-- **Swipe left** holds the row open with two buttons: **Later** and a second one. The second is **Wrap up** only when the server allows it
+- **Swipe left** holds the row open with two buttons, each 80 px wide (the pair is held at most 62% of a narrow row wide, so on a 172 px row they are about 53 px each and the icons drop out): **Later** and a second one. The second is **Wrap up** only when the server allows it
   (`threadLifecycle.settlementSupported === true` and `canSettle === true`, or the thread is already wrapped up, and it needs no attention).
   Otherwise it is an honest **Archive**; the row never offers Wrap up when it would archive or fail. Claude, Codex and V4 threads are treated alike; the
   frontend no longer looks at `runtime`.
   A thread that needs attention, a plain terminal session, and an archived row get a single button (Archive / Unarchive).
   A shelved thread that is showing in the list gets a single **Bring back**.
-- **A full swipe commits the second button.** With one button the commit point is half the row; with two it is the larger of half the row and 36 px past the held-open buttons, so a swipe that only
+- **A full swipe commits the second button.** With one button the commit point is half the row; with two it is the larger of half the row and 28 px past the held-open buttons, so a swipe that only
   reaches the buttons stays open. A fast flick commits only when it goes at least 40 px past the buttons.
   The row slides out, the gap closes (about 180 ms), and a toast says "Thread wrapped up" / "Thread archived" with **Undo** for 5 seconds.
 - **Tapping elsewhere, swiping back, or Escape closes** a held-open row. Only one row is open at a time.
 - **Later** opens a small menu (`LaterMenu`): In 1 hour, In 3 hours, This evening (18:00, hidden from 17:00), Tomorrow morning (09:00),
   Next week (Monday 09:00; hidden when tomorrow already is Monday), and **Pick a time…**, a date-and-time picker inside the menu. Times are local; the
   seconds sent to the server are measured when you click. The server limit of 1 minute to 30 days stays; the picker says so inline.
-  Choosing a time slides the row out and shows "Back later · 18:00" with **Undo** (5 seconds). The "⋯" menu has the same "Later…" item, and "Bring back"
+  "In 1 hour" and "In 3 hours" always send exactly 3600 / 10800 seconds from the click. Choosing a time slides the row out and shows "Back later · 18:00" with **Undo** (5 seconds). The "⋯" menu has the same "Later…" item, and "Bring back"
   for a thread that is Back later; the phone header's "More actions" menu has "Later…" too.
 - **Swipe right** reveals **Pin** (**Unpin** when pinned), as before.
 - A **running** thread can be swiped open and sent Later, but Wrap up / Archive spring back with a short shake and "Stop the thread first".
@@ -83,9 +83,9 @@ Back later, wrapped-up or button set changes (`resetKey`).
 
 ## Is Later available on Claude and Codex threads?
 
-Yes. `GET /api/structured/sessions?view=inventory` (the list the sidebar loads, and refreshes after every change) returns `threadLifecycle`;
+Yes (checked by reading the code, not by running a Claude or Codex thread). `GET /api/structured/sessions?view=inventory` (what `loadSessions` loads for the sidebar, and what every snooze or settle refreshes from) returns `threadLifecycle`;
 the plain `/api/structured/sessions` list does not. `thread_lifecycle::project` sets `supported: true` for every `ss-` thread whatever its provider,
-and the `PATCH /api/structured/sessions/:id/thread` snooze path has no provider check (only settlement does). Plain terminal sessions have no lifecycle,
+and the `PATCH /api/structured/sessions/:id/thread` snooze path has no provider check (only settlement does; the server's snooze test uses a Claude session). Plain terminal sessions have no lifecycle,
 so they never get Later.
 
 ## Code
