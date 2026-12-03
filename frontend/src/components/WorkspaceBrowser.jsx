@@ -6,6 +6,7 @@ import { useBrowserApprovals } from '../hooks/useBrowserApprovals';
 import { RESERVED_LOCAL_PORTS, localAppOrigin, requestSimplePreview, subscribeBrowserOpenRequests, takeBrowserOpenRequest } from '../utils/browserOpenRequest';
 import './WorkspaceBrowser.css';
 import { PreviewIcon } from './preview/PreviewIcon';
+import BrowserAppBar from './BrowserAppBar';
 
 const BASE = '/api/workspace-browser/sessions';
 const PROFILE = '/api/workspace-browser/profile';
@@ -549,6 +550,7 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
     </details>
     {onToggleExpanded && <button type="button" className="workspace-browser-icon" onClick={onToggleExpanded} aria-label={isExpanded ? 'Restore browser pane' : 'Expand browser pane'} title={isExpanded ? 'Restore browser pane' : 'Expand browser pane'}><PreviewIcon name={isExpanded ? 'restore' : 'expand'} /></button>}
     <button ref={closeRef} type="button" className="workspace-browser-icon" onClick={onClose} aria-label="Close browser pane" title="Close browser pane"><PreviewIcon name="close" /></button></header>
+    <BrowserAppBar />
     {(agentHasControl || takeoverPending || state.control?.owner === 'human') && <div className="workspace-browser-control">
       <span>{takeoverPending ? state.keyboardRelease === 'unconfirmed' ? 'Keyboard release could not be confirmed. Reset the browser.' : 'Finishing the agent’s keyboard action' : agentHasControl ? 'Manual input is paused' : 'Agents are paused'}</span>
       {!takeoverPending && (agentHasControl ? <button type="button" onClick={() => control('human')}>Take control</button> : <button type="button" onClick={() => control('agents')}>Let agents control</button>)}
