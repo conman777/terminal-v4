@@ -27,7 +27,7 @@ pub(crate) const RESERVED_PORTS: [u16; 4] = [3020, 3030, 3040, 8080];
 const PREFERRED_SCRIPTS: [&str; 4] = ["dev", "start", "serve", "preview"];
 /// A shell with no child process this long after start means the command already ended.
 const EXIT_GRACE: Duration = Duration::from_secs(5);
-const LAST_LINES: usize = 6;
+const LAST_LINES: usize = 12;
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
@@ -666,6 +666,14 @@ struct PathQuery {
 }
 
 #[derive(Deserialize)]
+struct StatusQuery {
+    path: String,
+    /// Also return the terminal's latest output while the server is still running.
+    #[serde(default)]
+    logs: bool,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StartInput {
     path: String,
@@ -706,10 +714,19 @@ async fn view(state: &AppState, user_id: &str, folder: &Path) -> Value {
 async fn status(
     State(state): State<AppState>,
     Extension(user): Extension<AuthenticatedUser>,
-    Query(query): Query<PathQuery>,
+    Query(query): Query<StatusQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let folder = canonical_folder(&query.path)?;
-    Ok(Json(view(&state, &user.user_id, &folder).await))
+    let mut body = view(&state, &user.user_id, &folder).await;
+    if query.logs {
+        if let Some(run) = get_run(&run_key(&state, &user.user_id, &folder)) {
+            if run.exited.is_none() {
+                body["run"]["lastLines"] =
+                    json!(session_tail(&state, &user.user_id, &run.session_id).await);
+            }
+        }
+    }
+    Ok(Json(body))
 }
 
 async fn create_terminal(
