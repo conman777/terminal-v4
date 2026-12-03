@@ -6,7 +6,7 @@ import './V4ToolImages.css';
 const FORMATS = { 'image/png': 'png', 'image/jpeg': 'jpeg', 'image/gif': 'gif', 'image/webp': 'webp' };
 const IMAGE_BYTES = 8 * 1024 * 1024;
 
-function ToolImage({ sessionId, artifact, index }) {
+function ToolImage({ sessionId, artifact, index, browser }) {
   const [image, setImage] = useState({ status: 'loading', url: '' });
   const imageUrl = useRef(null);
   const release = useCallback(() => {
@@ -25,7 +25,9 @@ function ToolImage({ sessionId, artifact, index }) {
     if (!sessionId || !format || !/^[a-f0-9]{64}$/.test(artifact.artifactId || '') || signal.aborted) unavailable();
     else void (async () => {
       try {
-        const response = await apiFetch(`/api/structured/sessions/${encodeURIComponent(sessionId)}/artifacts/${artifact.artifactId}/${format}`, { signal });
+        const response = await apiFetch(browser
+          ? `/api/workspace-browser/shots/${encodeURIComponent(sessionId)}/${artifact.artifactId}`
+          : `/api/structured/sessions/${encodeURIComponent(sessionId)}/artifacts/${artifact.artifactId}/${format}`, { signal });
         if (signal.aborted || disposed) return;
         if (!response.ok || Number(response.headers?.get('content-length')) > IMAGE_BYTES) throw new Error('Image unavailable');
         const blob = await response.blob();
@@ -36,17 +38,18 @@ function ToolImage({ sessionId, artifact, index }) {
       } catch { if (!signal.aborted && !disposed) unavailable(); }
     })();
     return () => { disposed = true; environmentSignal.removeEventListener('abort', revoked); controller.abort(); release(); };
-  }, [sessionId, artifact.artifactId, artifact.mimeType, release]);
+  }, [sessionId, artifact.artifactId, artifact.mimeType, browser, release]);
 
   if (image.status !== 'ready') return <p className="v4-tool-image-state" role="status">{image.status === 'loading' ? 'Loading tool image…' : 'Tool image unavailable.'}</p>;
   return <figure className="v4-tool-image"><img src={image.url} alt={`Tool image ${index + 1}`} onError={() => { release(); setImage({ status: 'unavailable', url: '' }); }} /></figure>;
 }
 
-export function V4ToolImages({ sessionId, content }) {
+// Browser screenshots from any runtime are kept with the thread and served by the Browser's route.
+export function V4ToolImages({ sessionId, content, browser = false }) {
   const images = Array.isArray(content) ? content.filter(block => block?.type === 'v4_image') : [];
   if (!images.length) return null;
   return <section className="v4-tool-images" aria-label="Tool images">
-    {images.slice(0, 8).map((artifact, index) => <ToolImage key={`${sessionId}-${artifact.artifactId}-${index}`} sessionId={sessionId} artifact={artifact} index={index} />)}
+    {images.slice(0, 8).map((artifact, index) => <ToolImage key={`${sessionId}-${artifact.artifactId}-${index}`} sessionId={sessionId} artifact={artifact} index={index} browser={browser && artifact.mimeType === 'image/png'} />)}
     {images.length > 8 && <p role="status">Additional tool images unavailable: this result exceeds the eight-image limit.</p>}
   </section>;
 }

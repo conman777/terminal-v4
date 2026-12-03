@@ -4,6 +4,7 @@ import { V4ToolImages } from './V4ToolImages';
 import { LightweightMarkdown } from './LightweightMarkdown';
 import { formatWorkDuration, parsePlan } from '../utils/conversationWork';
 import './StructuredActivityGroup.css';
+import { browserTool } from '../utils/browserCheck';
 
 const plural = (count, singular, pluralForm = `${singular}s`) => `${count} ${count === 1 ? singular : pluralForm}`;
 
@@ -35,7 +36,7 @@ export function StructuredToolResult({ message: msg, sessionId, workspacePath, o
   return <>
     <ToolCallBlock workspacePath={workspacePath} onProjectFileClick={onProjectFileClick} item={{ type: 'tool_use', tool: msg.toolName, toolInput: msg.toolInput,
       result: { toolResult: resultText, isError: Boolean(msg.isError) } }} />
-    <V4ToolImages sessionId={sessionId} content={content} />
+    <V4ToolImages sessionId={sessionId} content={content} browser={browserTool(msg.toolName) === 'browser_screenshot'} />
   </>;
 }
 

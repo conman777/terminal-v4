@@ -1,5 +1,7 @@
 import { StructuredActivityGroup, StructuredPlan, StructuredReasoning, StructuredToolResult, StructuredWorkGroup, StructuredWorking } from './StructuredActivityGroup';
 import { attachTurnChanges, groupTurnWork } from '../utils/conversationWork';
+import { attachBrowserChecks } from '../utils/browserCheck';
+import BrowserCheckCard from './BrowserCheckCard';
 import { TurnChangesCard } from './TurnChangesCard';
 import { PlanActions } from './PlanActions';
 import { attachPlanActions, isPlanMessage, stripPlanMarker } from '../utils/planMode';
@@ -1348,10 +1350,11 @@ export function DesktopConversationView({
             />
           ))}
 
-          {isStructured && attachTurnChanges(attachPlanActions(groupTurnWork(timeline, { inProgress: isStreaming }), { inProgress: isStreaming }), turnChanges).map(function renderTimelineItem(msg, index, searchIndexes) {
+          {isStructured && attachTurnChanges(attachBrowserChecks(attachPlanActions(groupTurnWork(timeline, { inProgress: isStreaming }), { inProgress: isStreaming })), turnChanges).map(function renderTimelineItem(msg, index, searchIndexes) {
             if (!searchIndexes?.every(value => typeof value === 'number')) searchIndexes = undefined;
             if (msg.role === 'plan-actions') return <PlanActions key={`s-plan-${msg.key}`} plan={msg.plan} disabled={isStreaming}
               onImplement={onImplementPlan} onImplementInNewThread={onImplementPlanInNewThread} />;
+            if (msg.role === 'browser-check') return <BrowserCheckCard key={`s-check-${msg.key}`} sessionId={sessionId} shots={msg.shots} console={msg.console} />;
             if (msg.role === 'turn-changes') return <TurnChangesCard key={`s-changes-${msg.turnId}`} changes={msg.changes} workspacePath={workspacePath} onComment={onDiffComment} />;
             if (msg.role === 'work') {
               const first = msg.items[0];

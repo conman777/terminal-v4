@@ -1,0 +1,33 @@
+.browser-check {
+  box-sizing: border-box; width: 100%; max-width: var(--conversation-max-width, 760px); margin: 6px auto 14px;
+  display: grid; gap: 8px; color: var(--text-secondary); font: 12px/1.45 var(--font-ui);
+}
+.browser-check-shots { display: flex; flex-wrap: wrap; gap: 8px; }
+.browser-check-shots.is-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 520px; }
+.browser-check-shot { margin: 0; min-width: 0; display: grid; gap: 4px; }
+.browser-check-thumb {
+  display: flex; align-items: center; justify-content: center; width: 240px; max-width: 100%; height: 150px; min-height: 44px; padding: 0;
+  border: 1px solid var(--border-subtle, rgb(255 255 255 / 8%)); border-radius: 8px; background: var(--bg-base); overflow: hidden; cursor: zoom-in;
+  color: var(--text-muted); font: inherit;
+}
+.is-pair .browser-check-thumb { width: 100%; }
+.browser-check-thumb.is-empty { cursor: default; }
+.browser-check-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.browser-check-thumb:focus-visible { outline: 2px solid var(--accent, #fff); outline-offset: 2px; }
+.browser-check-shot figcaption { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); }
+.browser-check-label { margin-right: 6px; color: var(--text-primary); font-weight: 500; }
+.browser-check-console { margin: 0; color: var(--text-muted); }
+details.browser-check-console summary { cursor: pointer; min-height: 24px; }
+.browser-check-console ul { margin: 4px 0 0; padding-left: 18px; font-family: var(--font-mono, ui-monospace, monospace); color: var(--text-secondary); overflow-wrap: anywhere; }
+.browser-check-viewer {
+  position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; gap: 12px; padding: 16px;
+  background: rgb(0 0 0 / 85%); cursor: zoom-out;
+}
+.browser-check-viewer img { max-width: 100%; max-height: calc(100vh - 100px); object-fit: contain; border-radius: 8px; border: 1px solid rgb(255 255 255 / 8%); }
+.browser-check-viewer button {
+  min-height: 44px; padding: 0 16px; border: 1px solid rgb(255 255 255 / 8%); border-radius: 8px; background: #000; color: #fff; font: 500 14px var(--font-ui); cursor: pointer;
+}
+@media (max-width: 600px) {
+  details.browser-check-console summary { min-height: 44px; display: flex; align-items: center; }
+  .browser-check-shots:not(.is-pair) .browser-check-thumb { width: 100%; }
+}
