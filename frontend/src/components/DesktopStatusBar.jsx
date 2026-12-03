@@ -24,7 +24,7 @@ import { lazyWithChunkRecovery } from '../utils/lazyWithChunkRecovery';
 import { UserImageAttachments } from './UserImageAttachments';
 import './UserImageAttachments.css';
 import './DesktopComposer.css';
-import { BROWSER_PICK_IMAGES_EVENT, hasBrowserPickImages, takeBrowserPickImages } from '../utils/browserPick';
+import { useBrowserPickImages } from '../hooks/useBrowserPickImages';
 
 const ProviderAuthModal = lazyWithChunkRecovery(() => import('./ProviderAuthModal'), 'ProviderAuthModal', (module) => module.ProviderAuthModal);
 
@@ -564,21 +564,9 @@ export function DesktopStatusBar({
     }
   }
 
-  // Pictures from the Browser's "Add to message" wait until this thread's composer can take them.
-  const addOwnedFilesRef = useRef(addOwnedFiles);
-  addOwnedFilesRef.current = addOwnedFiles;
-  useEffect(() => {
-    if (!sessionId || !canAddUserImages) return undefined;
-    const drain = () => {
-      if (!hasBrowserPickImages(sessionId)) return;
-      const files = takeBrowserPickImages(sessionId);
-      if (files.length) void addOwnedFilesRef.current(files, 'browser');
-    };
-    drain();
-    const listener = event => { if (event.detail?.threadId === sessionId) drain(); };
-    window.addEventListener(BROWSER_PICK_IMAGES_EVENT, listener);
-    return () => window.removeEventListener(BROWSER_PICK_IMAGES_EVENT, listener);
-  }, [sessionId, canAddUserImages]);
+  // Pictures from the Browser's "Add to message" follow their chips in this thread's draft.
+  useBrowserPickImages({ sessionId, text: composerValue, items: imageItems, enabled: canAddUserImages,
+    addFiles: files => addOwnedFiles(files, 'browser'), removeImage: localId => imageAction('removeImage', localId) });
 
   const selectedAiOption = aiOptions.find((option) => option.id === aiType)
     ?? (aiType ? { id: aiType, label: getAiDisplayLabel(aiType), color: 'var(--accent-info)' } : null)

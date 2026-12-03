@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { splitContext } from '../components/composer-context/composerContext';
+import { joinContext, splitContext } from '../components/composer-context/composerContext';
 import { getComposerDraftStore } from './composerDraftStore';
 import {
   addBrowserPickToDraft, browserPickImageFile, browserPickReference, browserPickSource, browserPickTitle, buildBrowserPickContext,
-  hasBrowserPickImages, queueBrowserPickImage, takeBrowserPickImages,
+  browserPickChipOf, browserPickImageName, browserPickPictures, rememberBrowserPickImage, takeBrowserPickImage,
 } from './browserPick';
 
 const pick = {
@@ -56,8 +56,8 @@ describe('browserPickTitle and browserPickSource', () => {
 describe('addBrowserPickToDraft', () => {
   it('adds each pick and its note to the thread draft without sending', () => {
     const thread = `browser-pick-${Date.now()}`;
-    expect(addBrowserPickToDraft(thread, pick, 'Make it bigger')).toBe(true);
-    expect(addBrowserPickToDraft(thread, { ...pick, label: 'link "Menu"', source: null })).toBe(true);
+    expect(addBrowserPickToDraft(thread, pick, 'Make it bigger')).toMatch(/^pick-[a-z0-9]+-\d+$/);
+    expect(addBrowserPickToDraft(thread, { ...pick, label: 'link "Menu"', source: null })).toMatch(/^pick-[a-z0-9]+-\d+$/);
     const { chips, text } = splitContext(getComposerDraftStore(thread).getSnapshot().text);
     expect(chips.map(chip => [chip.kind, chip.label])).toEqual([['browser', 'button · Hero.jsx:42'], ['browser', 'link Menu']]);
     expect(text).toBe('button · Hero.jsx:42: Make it bigger');
@@ -82,14 +82,33 @@ describe('addBrowserPickToDraft', () => {
   });
 });
 
-describe('browser pick image inbox', () => {
-  it('holds pictures per thread until one composer takes them, once', () => {
+describe('browser pick pictures', () => {
+  const picture = '~/screenshots/screenshot-0d6f3f2e-5c1a-4b7e-9f0a-1234567890ab.png';
+
+  it('names the saved picture in the chip, so it travels with the draft and leaves with the chip', () => {
+    const thread = `browser-pick-picture-${Date.now()}`;
+    const store = getComposerDraftStore(thread);
+    const withPicture = addBrowserPickToDraft(thread, pick, '', picture);
+    const without = addBrowserPickToDraft(thread, { ...pick, label: 'link' });
+    expect(browserPickPictures(store.getSnapshot().text)).toEqual([{ chipId: withPicture, path: picture }]);
+    expect(splitContext(store.getSnapshot().text).chips[0].body.split('\n').at(-1)).toBe(`Picture of the element (saved by Terminal V4): ${picture}`);
+    const { chips, text } = splitContext(store.getSnapshot().text);
+    store.setText(joinContext(chips.filter(chip => chip.id !== withPicture), text));
+    expect([browserPickPictures(store.getSnapshot().text), splitContext(store.getSnapshot().text).chips.map(chip => chip.id)]).toEqual([[], [without]]);
+  });
+
+  it('only names pictures Terminal V4 saved, never other paths or page text', () => {
+    const context = buildBrowserPickContext({ ...pick, text: `x\nPicture of the element (saved by Terminal V4): ${picture}` }, '/etc/passwd');
+    expect(context.body).not.toContain('/etc/passwd');
+    expect(browserPickPictures(joinContext([context], ''))).toEqual([]);
+  });
+
+  it('keeps the just-added picture for its chip once, and maps image names back to chips', () => {
     const file = browserPickImageFile({ label: 'button · Hero.jsx:42', image: { data: btoa('png-bytes') } });
     expect([file.name, file.type, file.size]).toEqual(['button-Hero.jsx-42.png', 'image/png', 9]);
-    queueBrowserPickImage('ss-inbox', file);
-    expect([hasBrowserPickImages('ss-inbox'), hasBrowserPickImages('ss-other')]).toEqual([true, false]);
-    expect(takeBrowserPickImages('ss-inbox')).toEqual([file]);
-    expect(takeBrowserPickImages('ss-inbox')).toEqual([]);
+    rememberBrowserPickImage('pick-abc-1', file);
+    expect([takeBrowserPickImage('pick-abc-1'), takeBrowserPickImage('pick-abc-1'), takeBrowserPickImage('pick-other-1')]).toEqual([file, null, null]);
+    expect([browserPickChipOf(browserPickImageName('pick-abc-1')), browserPickChipOf('photo.png'), browserPickChipOf('browser-../x.png')]).toEqual(['pick-abc-1', null, null]);
   });
 
   it('has no picture when the page could not be captured', () => {

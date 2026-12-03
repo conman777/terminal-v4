@@ -10,10 +10,14 @@ export default function BrowserPointSheet({ pick, thread, onAdd, onPickAnother, 
   useEffect(() => { setNote(''); setError(''); }, [pick]);
   useEffect(() => { sheet.current?.focus(); }, [pick]);
   const source = browserPickSource(pick);
-  const add = event => {
+  const [adding, setAdding] = useState(false);
+  const add = async event => {
     event.preventDefault();
-    if (!thread) return;
-    const result = onAdd(note);
+    if (!thread || adding) return;
+    setAdding(true);
+    let result;
+    try { result = await onAdd(note); } catch { result = false; }
+    setAdding(false);
     if (result !== true) setError(result || 'Couldn’t add this to the message. Open the thread and try again.');
   };
   return <form ref={sheet} tabIndex={-1} className="workspace-browser-point-sheet" aria-label="Pointed element" onSubmit={add}
@@ -32,7 +36,7 @@ export default function BrowserPointSheet({ pick, thread, onAdd, onPickAnother, 
     {(error || !thread) && <p className="workspace-browser-point-error" role={error ? 'alert' : undefined}>{error || 'Open a thread to add this to a message.'}</p>}
     <div className="workspace-browser-point-actions">
       <button type="button" onClick={onPickAnother}>Pick another</button>
-      <button type="submit" className="primary" disabled={!thread}>Add to message</button>
+      <button type="submit" className="primary" disabled={!thread || adding}>{adding ? 'Adding…' : 'Add to message'}</button>
     </div>
   </form>;
 }

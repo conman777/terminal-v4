@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import WorkspaceBrowser from './WorkspaceBrowser';
-import { publishBrowserThread, takeBrowserPickImages } from '../utils/browserPick';
+import { browserPickPictures, publishBrowserThread, takeBrowserPickImage } from '../utils/browserPick';
 import { getComposerDraftStore } from '../utils/composerDraftStore';
 import { splitContext } from './composer-context/composerContext';
 
 const apiFetch = vi.hoisted(() => vi.fn());
-vi.mock('../utils/api', () => ({ apiFetch }));
+const uploadScreenshot = vi.hoisted(() => vi.fn());
+vi.mock('../utils/api', () => ({ apiFetch, uploadScreenshot }));
 const ID = '11111111-1111-4111-8111-111111111111';
 const TAB = '22222222-2222-4222-8222-222222222222';
 const BASE = `/api/workspace-browser/sessions/${ID}`;
@@ -50,6 +51,9 @@ async function openSurface() {
 describe('WorkspaceBrowser Point mode', () => {
   it('reads the tapped element instead of clicking it, and adds it to the thread draft with its picture', async () => {
     const thread = `browser-point-${Date.now()}`;
+    const saved = ['0d6f3f2e-5c1a-4b7e-9f0a-1234567890ab', '1d6f3f2e-5c1a-4b7e-9f0a-1234567890ab'].map(id => `~/screenshots/screenshot-${id}.png`);
+    uploadScreenshot.mockReset();
+    uploadScreenshot.mockResolvedValueOnce(saved[0]).mockResolvedValueOnce(saved[1]);
     publishBrowserThread({ id: thread, title: 'Menu polish' });
     const { tap } = await openSurface();
     fireEvent.click(screen.getByRole('button', { name: 'Point' }));
@@ -69,7 +73,24 @@ describe('WorkspaceBrowser Point mode', () => {
     const { chips, text } = splitContext(getComposerDraftStore(thread).getSnapshot().text);
     expect(chips.map(chip => chip.kind)).toEqual(['browser', 'browser']);
     expect(text).toBe('button · Hero.jsx:42: Make it bigger');
-    expect(takeBrowserPickImages(thread).map(file => [file.name, file.type])).toEqual([['button-Hero.jsx-42.png', 'image/png'], ['button-Hero.jsx-42.png', 'image/png']]);
+    expect(uploadScreenshot.mock.calls.map(([file]) => [file.name, file.type])).toEqual([['button-Hero.jsx-42.png', 'image/png'], ['button-Hero.jsx-42.png', 'image/png']]);
+    const pictures = browserPickPictures(getComposerDraftStore(thread).getSnapshot().text);
+    expect(pictures).toEqual(chips.map((chip, index) => ({ chipId: chip.id, path: saved[index] })));
+    expect(pictures.map(({ chipId }) => takeBrowserPickImage(chipId)?.name)).toEqual(['button-Hero.jsx-42.png', 'button-Hero.jsx-42.png']);
+  });
+
+  it('still adds the pick when its picture can\'t be saved, and says so', async () => {
+    const thread = `browser-point-unsaved-${Date.now()}`;
+    uploadScreenshot.mockReset();
+    uploadScreenshot.mockRejectedValue(new Error('disk full'));
+    publishBrowserThread({ id: thread, title: 'Menu polish' });
+    const { tap } = await openSurface();
+    fireEvent.click(screen.getByRole('button', { name: 'Point' }));
+    tap(60, 40);
+    fireEvent.click(within(await screen.findByRole('form', { name: 'Pointed element' })).getByRole('button', { name: 'Add to message' }));
+    await screen.findByText('Added without the picture: it couldn’t be saved.');
+    const text = getComposerDraftStore(thread).getSnapshot().text;
+    expect([splitContext(text).chips.length, browserPickPictures(text)]).toEqual([1, []]);
   });
 
   it('explains that a thread is needed, and sends no page input after Done', async () => {

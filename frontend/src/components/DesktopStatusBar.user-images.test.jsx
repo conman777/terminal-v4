@@ -3,7 +3,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DesktopStatusBar } from './DesktopStatusBar';
-import { hasBrowserPickImages, queueBrowserPickImage, takeBrowserPickImages } from '../utils/browserPick';
+import { browserPickImageName, buildBrowserPickContext, rememberBrowserPickImage } from '../utils/browserPick';
+import { joinContext } from './composer-context/composerContext';
 
 vi.mock('../contexts/AutocorrectContext', () => ({ useAutocorrect: () => ({ autocorrectEnabled: false, toggleAutocorrect: vi.fn() }) }));
 vi.mock('../utils/api', () => ({ uploadScreenshot: vi.fn(), apiFetch: vi.fn(), apiGet: vi.fn(), apiPost: vi.fn(), apiPut: vi.fn(), apiDelete: vi.fn() }));
@@ -66,21 +67,51 @@ describe('owned image controller presentation in the real shared StatusBar', () 
     expect(uploadScreenshot).not.toHaveBeenCalled(); expect(apiFetch).not.toHaveBeenCalled();
   });
 
-  it('takes pictures from the Browser\'s Add to message once, only in the matching thread that can add images', async () => {
-    const picture = new File(['png'], 'button-Hero.jsx-42.png', { type: 'image/png' });
-    const blocked = controller({ items: [], canAdd: false });
-    const first = render(<DesktopStatusBar {...props({ userImages: blocked })} />);
-    queueBrowserPickImage('ss-gui-fixture', picture);
-    queueBrowserPickImage('ss-other-thread', picture);
-    expect(blocked.addFiles).not.toHaveBeenCalled();
-    expect(hasBrowserPickImages('ss-gui-fixture')).toBe(true);
-    first.unmount();
-    const ready = controller({ items: [] }), sibling = controller({ items: [] });
-    render(<><DesktopStatusBar {...props({ userImages: ready })} /><DesktopStatusBar {...props({ userImages: sibling })} /></>);
-    await waitFor(() => expect(ready.addFiles.mock.calls.length + sibling.addFiles.mock.calls.length).toBe(1));
-    expect([...ready.addFiles.mock.calls, ...sibling.addFiles.mock.calls]).toEqual([[[picture], { source: 'browser' }]]);
-    expect(hasBrowserPickImages('ss-gui-fixture')).toBe(false);
-    expect(takeBrowserPickImages('ss-other-thread')).toEqual([picture]);
+  describe('pictures from the Browser\'s Add to message', () => {
+    const picture = '~/screenshots/screenshot-0d6f3f2e-5c1a-4b7e-9f0a-1234567890ab.png';
+    const PNG = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+    const chip = () => buildBrowserPickContext({ label: 'button · Hero.jsx:42', tag: 'button', url: 'http://localhost:5173/' }, picture);
+    const draft = (...chips) => joinContext(chips, 'Make it bigger');
+
+    it('attaches a chip\'s picture from its saved copy in a thread that opened later (new thread, reload, id change)', async () => {
+      const added = chip();
+      apiFetch.mockResolvedValue({ ok: true, arrayBuffer: async () => PNG.slice().buffer });
+      const scopeKey = JSON.stringify(['gui-fixture-owner', window.location.origin + '/', 'home', 'ss-new-thread']);
+      const blocked = controller({ scopeKey, items: [], canAdd: false });
+      const view = render(<DesktopStatusBar {...props({ sessionId: 'ss-new-thread', userImages: blocked, composerValue: draft(added) })} />);
+      expect(apiFetch).not.toHaveBeenCalled();
+      const ready = controller({ scopeKey, items: [] });
+      view.rerender(<DesktopStatusBar {...props({ sessionId: 'ss-new-thread', userImages: ready, composerValue: draft(added) })} />);
+      await waitFor(() => expect(ready.addFiles).toHaveBeenCalledTimes(1));
+      expect(apiFetch).toHaveBeenCalledExactlyOnceWith(`/api/files/download?path=${encodeURIComponent(picture)}`);
+      const [[files, options]] = ready.addFiles.mock.calls;
+      expect([files.map(file => [file.name, file.type, file.size]), options]).toEqual([[[browserPickImageName(added.id), 'image/png', PNG.length]], { source: 'browser' }]);
+      view.rerender(<DesktopStatusBar {...props({ sessionId: 'ss-new-thread', userImages: controller({ scopeKey, items: [] }), composerValue: draft(added) })} />);
+      await act(async () => {});
+      expect(apiFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses the picture it just added without reading it back, and ignores a saved file that is not a PNG', async () => {
+      const fresh = chip(), other = chip();
+      const file = new File([PNG], 'button-Hero.jsx-42.png', { type: 'image/png' });
+      rememberBrowserPickImage(fresh.id, file);
+      apiFetch.mockResolvedValue({ ok: true, arrayBuffer: async () => new TextEncoder().encode('<html>').buffer });
+      const userImages = controller({ items: [] });
+      render(<DesktopStatusBar {...props({ userImages, composerValue: draft(fresh, other) })} />);
+      await waitFor(() => expect(userImages.addFiles).toHaveBeenCalledTimes(1));
+      expect(userImages.addFiles.mock.calls[0][0].map(item => item.name)).toEqual([browserPickImageName(fresh.id)]);
+      expect(apiFetch).toHaveBeenCalledExactlyOnceWith(`/api/files/download?path=${encodeURIComponent(picture)}`);
+    });
+
+    it('removes the picture with its chip and leaves other images alone', async () => {
+      const kept = chip(), removed = chip();
+      const keptImage = { ...A, localId: '33333333-3333-4333-8333-333333333333', name: browserPickImageName(kept.id) };
+      const removedImage = { ...A, localId: '44444444-4444-4444-8444-444444444444', name: browserPickImageName(removed.id) };
+      const userImages = controller({ items: [A, keptImage, removedImage] });
+      render(<DesktopStatusBar {...props({ userImages, composerValue: draft(kept) })} />);
+      await waitFor(() => expect(userImages.removeImage).toHaveBeenCalledExactlyOnceWith(removedImage.localId));
+      expect(userImages.addFiles).not.toHaveBeenCalled(); expect(apiFetch).not.toHaveBeenCalled();
+    });
   });
 
   it('passes the ordered multiple picker files to the controller instead of the legacy path uploader', async () => {

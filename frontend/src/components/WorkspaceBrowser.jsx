@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { apiFetch } from '../utils/api';
+import { apiFetch, uploadScreenshot } from '../utils/api';
 import { browserAddress, browserPoint } from '../utils/workspaceBrowser';
 import { getBrowserToolDisplayInfo } from '../utils/browserToolPresentation';
 import { useBrowserApprovals } from '../hooks/useBrowserApprovals';
@@ -12,7 +12,7 @@ import BrowserConsole from './BrowserConsole';
 import BrowserPointSheet from './BrowserPointSheet';
 import BrowserViewMenu from './BrowserViewMenu';
 import { BrowserIcon } from './BrowserIcons';
-import { addBrowserPickToDraft, browserPickImageFile, queueBrowserPickImage, useBrowserThread } from '../utils/browserPick';
+import { addBrowserPickToDraft, browserPickImageFile, rememberBrowserPickImage, useBrowserThread } from '../utils/browserPick';
 import { openPortOnPhone } from '../utils/phoneShare';
 
 const BASE = '/api/workspace-browser/sessions';
@@ -530,13 +530,18 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
     setPointMode(value => !value);
     setPick(null); setPickError(''); setPicksAdded(0); pointStart.current = null;
   }
-  function addPick(note) {
+  async function addPick(note) {
     if (!thread || !pick) return false;
-    if (!addBrowserPickToDraft(thread.id, pick, note)) return 'Couldn’t add this to the message. Open the thread and try again.';
-    const file = browserPickImageFile(pick);
-    if (file) queueBrowserPickImage(thread.id, file);
+    const target = thread.id, picked = pick;
+    const file = browserPickImageFile(picked);
+    let picture = '';
+    if (file) try { picture = await uploadScreenshot(file); } catch { picture = ''; }
+    const chipId = addBrowserPickToDraft(target, picked, note, picture);
+    if (!chipId) return 'Couldn’t add this to the message. Open the thread and try again.';
+    if (picture) rememberBrowserPickImage(chipId, file);
     setPicksAdded(value => value + 1);
-    setPick(null);
+    setPick(current => (current === picked ? null : current));
+    if (file && !picture) setPickError('Added without the picture: it couldn’t be saved.');
     return true;
   }
   function chooseDevice(name, rotated) {
