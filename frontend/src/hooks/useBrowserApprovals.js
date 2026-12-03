@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { apiFetch } from '../utils/api';
 import { readBrowserApprovals } from '../utils/browserApprovalsRead';
 
 export function useBrowserApprovals(enabled = true, interval = 900, idleInterval = interval) {
@@ -10,7 +11,7 @@ export function useBrowserApprovals(enabled = true, interval = 900, idleInterval
       let pending = false;
       try {
         if (document.visibilityState !== 'hidden') {
-          const response = await readBrowserApprovals({ signal: controller.signal, maxAgeMs: delay / 2 });
+          const response = await readBrowserApprovals({ apiFetch, signal: controller.signal, maxAgeMs: delay / 2 });
           if (response.ok) {
             const value = await response.json();
             const next = Array.isArray(value.requests) ? value.requests : [];

@@ -42,7 +42,7 @@ export function useSessionBrowserApprovals({ sessionId, enabled = false, canDeci
       const wasUrgent = urgent; urgent = false;
       try {
         if (document.visibilityState !== 'hidden') {
-          const response = await readBrowserApprovals({ signal: controller.signal, maxAgeMs: wasUrgent ? 0 : delay / 2 });
+          const response = await readBrowserApprovals({ apiFetch, signal: controller.signal, maxAgeMs: wasUrgent ? 0 : delay / 2 });
           const body = await response.json();
           if (!pollCurrent()) return;
           if (!response.ok) throw new Error(body?.error || `Browser approvals could not be loaded (${response.status}).`);

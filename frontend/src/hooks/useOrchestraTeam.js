@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch } from '../utils/api';
 import { TEAM_START_TEXT, readTeam } from '../utils/orchestraTeam';
-import { cancelPlanStart, planStartRequested, requestPlanStart } from '../utils/orchestraStart';
+import { cancelPlanStart, joinPlanStart, planStartInFlight, planStartRequested, requestPlanStart, startPlanOnce } from '../utils/orchestraStart';
 import { readOrchestraRuns } from '../utils/orchestraRuns';
 
 // The server runs the team (see docs/features/ORCHESTRA.md); this hook only shows its progress,
@@ -61,14 +61,7 @@ export function useOrchestraTeam({ lead, messages, steps, sessions }) {
     // Ask the server to run the plan the lead started. It runs each started plan once, so another
     // device or a reload gets the same run back. Only the page whose user pressed Start asks: a thread
     // that is merely opened shows what the server already has and never starts anything.
-    const start = async ({ again = false } = {}) => {
-      if (asked || !wantsStart.current) return;
-      if (!again) {
-        if (!planStartRequested(leadId)) return;
-        cancelPlanStart(leadId);
-      }
-      // Whatever the answer, ask once: a refusal is shown with "Try again" instead of being re-posted every refresh.
-      asked = true;
+    const perform = async () => {
       let response;
       let data = null;
       try {
@@ -79,16 +72,35 @@ export function useOrchestraTeam({ lead, messages, steps, sessions }) {
         });
         data = await response.json().catch(() => null);
       } catch {
-        if (!cancelled) setStartError(UNREACHABLE);
+        return { error: UNREACHABLE };
+      }
+      return response.ok && data?.run ? { run: data.run } : { error: errorText(data, response.status) };
+    };
+    const apply = result => {
+      if (cancelled) return;
+      if (result.run) {
+        setStartError('');
+        setStarted(result.run);
+      } else {
+        setStartError(result.error);
+      }
+    };
+    const start = async ({ again = false } = {}) => {
+      if (asked || !wantsStart.current) return;
+      // A start already on its way (from before this effect restarted) is joined, not asked for again.
+      const joined = again ? null : joinPlanStart(leadId);
+      if (joined) {
+        asked = true;
+        apply(await joined);
         return;
       }
-      if (cancelled) return;
-      if (response.ok && data?.run) {
-        setStartError('');
-        setStarted(data.run);
-      } else {
-        setStartError(errorText(data, response.status));
+      if (!again) {
+        if (!planStartRequested(leadId)) return;
+        cancelPlanStart(leadId);
       }
+      // Whatever the answer, ask once: a refusal is shown with "Try again" instead of being re-posted every refresh.
+      asked = true;
+      apply(await startPlanOnce(leadId, perform));
     };
     startAgainRef.current = () => {
       asked = false;
@@ -103,7 +115,14 @@ export function useOrchestraTeam({ lead, messages, steps, sessions }) {
         if (list && !cancelled) setRuns(list);
         await start();
         // A plan that was started but never reached the server (the page that started it closed first) can be started again by hand.
-        if (list && !list.length && !cancelled && !asked && wantsStart.current && !planStartRequested(leadId)) setStartError(NOT_BEGUN);
+        // The notice waits for a second, fresh read, so a run that is just being created is not reported as missing.
+        const missing = () => !asked && wantsStart.current && !planStartRequested(leadId) && !planStartInFlight(leadId);
+        if (list && !list.length && !cancelled && missing()) {
+          const again = await readOrchestraRuns(leadId, { fresh: true });
+          if (cancelled || !again) return;
+          if (again.length) setRuns(again);
+          else if (missing()) setStartError(NOT_BEGUN);
+        }
       } catch { /* Keep the last confirmed run; the next refresh tries again. */ }
     };
     const visible = () => globalThis.document?.visibilityState !== 'hidden';

@@ -76,7 +76,10 @@ function join(key, entry, signal) {
     entry.controller.abort();
   };
   signal?.addEventListener('abort', leave, { once: true });
-  return leaveWith(entry.promise, signal).then(copyOf);
+  const result = leaveWith(entry.promise, signal).then(copyOf);
+  const settled = () => signal?.removeEventListener('abort', leave);
+  result.then(settled, settled);
+  return result;
 }
 
 // `send(url, options)` is the real request.

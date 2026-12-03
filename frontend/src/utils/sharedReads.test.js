@@ -99,6 +99,15 @@ describe('shared reads', () => {
     expect([await Promise.all(waiting), global.fetch.mock.calls[0][1].signal.aborted]).toEqual([['AbortError', 'AbortError'], true]);
   });
 
+  it('leaves nothing behind on a signal that outlives its reads', async () => {
+    const lasting = new AbortController();
+    const added = vi.spyOn(lasting.signal, 'addEventListener');
+    const removed = vi.spyOn(lasting.signal, 'removeEventListener');
+    for (let poll = 0; poll < 5; poll += 1) await apiFetch('/api/settings', { signal: lasting.signal, home: poll % 2 === 0 });
+    await Promise.resolve();
+    expect(added.mock.calls.length - removed.mock.calls.length).toBe(0);
+  });
+
   it('does not hand a paired device the home server\'s answer', async () => {
     await apiFetch('/api/settings');
     setActiveEnvironment({ id: 'remote' });

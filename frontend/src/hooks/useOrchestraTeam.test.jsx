@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TEAM_REFRESH_MS, useOrchestraTeam } from './useOrchestraTeam';
 import { buildOrchestraGraph } from '../utils/orchestraGraph';
 import { withOrchestraInstructions } from '../utils/orchestraMode';
+import { withPlanEdits } from '../utils/orchestraGraph';
 import { apiFetch } from '../utils/api';
 import { TEAM_START_TEXT, normalizeTeam, teamResultsText } from '../utils/orchestraTeam';
 import { requestPlanStart, resetPlanStarts } from '../utils/orchestraStart';
@@ -144,8 +145,42 @@ describe('useOrchestraTeam', () => {
       await act(async () => { await hook.result.current.control.retryStart(); });
       expect(calls('POST', '/api/orchestra/runs')).toHaveLength(1);
       hook.unmount();
+      server.runs = [];
       const again = setup({ startedHere: false });
       await waitFor(() => expect(again.hook.result.current.control.startError).not.toBe(''));
+      expect(calls('POST', '/api/orchestra/runs')).toHaveLength(1);
+    });
+
+    it('keeps the start on its way when the thread rebuilds its canvas meanwhile, and does not report the team as missing', async () => {
+      let finish;
+      const answered = new Promise(resolve => { finish = resolve; });
+      const normal = apiFetch.getMockImplementation();
+      apiFetch.mockImplementation(async (url, options = {}) => {
+        if (options.method === 'POST' && url === '/api/orchestra/runs') { await answered; server.runs = [server.started]; return reply(200, { run: server.started }); }
+        return normal(url, options);
+      });
+      const first = setup({ messageList: messages.slice(0, 2), startedHere: false });
+      first.hook.result.current.markStart(TEAM_START_TEXT);
+      const withStart = id => [messages[0], { ...messages[1], messageId: id }, messages[2]];
+      const props = id => ({ lead: { id: 'ss-lead' }, messages: withStart(id), steps: buildOrchestraGraph({ messages: withStart(id) }).steps, sessions: [] });
+      await act(async () => { first.hook.rerender(props('p1')); });
+      await waitFor(() => expect(calls('POST', '/api/orchestra/runs')).toHaveLength(1));
+      await act(async () => { first.hook.rerender(props('p1-reloaded')); });
+      await act(async () => { finish(); await answered; });
+      await waitFor(() => expect(first.hook.result.current.run?.id).toBe('run-1'));
+      expect([calls('POST', '/api/orchestra/runs').length, first.hook.result.current.control.startError]).toEqual([1, '']);
+    });
+
+    it.each([
+      ['an edited plan', withPlanEdits(TEAM_START_TEXT, [{ title: 'Add filters', brief: 'b', parallel: true, agent: 'builder-1' }])],
+      ['a look-only plan', withPlanEdits(TEAM_START_TEXT, [{ title: 'Add filters', brief: 'b', parallel: true, agent: 'builder-1' }], { lookOnly: true })],
+    ])('marks the start of %s', async (_label, text) => {
+      expect(text.startsWith(TEAM_START_TEXT) && text.length > TEAM_START_TEXT.length).toBe(true);
+      const hook = setup({ startedHere: false });
+      hook.hook.result.current.markStart(text);
+      hook.hook.unmount();
+      const next = setup({ startedHere: false });
+      await waitFor(() => expect(next.hook.result.current.run?.id).toBe('run-1'));
       expect(calls('POST', '/api/orchestra/runs')).toHaveLength(1);
     });
 

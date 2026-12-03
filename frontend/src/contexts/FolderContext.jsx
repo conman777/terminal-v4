@@ -99,12 +99,14 @@ export function FolderProvider({ children }) {
   // Add a folder to recent list (max 10, no duplicates)
   const addRecentFolder = useCallback((folder) => {
     if (!folder) return;
+    const recentWith = list => sanitizeStringList([folder, ...list.filter(f => f.toLowerCase() !== folder.toLowerCase())], 10);
+    const unchanged = (next, list) => next.length === list.length && next.every((entry, index) => entry === list[index]);
+    // Opening the folder that is already first changes nothing, so nothing is saved and a pending hydration still applies.
+    if (unchanged(recentWith(folderSettingsRef.current.recentFolders), folderSettingsRef.current.recentFolders)) return;
+    modifiedSettingsRef.current.add('recentFolders');
     setRecentFolders(prev => {
-      const filtered = prev.filter(f => f.toLowerCase() !== folder.toLowerCase());
-      const updated = sanitizeStringList([folder, ...filtered], 10);
-      // Opening the folder that is already first changes nothing, so nothing is saved.
-      if (updated.length === prev.length && updated.every((entry, index) => entry === prev[index])) return prev;
-      modifiedSettingsRef.current.add('recentFolders');
+      const updated = recentWith(prev);
+      if (unchanged(updated, prev)) return prev;
       writeStoredJson(storage, 'recentFolders', updated);
       void syncFolderSettings({ recentFolders: updated });
       return updated;
