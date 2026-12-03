@@ -3,11 +3,8 @@ import { apiFetch } from '../utils/api';
 import { useBrowserAppFolder } from '../utils/browserAppFolder';
 import './BrowserAppBar.css';
 
-// Asks the Browser panel to show a page. Contract: window CustomEvent, detail { url }.
-export const OPEN_BROWSER_URL_EVENT = 'v4:open-browser-url';
-// Asks the app to show a terminal. Contract: cancelable window CustomEvent, detail { sessionId };
-// a handler that shows it calls preventDefault(), otherwise the bar shows the output inline.
-export const OPEN_TERMINAL_EVENT = 'v4:open-terminal-session';
+export { OPEN_BROWSER_URL_EVENT, OPEN_TERMINAL_EVENT } from '../utils/browserOpenRequest';
+import { OPEN_BROWSER_URL_EVENT, OPEN_TERMINAL_EVENT } from '../utils/browserOpenRequest';
 
 const STARTING_POLL_MS = 1500;
 const RUNNING_POLL_MS = 15000;

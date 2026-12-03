@@ -112,3 +112,32 @@ it('returns focus to the mobile menu trigger after its Browser item has unmounte
     if (viewport) Object.defineProperty(window, 'visualViewport', viewport);
   }
 });
+
+it('opens the Browser when the dev-server bar announces a started app', async () => {
+  const fixture = installSelectionPaneR1Fixture();
+  const host = document.createElement('div'); document.body.append(host);
+  try {
+    render(<App />, { container: host });
+    fireEvent.change(await screen.findByLabelText('Username'), { target: { value: R1.username } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: R1.password } });
+    fireEvent.click(screen.getByRole('button', { name: 'Initialize Session' }));
+    await screen.findByRole('button', { name: 'More pane actions', exact: true });
+    expect(host.querySelector('.main-content')).not.toHaveClass('with-browser');
+    window.dispatchEvent(new CustomEvent('v4:open-browser-url', { detail: { url: 'http://localhost:5173/' } }));
+    await waitFor(() => expect(host.querySelector('.main-content')).toHaveClass('with-browser'));
+  } finally { cleanup(); host.remove(); fixture.restore(); }
+});
+
+it('leaves Logs to the bar when the dev-server terminal is not one of this window’s sessions', async () => {
+  const fixture = installSelectionPaneR1Fixture();
+  const host = document.createElement('div'); document.body.append(host);
+  try {
+    render(<App />, { container: host });
+    fireEvent.change(await screen.findByLabelText('Username'), { target: { value: R1.username } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: R1.password } });
+    fireEvent.click(screen.getByRole('button', { name: 'Initialize Session' }));
+    await screen.findByRole('button', { name: 'More pane actions', exact: true });
+    const event = new CustomEvent('v4:open-terminal-session', { detail: { sessionId: 'not-a-session' }, cancelable: true });
+    expect(window.dispatchEvent(event)).toBe(true);
+  } finally { cleanup(); host.remove(); fixture.restore(); }
+});

@@ -84,7 +84,7 @@ import { resolveDesktopTerminalInputPreference } from './utils/desktopTypingPref
 import { WorkspaceBrowser, PreviewPanel, SettingsModal, BookmarkModal, ApiSettingsModal, BrowserSettingsModal, ProcessManagerModal, DeviceRelayPanel, RemoteDesktopPanel, RemoteHostPanel, RemoteTunnelsPanel, FolderBrowserModal, AddScanFolderModal, FileManager, ScreenshotGallery, CommandPalette, FindInThread, SystemResourcesView } from './appLazyPanels';
 import { browserAppFolder, publishBrowserAppFolder } from './utils/browserAppFolder';
 import { isTextEntryElement } from './utils/isTextEntryElement';
-import { opensInBrowser, requestBrowserOpen, subscribeBrowserOpenRequests, subscribeSimplePreviewRequests } from './utils/browserOpenRequest';
+import { OPEN_BROWSER_URL_EVENT, OPEN_TERMINAL_EVENT, opensInBrowser, requestBrowserOpen, subscribeBrowserOpenRequests, subscribeSimplePreviewRequests } from './utils/browserOpenRequest';
 
 function AppContent({ serverControl }) {
   const [showWorkspaceStart, setShowWorkspaceStart] = useState(false);
@@ -1013,6 +1013,24 @@ function AppContent({ serverControl }) {
     setShowPreview(false);
     if (isMobile) setMobileView('terminal');
   }, [cancelHistoryNavigation, focusPane, setPaneSession, legacyLayout, selectSession, setShowPreview, visibleDesktopSessions, fullscreenPaneId, toggleFullscreen, isMobile]);
+
+  // The Browser's dev-server bar asks to open the app it started, or the terminal running it.
+  const devServerRoutes = useRef({});
+  devServerRoutes.current = {
+    logs: sessionId => {
+      if (!activeSessions.some(session => session.id === sessionId)) return false;
+      if (isMobile) closeBrowser();
+      handleSelectSession(sessionId);
+      return true;
+    },
+  };
+  useEffect(() => {
+    const openUrl = event => { if (event.detail?.url) requestBrowserOpen(event.detail.url); };
+    const openLogs = event => { if (devServerRoutes.current.logs(event.detail?.sessionId)) event.preventDefault(); };
+    window.addEventListener(OPEN_BROWSER_URL_EVENT, openUrl);
+    window.addEventListener(OPEN_TERMINAL_EVENT, openLogs);
+    return () => { window.removeEventListener(OPEN_BROWSER_URL_EVENT, openUrl); window.removeEventListener(OPEN_TERMINAL_EVENT, openLogs); };
+  }, []);
 
   const handleSelectHistorySession = useCallback(async (sessionId, paneId = fullscreenPaneId || legacyLayout.activePaneId) => {
     cancelHistoryNavigation();

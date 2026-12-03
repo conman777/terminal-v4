@@ -6,6 +6,12 @@ const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '0.0.0.0']);
 // Terminal V4's own servers; agents are refused these too.
 export const RESERVED_LOCAL_PORTS = Object.freeze(['3020', '3030', '3040', '8080']);
 
+// Asks the Browser panel to show a page. Contract: window CustomEvent, detail { url }.
+export const OPEN_BROWSER_URL_EVENT = 'v4:open-browser-url';
+// Asks the app to show a terminal. Contract: cancelable window CustomEvent, detail { sessionId };
+// a handler that shows it calls preventDefault(), otherwise the bar shows the output inline.
+export const OPEN_TERMINAL_EVENT = 'v4:open-terminal-session';
+
 let pendingOpen = null;
 const openListeners = new Set();
 const simplePreviewListeners = new Set();
