@@ -1,6 +1,7 @@
 const BUILD_ENDPOINT = '/api/client-build';
 const DEFAULT_INTERVAL_MS = 60_000;
 const RELOAD_DEDUPE_MS = 15_000;
+const FOCUS_CHECK_GAP_MS = 60_000;
 
 export function normalizeAssetPath(src, baseHref = window.location.href) {
   if (typeof src !== 'string' || !src.trim()) return '';
@@ -87,6 +88,7 @@ export function installBuildFreshnessReloader({
 
   let disposed = false;
   let checking = false;
+  let lastCheckAt = 0;
   let pendingRemoteScript = '';
   const currentMainScript = getCurrentMainScriptPath(documentRef, windowRef.location.href);
 
@@ -103,6 +105,7 @@ export function installBuildFreshnessReloader({
   const check = async () => {
     if (disposed || checking || documentRef.visibilityState === 'hidden') return;
     checking = true;
+    lastCheckAt = Date.now();
     try {
       const info = await fetchClientBuildInfo(fetcher);
       if (!disposed && shouldReloadForBuild(currentMainScript, info)) {
@@ -115,12 +118,14 @@ export function installBuildFreshnessReloader({
     }
   };
 
-  const handleActive = () => {
+  // Focus moves on nearly every tap, so those events check at most once an interval; coming back to the page always checks.
+  const handleActive = (event) => {
     if (disposed || documentRef.visibilityState === 'hidden') return;
     if (pendingRemoteScript) {
       maybeReload(pendingRemoteScript);
       return;
     }
+    if (event?.type !== 'visibilitychange' && Date.now() - lastCheckAt < FOCUS_CHECK_GAP_MS) return;
     check();
   };
 
