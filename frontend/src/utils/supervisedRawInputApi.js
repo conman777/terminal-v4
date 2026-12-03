@@ -1,10 +1,45 @@
-export async function supervisedInputAvailability(fetch, signal) {
-  const response = await fetch('/api/structured/input-capabilities', { signal, cache: 'no-store' });
+import { getEnvironmentCacheScope } from './remoteEnvironments';
+import { leaveWith } from './sharedReads';
+
+export const SUPERVISED_CAPABILITY_CHANGED = 'supervised-raw-input-capability-changed';
+
+// The server answers 404 here to every call that does not come from the machine it runs on, so a phone
+// would be told "legacy" again at every composer. Per page load, each fetch function asks once; only the
+// "legacy" answer is kept (a server that supports supervised input, or an error, is asked again).
+const asking = new WeakMap();
+let legacy = new WeakMap();
+const scopeNow = () => JSON.stringify(getEnvironmentCacheScope());
+// The controller announces a change in what the server supports; forget the "legacy" answer then.
+if (typeof window !== 'undefined') window.addEventListener(SUPERVISED_CAPABILITY_CHANGED, resetSupervisedInputAvailability);
+
+export function resetSupervisedInputAvailability() { legacy = new WeakMap(); }
+
+async function askAvailability(fetch) {
+  const response = await fetch('/api/structured/input-capabilities', { cache: 'no-store' });
   if (response.status === 404) return 'legacy';
   if (!response.ok) throw new Error('Could not verify supervised input support.');
   const value = await response.json();
   if (value?.protocol !== 1 || (value.enabled !== undefined && typeof value.enabled !== 'boolean')) throw new Error('Could not verify supervised input support.');
   return value.enabled === false ? 'disabled' : 'supervised';
+}
+
+export function supervisedInputAvailability(fetch, signal) {
+  const scope = scopeNow();
+  if (legacy.get(fetch) === scope) return Promise.resolve('legacy');
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+  const current = asking.get(fetch);
+  if (current?.scope === scope) return leaveWith(current.promise, signal);
+  const entry = { scope, promise: null };
+  entry.promise = askAvailability(fetch).then(
+    availability => {
+      if (availability === 'legacy') legacy.set(fetch, scope);
+      if (asking.get(fetch) === entry) asking.delete(fetch);
+      return availability;
+    },
+    error => { if (asking.get(fetch) === entry) asking.delete(fetch); throw error; },
+  );
+  asking.set(fetch, entry);
+  return leaveWith(entry.promise, signal);
 }
 
 export async function supervisedRawInputCapability(fetch, signal) {

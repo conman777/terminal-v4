@@ -34,15 +34,17 @@ it('does not probe unsupported recovery routes on a paired environment without p
 });
 
 it('ignores compaction of settled records while responding to pending changes in another tab', async () => {
-  apiFetch.mockResolvedValue(response(404, {}));
+  // A server that supports supervised input is asked again; only a "legacy" answer is remembered for the page.
+  apiFetch.mockImplementation(async url => (url.endsWith('/input-receipts') ? response(200, { receipts: [], nextCursor: null }) : response(200, { protocol: 1 })));
+  const capabilityChecks = () => apiFetch.mock.calls.filter(([url]) => url === '/api/structured/input-capabilities').length;
   render(<RawInputRecovery />);
-  await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(capabilityChecks()).toBe(1));
   const key = `scope:supervisedRawInput:v2:${sessionId}:${requestId}`;
   const settled = JSON.stringify({ stage: 'settled' });
   fireEvent(window, new StorageEvent('storage', { key, oldValue: settled, newValue: null }));
-  expect(apiFetch).toHaveBeenCalledTimes(1);
+  expect(capabilityChecks()).toBe(1);
   fireEvent(window, new StorageEvent('storage', { key, oldValue: null, newValue: JSON.stringify({ stage: 'issued' }) }));
-  await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(capabilityChecks()).toBe(2));
 });
 
 it('requires explicit review and clears a saved uncertain operation only after server confirmation', async () => {

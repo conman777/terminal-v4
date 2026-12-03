@@ -29,7 +29,7 @@ export function resetSharedReads() {
 if (typeof window !== 'undefined') window.addEventListener(CATALOG_UPDATED_EVENT, () => forget(CATALOG));
 
 // Each caller may leave on its own signal without cancelling the request the others share.
-function leaveWith(promise, signal) {
+export function leaveWith(promise, signal) {
   if (!signal) return promise;
   if (signal.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
   return new Promise((resolve, reject) => {
