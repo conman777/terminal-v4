@@ -26,6 +26,8 @@ import { WorkspaceToolsButton } from './WorkspaceToolsButton';
 import { ThreadsAppsMenu, ThreadsProjectFilter } from './ThreadsSidebarMenus';
 import { IdeasBulbIcon } from './OrchestraIdeasButton';
 import { HistoryNoticeLine } from './HistoryNoticeLine';
+import ThreadsShelf, { ThreadsShelfBar } from './ThreadsShelf';
+import { useThreadShelf } from '../hooks/useThreadShelf';
 
 function matchesSessionQuery(session, normalizedQuery) {
   if (!normalizedQuery) return true;
@@ -115,7 +117,7 @@ export default function ThreadsSidebar({
   const savedProjectFolders = useSidebarProjectFolders();
   const showProjectFolders = typeof projectFolders === 'boolean' ? projectFolders : savedProjectFolders;
   const [showArchived, setShowArchived] = useState(false);
-  const [openShelves, setOpenShelves] = useState(() => ({ working: false, snoozed: false, settled: false }));
+  const [openShelves, setOpenShelves] = useState(() => ({ working: false, snoozed: true, settled: false }));
   const [collapsedProjects, setCollapsedProjects] = useCollapsedApps();
   const environment = useSyncExternalStore(subscribeEnvironment, getActiveEnvironment, () => null);
   const homeName = useMemo(() => homeDeviceName(), []);
@@ -322,6 +324,19 @@ export default function ThreadsSidebar({
     return registerThreadJumpTargets(jumpKey.split('\n'), id => selectSessionRef.current?.(id));
   }, [isCollapsed, jumpKey]);
 
+  const [shelfOpen, setShelfOpen] = useState(false);
+  const shelfBarRef = useRef(null);
+  const shelfSessions = useMemo(() => [...pinnedSessions, ...sessionsGroupedByProject.flatMap(group => group.sessions)], [pinnedSessions, sessionsGroupedByProject]);
+  const { groups: shelfGroups, dueSoon: shelfDueSoon } = useThreadShelf({ sessions: shelfSessions, archived: archivedSessions, activity: sessionActivity, sessionLoadError });
+  const shelfOpenState = { later: openShelves.snoozed, wrapped: openShelves.settled, archived: showArchived };
+  const toggleShelfSection = key => (key === 'archived' ? setShowArchived(current => !current) : setOpenShelves(previous => ({ ...previous, [key === 'later' ? 'snoozed' : 'settled']: !previous[key === 'later' ? 'snoozed' : 'settled'] })));
+  const closeShelf = useCallback(() => { setShelfOpen(false); shelfBarRef.current?.focus(); }, []);
+  const openFromShelf = useCallback(id => { setShelfOpen(false); onSelectSession?.(id); }, [onSelectSession]);
+  useEffect(() => { if (isCollapsed) setShelfOpen(false); }, [isCollapsed]);
+  // A shelved thread stays in the list while it is open, and shelved threads show up when you search for them.
+  const shelfListed = [...snoozedSessions, ...settledSessions, ...filteredArchivedSessions]
+    .filter(session => normalizedQuery || session.id === activeSessionId);
+
   const activeProjectKey = (showProjectFolders ? appCards : groupedRecentProjects).find(group => group.sessions.some(session => session.id === activeSessionId))?.key;
   useLayoutEffect(() => {
     if (!activeProjectKey) return;
@@ -344,10 +359,7 @@ export default function ThreadsSidebar({
 
   const visibleSessionCount = new Set([...filteredPinnedSessions, ...recentSessions, ...filteredArchivedSessions].map(session => session.id)).size;
   const workingExpanded = Boolean(normalizedQuery) || openShelves.working || workingSessions.some(session => session.id === activeSessionId);
-  const snoozedExpanded = Boolean(normalizedQuery) || openShelves.snoozed || snoozedSessions.some(session => session.id === activeSessionId);
-  const settledExpanded = Boolean(normalizedQuery) || openShelves.settled || settledSessions.some(session => session.id === activeSessionId);
-  const archivedExpanded = Boolean(normalizedQuery) || showArchived;
-  const hasAnyShelf = workingSessions.length > 0 || snoozedSessions.length > 0 || settledSessions.length > 0 || filteredArchivedSessions.length > 0;
+  const hasAnyShelf = workingSessions.length > 0;
   const toggleShelf = key => setOpenShelves(previous => ({ ...previous, [key]: !previous[key] }));
   const hasAnyThread = recentSessions.length + filteredPinnedSessions.length + filteredArchivedSessions.length > 0;
 
@@ -452,6 +464,7 @@ export default function ThreadsSidebar({
         cardLayout={cardLayout}
         machineName={machine?.name || ''}
         machineColor={machine ? machineColor(machine) : ''}
+        shelfKind={shelfGroups.kindById.get(session.id) ?? null}
         isActive={session.id === activeSessionId}
         hasActivity={sessionActivity?.[session.id]?.needsAttention}
         onSelect={onSelectSession}
@@ -514,6 +527,8 @@ export default function ThreadsSidebar({
             </div>
           </div>
 
+          <div className="threads-list-region">
+          <div className="threads-list-body" inert={shelfOpen ? '' : undefined} aria-hidden={shelfOpen || undefined}>
           <div className="pro-sidebar-toolbar">
             <div className="pro-sidebar-toolbar-row">
               <div className="pro-sidebar-search">
@@ -593,6 +608,13 @@ export default function ThreadsSidebar({
                 </div>)}
             </div>
 
+            {shelfListed.length > 0 && (
+              <section className="pro-tree-section threads-shelf-listed" aria-label={normalizedQuery ? 'On the Shelf' : 'Open thread on the Shelf'}>
+                {normalizedQuery && <div className="pro-section-title">On the Shelf</div>}
+                {shelfListed.map(session => renderCard(session))}
+              </section>
+            )}
+
             {hasAnyShelf && (
               <div className="threads-lifecycle-shelves">
                 {workingSessions.length > 0 && (
@@ -618,62 +640,13 @@ export default function ThreadsSidebar({
                     {workingExpanded && <div className="threads-shelf-list">{workingSessions.map(renderCard)}</div>}
                   </section>
                 )}
-
-                {snoozedSessions.length > 0 && (
-                  <section className="pro-tree-section threads-shelf threads-snoozed" aria-label="Snoozed threads">
-                    <button
-                      className="pro-section-title pro-section-disclosure threads-shelf-toggle"
-                      type="button"
-                      aria-label={`Snoozed (${snoozedSessions.length})`}
-                      aria-expanded={snoozedExpanded}
-                      onClick={() => toggleShelf('snoozed')}
-                    >
-                      <span className={`threads-project-chevron ${snoozedExpanded ? 'expanded' : ''}`} aria-hidden="true"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m9 6 6 6-6 6" /></svg></span>
-                      <svg className="threads-shelf-icon threads-shelf-icon-snoozed" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true"><circle cx="12" cy="12" r="9" /><polyline points="12 7 12 12 15 14" /></svg>
-                      <span className="threads-shelf-label">Snoozed</span>
-                      <span className="threads-shelf-count">{snoozedSessions.length}</span>
-                    </button>
-                    {snoozedExpanded && <div className="threads-shelf-list">{snoozedSessions.map(renderCard)}</div>}
-                  </section>
-                )}
-
-                {settledSessions.length > 0 && (
-                  <section className="pro-tree-section threads-shelf threads-settled" aria-label="Settled threads">
-                    <button
-                      className="pro-section-title pro-section-disclosure threads-shelf-toggle"
-                      type="button"
-                      aria-label={`Settled (${settledSessions.length})`}
-                      aria-expanded={settledExpanded}
-                      onClick={() => toggleShelf('settled')}
-                    >
-                      <span className={`threads-project-chevron ${settledExpanded ? 'expanded' : ''}`} aria-hidden="true"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m9 6 6 6-6 6" /></svg></span>
-                      <svg className="threads-shelf-icon threads-shelf-icon-settled" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true"><circle cx="12" cy="12" r="9" /><polyline points="9 12 11 14 15 10" /></svg>
-                      <span className="threads-shelf-label">Settled</span>
-                      <span className="threads-shelf-count">{settledSessions.length}</span>
-                    </button>
-                    {settledExpanded && <div className="threads-shelf-list">{settledSessions.map(renderCard)}</div>}
-                  </section>
-                )}
-
-                {filteredArchivedSessions.length > 0 && (
-                  <div className="pro-tree-section threads-shelf threads-archived">
-                    <button
-                      className="pro-section-title pro-section-disclosure threads-shelf-toggle"
-                      type="button"
-                      aria-label={`Archived (${filteredArchivedSessions.length})`}
-                      aria-expanded={archivedExpanded}
-                      onClick={() => setShowArchived((current) => !current)}
-                    >
-                      <span className={`threads-project-chevron ${archivedExpanded ? 'expanded' : ''}`} aria-hidden="true"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m9 6 6 6-6 6" /></svg></span>
-                      <svg className="threads-shelf-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1" /><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8" /><line x1="10" y1="12" x2="14" y2="12" /></svg>
-                      <span className="threads-shelf-label">Archived</span>
-                      <span className="threads-shelf-count">{filteredArchivedSessions.length}</span>
-                    </button>
-                    {archivedExpanded && <div className="pro-archived-list threads-shelf-list">{filteredArchivedSessions.map(renderCard)}</div>}
-                  </div>
-                )}
               </div>
             )}
+          </div>
+          <ThreadsShelfBar count={shelfGroups.count} dueSoon={shelfDueSoon} expanded={shelfOpen} buttonRef={shelfBarRef} onOpen={() => setShelfOpen(true)} />
+          </div>
+          {shelfOpen && <ThreadsShelf groups={shelfGroups} open={shelfOpenState} onToggle={toggleShelfSection} onClose={closeShelf} onOpenThread={openFromShelf}
+            onUpdateThreadMetadata={onUpdateThreadMetadata} onUnarchiveSession={onUnarchiveSession} />}
           </div>
         </div>
       )}

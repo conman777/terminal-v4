@@ -8,17 +8,18 @@ describe('settled threads', () => {
     threadLifecycle: { settlementSupported: true, settled: true, requiresAttention: false },
   };
 
-  it('classifies only server-confirmed idle V4 threads as settled', () => {
+  it('classifies only server-confirmed idle threads as settled, whatever runtime they use', () => {
     expect(typeof lifecycle.isSettledThread).toBe('function');
     expect([
       lifecycle.isSettledThread(settled),
       lifecycle.isSettledThread({ ...settled, status: 'running' }),
       lifecycle.isSettledThread({ ...settled, status: undefined }),
       lifecycle.isSettledThread({ ...settled, runtime: 'codex' }),
+      lifecycle.isSettledThread({ ...settled, runtime: 'claude' }),
       lifecycle.isSettledThread({ ...settled, thread: { archived: true } }),
       lifecycle.isSettledThread({ ...settled, threadLifecycle: { ...settled.threadLifecycle, requiresAttention: true } }),
       lifecycle.isSettledThread({ ...settled, threadLifecycle: { ...settled.threadLifecycle, settlementSupported: false } }),
       lifecycle.isSettledThread(settled, { isBusy: true }),
-    ]).toEqual([true, false, false, false, false, false, false, false]);
+    ]).toEqual([true, false, false, true, true, false, false, false, false]);
   });
 });

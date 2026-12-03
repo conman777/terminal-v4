@@ -40,6 +40,7 @@ const drag = (node, xs, { y = 100, release = true } = {}) => {
 };
 const FAR_LEFT = [250, 230, 180, 120, 70];
 const SHORT_LEFT = [250, 230, 190, 170];
+const PARTIAL_LEFT = [250, 230, 190, 150];
 const FAR_RIGHT = [40, 60, 120, 180, 220];
 
 const shell = id => document.querySelector(`[data-reorder-id="${id}"]`);
@@ -104,17 +105,32 @@ describe('swiping a drawer thread row', () => {
     await waitFor(() => expect(props.onUnpinSession).toHaveBeenCalledWith('a'));
   });
 
-  it('settles a settleable thread instead of archiving it, with Undo', async () => {
-    const { props } = await mount([thread('a', {}, { runtime: 'v4', threadLifecycle: settleable }), thread('b')]);
-    drag(target('a'), SHORT_LEFT);
-    await screen.findByRole('button', { name: 'Settle' });
-    fireEvent.click(screen.getByRole('button', { name: 'Settle' }));
-    await waitFor(() => expect(props.onUpdateThreadMetadata).toHaveBeenCalledWith('a', { settled: true }));
+  it('sends a thread Later from the held-open row, with a 5 second Undo', async () => {
+    const { props } = await mount([thread('ss-a', {}, { runtime: 'codex', threadLifecycle: settleable }), thread('b')]);
+    drag(target('ss-a'), PARTIAL_LEFT);
+    fireEvent.click(await screen.findByRole('button', { name: 'Later' }));
+    const menu = await screen.findByRole('menu', { name: 'Bring it back' });
+    expect(menu.className).toContain('threads-later-menu-touch');
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /In 3 hours/ }));
+    await waitFor(() => expect(props.onUpdateThreadMetadata).toHaveBeenCalledWith('ss-a', { snoozeForSeconds: 10800 }));
+    const toast = await screen.findByRole('status');
+    expect(toast).toHaveTextContent('Back later');
+    await act(async () => { fireEvent.click(within(toast).getByRole('button', { name: 'Undo' })); });
+    expect(props.onUpdateThreadMetadata).toHaveBeenLastCalledWith('ss-a', { wakeSnooze: true });
+  });
+
+  it('wraps up a thread the server allows instead of archiving it, with Undo', async () => {
+    const { props } = await mount([thread('ss-a', {}, { runtime: 'claude', threadLifecycle: settleable }), thread('b')]);
+    drag(target('ss-a'), PARTIAL_LEFT);
+    await screen.findByRole('button', { name: 'Wrap up' });
+    expect(screen.getByRole('button', { name: 'Later' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Wrap up' }));
+    await waitFor(() => expect(props.onUpdateThreadMetadata).toHaveBeenCalledWith('ss-a', { settled: true }));
     expect(props.onArchiveSession).not.toHaveBeenCalled();
     const toast = await screen.findByRole('status');
-    expect(toast).toHaveTextContent('Thread settled');
+    expect(toast).toHaveTextContent('Thread wrapped up');
     await act(async () => { fireEvent.click(within(toast).getByRole('button', { name: 'Undo' })); });
-    expect(props.onUpdateThreadMetadata).toHaveBeenLastCalledWith('a', { settled: false });
+    expect(props.onUpdateThreadMetadata).toHaveBeenLastCalledWith('ss-a', { settled: false });
   });
 
   it('springs a running thread back with "Stop the thread first"', async () => {
@@ -136,8 +152,7 @@ describe('swiping a drawer thread row', () => {
 
   it('unarchives an archived row on a swipe', async () => {
     const archived = thread('z', { archived: true });
-    const { props } = await mount([thread('a'), thread('b')], { archivedSessions: [archived] });
-    fireEvent.click(screen.getByRole('button', { name: /Archived threads/ }));
+    const { props } = await mount([thread('a'), thread('b')], { archivedSessions: [archived], activeSessionId: 'z' });
     const row = screen.getByRole('button', { name: 'Restore z' });
     drag(row, FAR_LEFT);
     await waitFor(() => expect(props.onUnarchiveSession).toHaveBeenCalledWith('z'));

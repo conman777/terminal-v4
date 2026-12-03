@@ -1,0 +1,85 @@
+/* The Shelf: one quiet line, one panel, one sheet. Flat, 1px borders, no glows. */
+.pro-sidebar.threads-sidebar .threads-list-region { position: relative; display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.pro-sidebar.threads-sidebar .threads-list-body { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+
+.pro-sidebar.threads-sidebar .threads-shelf-bar {
+  display: flex; flex-shrink: 0; align-items: center; gap: 7px; box-sizing: border-box; width: calc(100% - 16px); min-height: 32px; margin: 0 8px 4px; padding: 6px 8px;
+  border: 0; border-top: 1px solid var(--border-subtle); border-radius: 0; background: transparent; color: var(--text-muted); font: 12px var(--font-ui); text-align: left;
+}
+.pro-sidebar.threads-sidebar .threads-shelf-bar:hover, .pro-sidebar.threads-sidebar .threads-shelf-bar[aria-expanded=true] { color: var(--text-primary); }
+.threads-shelf-bar-label { flex: 0 0 auto; }
+.threads-shelf-bar-due { width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; background: var(--accent-primary); }
+.threads-shelf-bar-count { margin-left: auto; color: var(--text-muted); font: 11px var(--font-ui); font-variant-numeric: tabular-nums; }
+
+.threads-shelf-panel {
+  position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; min-height: 0;
+  background: var(--sidebar-bg, var(--bg-surface)); color: var(--text-primary); font: 13px var(--font-ui);
+}
+.threads-shelf-head {
+  display: flex; flex-shrink: 0; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; min-height: 36px; padding: 6px 16px;
+  border: 0; border-bottom: 1px solid var(--border-subtle); border-radius: 0; background: transparent; color: var(--text-primary); font: 600 12.5px var(--font-ui); text-align: left; cursor: pointer;
+}
+.threads-shelf-head span:first-child { color: var(--text-muted); font-weight: 400; }
+.threads-shelf-head:focus-visible, .shelf-section-head:focus-visible, .shelf-row-open:focus-visible, .shelf-row-action:focus-visible, .threads-shelf-bar:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
+.threads-shelf-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 4px 8px 12px; scrollbar-width: thin; scrollbar-color: var(--border-default) transparent; }
+
+.shelf-empty { margin: 0; padding: 14px 8px; color: var(--text-muted); font-size: 12.5px; }
+.shelf-error { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: 4px 0; padding: 6px 8px; border: 1px solid var(--border-default); border-radius: 8px; color: var(--error); font-size: 12px; line-height: 1.4; }
+.shelf-error button { border: 0; background: transparent; color: var(--text-primary); font: inherit; text-decoration: underline; cursor: pointer; }
+.shelf-section-head {
+  display: flex; align-items: center; gap: 7px; box-sizing: border-box; width: 100%; min-height: 30px; margin-top: 6px; padding: 4px 6px;
+  border: 0; border-radius: 6px; background: transparent; color: var(--text-secondary); font: 500 11.5px var(--font-ui); text-align: left; cursor: pointer;
+}
+.shelf-section-head:hover { background: var(--bg-hover); color: var(--text-primary); }
+.shelf-section-title { flex: 1; min-width: 0; color: var(--text-primary); font-weight: 600; }
+.shelf-section-count { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.shelf-chevron { display: inline-flex; color: var(--text-muted); transition: transform .12s ease; }
+.shelf-chevron.expanded { transform: rotate(90deg); }
+.shelf-list { display: grid; gap: 1px; margin: 0; padding: 0; list-style: none; }
+.shelf-row { display: flex; align-items: center; gap: 6px; min-width: 0; border-radius: 6px; }
+.shelf-row:hover { background: var(--bg-hover); }
+.shelf-row-open {
+  display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 32px; padding: 4px 6px; justify-content: center;
+  border: 0; border-radius: 6px; background: transparent; color: var(--text-primary); font: inherit; text-align: left; cursor: pointer;
+}
+.shelf-row-title { overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.shelf-row-meta { overflow: hidden; color: var(--text-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.shelf-time { flex: 0 0 auto; color: var(--text-secondary); font: 11px var(--font-ui); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.shelf-row-action {
+  flex: 0 0 auto; min-height: 24px; padding: 1px 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text-muted);
+  font: 11px var(--font-ui); white-space: nowrap; cursor: pointer;
+}
+.shelf-row:is(:hover, :focus-within) .shelf-row-action { border-color: var(--border-default); color: var(--text-secondary); }
+.shelf-row-action:hover { color: var(--text-primary); background: var(--bg-hover); }
+.shelf-row-action:disabled { cursor: default; opacity: .6; }
+
+/* Phone sheet: a bottom sheet over the drawer. Tap targets stay at 40px or more. */
+.threads-shelf-sheet-root { position: fixed; inset: 0; z-index: 1700; }
+.threads-shelf-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, .45); }
+.threads-shelf-sheet {
+  position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; box-sizing: border-box; max-height: min(78dvh, 640px);
+  padding-bottom: env(safe-area-inset-bottom, 0px); border: 1px solid var(--border-default); border-bottom: 0; border-radius: 14px 14px 0 0;
+  background: var(--bg-surface); color: var(--text-primary); font: 14px var(--font-ui);
+}
+.threads-shelf-sheet-top { flex-shrink: 0; touch-action: none; cursor: grab; }
+.threads-shelf-grab { width: 36px; height: 4px; margin: 8px auto 2px; border-radius: 99px; background: var(--border-default); }
+.threads-shelf-sheet-title { display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 0 8px 0 16px; font: 600 15px var(--font-ui); }
+.threads-shelf-sheet-close { min-width: 48px; min-height: 44px; border: 0; background: transparent; color: var(--text-secondary); font: 13px var(--font-ui); cursor: pointer; }
+.threads-shelf-sheet .shelf-section-head { min-height: 44px; margin-top: 2px; font-size: 12.5px; }
+.threads-shelf-sheet .shelf-row-open { min-height: 44px; }
+.threads-shelf-sheet .shelf-row-title { font-size: 14px; }
+.threads-shelf-sheet .shelf-row-meta { font-size: 12px; }
+.threads-shelf-sheet .shelf-row-action { min-width: 72px; min-height: 40px; border-color: var(--border-default); font-size: 12.5px; }
+.threads-shelf-sheet .shelf-time { font-size: 12px; }
+@media (prefers-reduced-motion: reduce) { .shelf-chevron { transition: none; } }
+
+/* Phone drawer: the Shelf line closes the Threads section. */
+.mobile-drawer-modern.mobile-ui .threads-shelf-bar {
+  display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; min-height: 44px; margin-top: 6px; padding: 8px 10px;
+  border: 0; border-top: 1px solid var(--border-subtle); border-radius: 0; background: transparent; color: var(--text-secondary); font: 13px var(--font-ui); text-align: left; cursor: pointer;
+}
+.mobile-drawer-modern.mobile-ui .threads-shelf-bar:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
+.mobile-drawer-modern.mobile-ui .threads-shelf-bar-count { font-size: 12px; }
+
+/* A muted tag for a shelved thread that is showing in the list. */
+.threads-shelf-tag { flex: 0 0 auto; margin-right: 6px; padding: 0 6px; border: 1px solid var(--border-default); border-radius: 99px; color: var(--text-muted); font: 10.5px/16px var(--font-ui); white-space: nowrap; }

@@ -7,6 +7,9 @@ const AXIS_RATIO = 1.5;
 const COMMIT_FRACTION = 0.5;
 const OPEN_FRACTION = 0.4;
 const FLICK_VELOCITY = 0.8;
+const PAIR_COMMIT_MARGIN = 28;
+const PAIR_MAX_ROW_FRACTION = 0.62;
+const NARROW_HOLD = 150;
 const BACK_VELOCITY = 0.5;
 const RESISTANCE = 0.35;
 const SPRING = 'transform 200ms cubic-bezier(.2,.8,.2,1)';
@@ -31,22 +34,33 @@ export function isSidewaysDrag(dx, dy) {
   return Math.abs(dx) > AXIS_RATIO * Math.abs(dy);
 }
 
-export function rubberBand(offset, width) {
+// A single button commits at half the row. Two held-open buttons would be reached before that on a narrow row,
+// so a full swipe there must go clearly past them. On a narrow row the pair is also held at most 62% of the row wide.
+export function holdWidth(rowWidth, wanted) {
+  return wanted > ACTION_WIDTH ? Math.min(wanted, Math.max(ACTION_WIDTH, Math.round(rowWidth * PAIR_MAX_ROW_FRACTION))) : wanted;
+}
+
+export function commitThreshold(width, actionWidth = ACTION_WIDTH) {
+  const half = width * COMMIT_FRACTION;
+  return actionWidth > ACTION_WIDTH ? Math.max(half, actionWidth + PAIR_COMMIT_MARGIN) : half;
+}
+
+export function rubberBand(offset, width, threshold = width * COMMIT_FRACTION) {
   const magnitude = Math.abs(offset);
-  const threshold = width * COMMIT_FRACTION;
   if (magnitude <= threshold) return offset;
   const banded = Math.min(width, threshold + (magnitude - threshold) * RESISTANCE);
   return Math.sign(offset) * banded;
 }
 
-export function resolveRelease({ offset, width, velocity = 0 }) {
+export function resolveRelease({ offset, width, velocity = 0, actionWidth = ACTION_WIDTH }) {
   const side = offset < 0 ? 'end' : 'start';
   const magnitude = Math.abs(offset);
   const toward = offset < 0 ? -velocity : velocity;
-  if (magnitude >= width * COMMIT_FRACTION) return { outcome: 'commit', side };
-  if (magnitude >= ACTION_WIDTH && toward >= FLICK_VELOCITY) return { outcome: 'commit', side };
+  const flickAt = actionWidth > ACTION_WIDTH ? actionWidth + 40 : ACTION_WIDTH;
+  if (magnitude >= commitThreshold(width, actionWidth)) return { outcome: 'commit', side };
+  if (magnitude >= flickAt && toward >= FLICK_VELOCITY) return { outcome: 'commit', side };
   if (toward <= -BACK_VELOCITY) return { outcome: 'close', side: null };
-  if (magnitude >= ACTION_WIDTH * OPEN_FRACTION) return { outcome: 'open', side };
+  if (magnitude >= actionWidth * OPEN_FRACTION) return { outcome: 'open', side };
   return { outcome: 'close', side: null };
 }
 
@@ -82,22 +96,23 @@ function releaseOpenRow(close) {
 }
 
 const translate = offset => (offset ? `translate3d(${offset}px,0,0)` : '');
-const sideOffset = side => (side === 'end' ? -ACTION_WIDTH : side === 'start' ? ACTION_WIDTH : 0);
 
-export function useSwipeRow({ enabled = true, mouse = false, canEnd = true, canStart = true, endBlocked = false, resetKey = '', onCommit, onBlocked, onSwipeStart }) {
+export function useSwipeRow({ enabled = true, mouse = false, canEnd = true, canStart = true, endBlocked = false, endWidth = ACTION_WIDTH, resetKey = '', onCommit, onBlocked, onSwipeStart }) {
   const shellRef = useRef(null);
   const [phase, setPhase] = useState('idle');
   const [shake, setShake] = useState(false);
   const [armed, setArmed] = useState(false);
   const [side, setSide] = useState(null);
   const live = useRef({});
-  live.current = { enabled, mouse, canEnd, canStart, endBlocked, onCommit, onBlocked, onSwipeStart, phase };
+  live.current = { enabled, mouse, canEnd, canStart, endBlocked, endWidth, onCommit, onBlocked, onSwipeStart, phase };
   const closeRef = useRef(null);
   const stableClose = useRef(null);
   if (!stableClose.current) stableClose.current = () => closeRef.current?.();
   const g = useRef({ gesture: null, rest: null, offset: 0, width: FALLBACK_WIDTH, timers: new Set(), swallowClick: 0, armed: false, engaged: false }).current;
 
   const rowOf = () => shellRef.current?.firstElementChild || null;
+  const widthOf = side => (side === 'end' ? g.hold ?? live.current.endWidth : ACTION_WIDTH);
+  const sideOffset = side => (side === 'end' ? -widthOf('end') : side === 'start' ? ACTION_WIDTH : 0);
   const later = (fn, ms) => {
     const id = setTimeout(() => { g.timers.delete(id); fn(); }, ms);
     g.timers.add(id);
@@ -177,7 +192,7 @@ export function useSwipeRow({ enabled = true, mouse = false, canEnd = true, canS
     later(() => setShake(false), SHAKE_MS);
   };
 
-  const leave = side => {
+  const leave = (side, commit) => {
     const shell = shellRef.current;
     const row = rowOf();
     const reduced = prefersReducedMotion();
@@ -189,7 +204,7 @@ export function useSwipeRow({ enabled = true, mouse = false, canEnd = true, canS
     setPhase('leaving');
     const run = async () => {
       let ok = true;
-      try { ok = (await live.current.onCommit?.(side)) !== false; } catch { ok = false; }
+      try { ok = (await (commit || live.current.onCommit)?.(side)) !== false; } catch { ok = false; }
       if (!ok) restore();
     };
     if (reduced || !shell || !row) {
@@ -228,7 +243,7 @@ export function useSwipeRow({ enabled = true, mouse = false, canEnd = true, canS
 
   const finishRelease = (offset, velocity) => {
     const { canEnd: end, canStart: start, endBlocked: blocked } = live.current;
-    const decision = resolveRelease({ offset, width: g.width, velocity });
+    const decision = resolveRelease({ offset, width: g.width, velocity, actionWidth: widthOf(offset < 0 ? 'end' : 'start') });
     const allowed = decision.side === 'end' ? end : decision.side === 'start' ? start : true;
     if (!allowed || decision.outcome === 'close') { settleTo(null); return; }
     if (decision.outcome === 'open') { settleTo(decision.side); return; }
@@ -241,20 +256,23 @@ export function useSwipeRow({ enabled = true, mouse = false, canEnd = true, canS
     leave(decision.side);
   };
 
-  const activate = side => {
+  // `commit` replaces onCommit for this one leave, so a button can run a different action than a full swipe.
+  // That other action is not the blocked end action, so it ignores `endBlocked`.
+  const activate = (side, commit) => {
     if (live.current.phase === 'leaving') return;
-    if (side === 'end' && live.current.endBlocked) { settleTo(null); flashBlocked(); return; }
+    if (side === 'end' && !commit && live.current.endBlocked) { settleTo(null); flashBlocked(); return; }
     if (side === 'start') { settleTo(null); live.current.onCommit?.('start'); return; }
-    leave(side);
+    leave(side, commit);
   };
 
   const follow = raw => {
     const { canEnd: end, canStart: start } = live.current;
     const allowed = raw < 0 ? end : start;
-    const shown = allowed ? rubberBand(raw, g.width) : Math.sign(raw) * Math.min(14, Math.abs(raw) * 0.2);
+    const threshold = commitThreshold(g.width, widthOf(raw < 0 ? 'end' : 'start'));
+    const shown = allowed ? rubberBand(raw, g.width, threshold) : Math.sign(raw) * Math.min(14, Math.abs(raw) * 0.2);
     paint(shown, false);
     setSide(raw < 0 ? 'end' : 'start');
-    setArmedFlag(allowed && Math.abs(raw) >= g.width * COMMIT_FRACTION);
+    setArmedFlag(allowed && Math.abs(raw) >= threshold);
     return shown;
   };
 
@@ -262,6 +280,10 @@ export function useSwipeRow({ enabled = true, mouse = false, canEnd = true, canS
     const shell = shellRef.current;
     const row = rowOf();
     g.width = shell?.getBoundingClientRect().width || shell?.offsetWidth || FALLBACK_WIDTH;
+    const hold = holdWidth(g.width, live.current.endWidth);
+    g.hold = hold;
+    shell?.style.setProperty('--swipe-hold', `${hold}px`);
+    if (shell) shell.dataset.narrow = hold < NARROW_HOLD && live.current.endWidth > ACTION_WIDTH ? 'true' : '';
     cancelSettle();
     g.tapOnOpenUntil = 0;
     g.base = sideOffset(g.rest);
@@ -405,7 +427,10 @@ export function useSwipeRow({ enabled = true, mouse = false, canEnd = true, canS
 
     const onDocumentPointerDown = event => {
       if (live.current.phase !== 'open') return;
-      if (!shell.contains(event.target)) { closeRef.current(); return; }
+      if (!shell.contains(event.target)) {
+        if (!event.target.closest?.('[data-swipe-keepopen]')) closeRef.current();
+        return;
+      }
       if (!event.target.closest?.('.threads-swipe-action')) g.tapOnOpenUntil = Date.now() + 600;
     };
 

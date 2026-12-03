@@ -8,7 +8,8 @@ import { isStructuredSessionId } from '../utils/structuredSessions';
 import { useThreadLinkCopy } from '../hooks/useThreadLinkCopy';
 import { captureAuthScope, isAuthScopeCurrent, subscribeAuth } from '../utils/auth';
 import { getEnvironmentSignal, subscribeEnvironment } from '../utils/remoteEnvironments';
-import { promptCustomSnoozeSeconds, settlementUnavailableReason, snoozeChoices } from '../utils/snoozeChoices';
+import { settlementUnavailableReason } from '../utils/snoozeChoices';
+import LaterMenu from './LaterMenu';
 import './MobileUI.css';
 
 const EDGE_SWIPE_ZONE_PX = 28;
@@ -196,6 +197,7 @@ export function MobileHeader({
   useEffect(() => { resetLinkCopy(); }, [activeSessionId, resetLinkCopy]);
   const [snoozeFeedback, setSnoozeFeedback] = useState(null);
   const [snoozePending, setSnoozePending] = useState(false);
+  const [laterAnchor, setLaterAnchor] = useState(null);
   const snoozeRequestRef = useRef(null);
   const snoozeScopeRef = useRef(null);
   const overflowId = useId();
@@ -419,27 +421,16 @@ export function MobileHeader({
       await onUpdateThreadMetadata(sessionId, snoozed ? { wakeSnooze: true } : { snoozeForSeconds: seconds });
       if (snoozeRequestRef.current === request && snoozeScopeRef.current === scope && !request.environment.aborted && isAuthScopeCurrent(request.auth)) setSnoozeFeedback(null);
     } catch (failure) {
-      if (snoozeRequestRef.current === request && snoozeScopeRef.current === scope && !request.environment.aborted && isAuthScopeCurrent(request.auth)) setSnoozeFeedback({ sessionId, snoozed, seconds, error: `Could not ${snoozed ? 'wake' : 'snooze'} thread. ${failure?.message || 'Try again.'}` });
+      if (snoozeRequestRef.current === request && snoozeScopeRef.current === scope && !request.environment.aborted && isAuthScopeCurrent(request.auth)) setSnoozeFeedback({ sessionId, snoozed, seconds, error: `Could not ${snoozed ? 'bring back' : 'send to Later'} thread. ${failure?.message || 'Try again.'}` });
     } finally {
       if (snoozeRequestRef.current === request) { snoozeRequestRef.current = null; setSnoozePending(false); }
     }
   };
 
-  const handleCustomSnoozeFromMenu = sessionId => {
-    let seconds;
-    try {
-      seconds = promptCustomSnoozeSeconds();
-    } catch (failure) {
-      setSnoozeFeedback({ sessionId, snoozed: false, error: `Could not snooze thread. ${failure.message}` });
-      return;
-    }
-    if (seconds !== null) handleSnoozeFromMenu(sessionId, false, seconds);
-  };
-
   const handleSettlementFromMenu = async (sessionId, settled) => {
     const lifecycle = activeVisibleSession?.threadLifecycle;
     if (snoozeRequestRef.current || !onUpdateThreadMetadata || activeVisibleSession?.id !== sessionId
-      || activeVisibleSession.runtime !== 'v4' || activeVisibleSession.thread?.archived
+      || activeVisibleSession.thread?.archived
       || lifecycle?.settlementSupported !== true || lifecycle.requiresAttention !== false
       || Boolean(lifecycle.settled) !== settled || (!settled && lifecycle.canSettle !== true)
       || isPreviewView || showDrawer) return;
@@ -452,7 +443,7 @@ export function MobileHeader({
       await onUpdateThreadMetadata(sessionId, { settled: !settled });
       if (snoozeRequestRef.current === request && snoozeScopeRef.current === scope && !request.environment.aborted && isAuthScopeCurrent(request.auth)) setSnoozeFeedback(null);
     } catch (failure) {
-      if (snoozeRequestRef.current === request && snoozeScopeRef.current === scope && !request.environment.aborted && isAuthScopeCurrent(request.auth)) setSnoozeFeedback({ sessionId, kind: 'settlement', settled, error: `Could not ${settled ? 'un-settle' : 'settle'} thread. ${failure?.message || 'Try again.'}` });
+      if (snoozeRequestRef.current === request && snoozeScopeRef.current === scope && !request.environment.aborted && isAuthScopeCurrent(request.auth)) setSnoozeFeedback({ sessionId, kind: 'settlement', settled, error: `Could not ${settled ? 'bring back' : 'wrap up'} thread. ${failure?.message || 'Try again.'}` });
     } finally {
       if (snoozeRequestRef.current === request) { snoozeRequestRef.current = null; setSnoozePending(false); }
     }
@@ -615,31 +606,23 @@ export function MobileHeader({
     activeVisibleSession && isStructuredSessionId(activeVisibleSession.id) && !activeVisibleSession.thread?.archived && !isPreviewView
       && onUpdateThreadMetadata && activeVisibleSession.threadLifecycle?.supported === true
       && (activeVisibleSession.threadLifecycle.snoozed || !activeVisibleSession.threadLifecycle.requiresAttention) ? {
-      label: activeVisibleSession.threadLifecycle.snoozed ? 'Wake thread' : 'Snooze for one hour',
+      label: activeVisibleSession.threadLifecycle.snoozed ? 'Bring back' : 'Later…',
       disabled: snoozePending,
-      onClick: () => handleSnoozeFromMenu(activeVisibleSession.id, Boolean(activeVisibleSession.threadLifecycle.snoozed)),
+      onClick: () => (activeVisibleSession.threadLifecycle.snoozed
+        ? handleSnoozeFromMenu(activeVisibleSession.id, true)
+        : setLaterAnchor({ x: Math.max(8, window.innerWidth - 236), y: 56 })),
     } : null,
-    ...(activeVisibleSession && isStructuredSessionId(activeVisibleSession.id) && !activeVisibleSession.thread?.archived && !isPreviewView
-      && onUpdateThreadMetadata && activeVisibleSession.threadLifecycle?.supported === true && !activeVisibleSession.threadLifecycle.snoozed
-      && !activeVisibleSession.threadLifecycle.requiresAttention ? [
-      ...snoozeChoices().slice(1).map(choice => ({
-        label: choice.label,
-        disabled: snoozePending,
-        onClick: () => handleSnoozeFromMenu(activeVisibleSession.id, false, choice.seconds),
-      })),
-      { label: 'Snooze for custom time…', disabled: snoozePending, onClick: () => handleCustomSnoozeFromMenu(activeVisibleSession.id) },
-    ] : []),
-    activeVisibleSession?.runtime === 'v4' && !activeVisibleSession.thread?.archived && !isPreviewView
+    activeVisibleSession && !activeVisibleSession.thread?.archived && !isPreviewView
       && onUpdateThreadMetadata && activeVisibleSession.threadLifecycle?.settlementSupported === true
       && activeVisibleSession.threadLifecycle.requiresAttention === false
       && (activeVisibleSession.threadLifecycle.settled || activeVisibleSession.threadLifecycle.canSettle === true) ? {
-      label: activeVisibleSession.threadLifecycle.settled ? 'Un-settle thread' : 'Settle thread',
+      label: activeVisibleSession.threadLifecycle.settled ? 'Bring back' : 'Wrap up',
       disabled: snoozePending,
       onClick: () => handleSettlementFromMenu(activeVisibleSession.id, Boolean(activeVisibleSession.threadLifecycle.settled)),
     } : null,
     activeVisibleSession && !activeVisibleSession.thread?.archived && !isPreviewView && activeVisibleSession.threadLifecycle?.requiresAttention !== true
       && settlementUnavailableReason(activeVisibleSession) ? {
-      label: 'Settling unavailable',
+      label: 'Wrap up unavailable',
       disabled: true,
       description: settlementUnavailableReason(activeVisibleSession),
     } : null,
@@ -832,15 +815,18 @@ export function MobileHeader({
           </div>
         )}
         {snoozeFeedback && snoozeFeedback.sessionId === activeVisibleSession?.id && !isPreviewView && !showDrawer && (
-          <div className="mobile-header-close-feedback" role="group" aria-label={snoozeFeedback.kind === 'settlement' ? 'Thread settlement status' : 'Thread snooze status'} aria-busy={snoozePending}>
+          <div className="mobile-header-close-feedback" role="group" aria-label={snoozeFeedback.kind === 'settlement' ? 'Thread wrap-up status' : 'Thread Later status'} aria-busy={snoozePending}>
             {snoozeFeedback.error ? <>
               <p role="alert">{snoozeFeedback.error}</p>
-              <button type="button" aria-label={snoozeFeedback.kind === 'settlement' ? 'Retry settlement change' : 'Retry snooze change'} onClick={() => snoozeFeedback.kind === 'settlement' ? handleSettlementFromMenu(snoozeFeedback.sessionId, snoozeFeedback.settled) : snoozeFeedback.snoozed || snoozeFeedback.seconds ? handleSnoozeFromMenu(snoozeFeedback.sessionId, snoozeFeedback.snoozed, snoozeFeedback.seconds) : handleCustomSnoozeFromMenu(snoozeFeedback.sessionId)}>Retry</button>
-              <button type="button" aria-label={snoozeFeedback.kind === 'settlement' ? 'Dismiss settlement error' : 'Dismiss snooze error'} onClick={() => setSnoozeFeedback(null)}>Dismiss</button>
-            </> : <p role="status">{snoozeFeedback.kind === 'settlement' ? (snoozeFeedback.settled ? 'Un-settling' : 'Settling') : (snoozeFeedback.snoozed ? 'Waking' : 'Snoozing')} thread…</p>}
+              <button type="button" aria-label={snoozeFeedback.kind === 'settlement' ? 'Retry wrap-up change' : 'Retry Later change'} onClick={() => snoozeFeedback.kind === 'settlement' ? handleSettlementFromMenu(snoozeFeedback.sessionId, snoozeFeedback.settled) : handleSnoozeFromMenu(snoozeFeedback.sessionId, snoozeFeedback.snoozed, snoozeFeedback.seconds)}>Retry</button>
+              <button type="button" aria-label={snoozeFeedback.kind === 'settlement' ? 'Dismiss wrap-up error' : 'Dismiss Later error'} onClick={() => setSnoozeFeedback(null)}>Dismiss</button>
+            </> : <p role="status">{snoozeFeedback.kind === 'settlement' ? (snoozeFeedback.settled ? 'Bringing back' : 'Wrapping up') : (snoozeFeedback.snoozed ? 'Bringing back' : 'Sending to Later')} thread…</p>}
           </div>
         )}
       </header>
+
+      {laterAnchor && <LaterMenu anchor={laterAnchor} touch onClose={() => setLaterAnchor(null)}
+        onChoose={seconds => { setLaterAnchor(null); handleSnoozeFromMenu(activeVisibleSession?.id, false, seconds); }} />}
 
       {renameIsCurrent && <MobileThreadRenameDialog sessionId={renameTarget.sessionId} initialTitle={renameTarget.title} pending={renamePending} onSave={handleSaveRename} onClose={closeRename} />}
 

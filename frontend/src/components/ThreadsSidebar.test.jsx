@@ -165,20 +165,19 @@ describe('ThreadsSidebar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Working (2)' }));
     expect(screen.getByRole('button', { name: 'Select Current work' })).toBeVisible();
   });
-  it('shows only confirmed idle threads in a collapsible Settled shelf', () => {
+  it('moves wrapped-up threads onto the Shelf and keeps everything else in the list', () => {
     const lifecycle = { supported: true, settlementSupported: true, settled: true, requiresAttention: false, snoozed: false };
-    const done = buildSession('ss-done', 'Finished work', { runtime: 'v4', status: 'completed', threadLifecycle: lifecycle });
-    const pending = buildSession('ss-pending', 'Needs a response', { runtime: 'v4', status: 'completed', threadLifecycle: { ...lifecycle, requiresAttention: true } });
-    const props = buildProps({ sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [done, pending] }], pinnedSessions: [], archivedSessions: [] });
+    const done = buildSession('ss-done', 'Finished work', { runtime: 'claude', status: 'completed', threadLifecycle: lifecycle });
+    const pending = buildSession('ss-pending', 'Needs a response', { runtime: 'claude', status: 'completed', threadLifecycle: { ...lifecycle, requiresAttention: true } });
+    const props = buildProps({ activeSessionId: null, sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [done, pending] }], pinnedSessions: [], archivedSessions: [] });
     const view = render(<ThreadsSidebar {...props} />);
-    const settledToggle = screen.getByRole('button', { name: 'Settled (1)' });
-    expect(settledToggle).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(settledToggle);
-    expect(screen.getByRole('region', { name: 'Settled threads' })).toHaveTextContent('Finished work');
+    expect(screen.queryByRole('button', { name: 'Select Finished work' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Settled threads' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Select Needs a response' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Shelf, 1 thread' })).toBeVisible();
     const awakened = { ...done, threadLifecycle: { ...lifecycle, settled: false } };
     view.rerender(<ThreadsSidebar {...props} sessionsGroupedByProject={[{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [awakened, pending] }]} />);
-    expect(screen.queryByRole('region', { name: 'Settled threads' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Shelf,/ })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Select Finished work' })).toBeVisible();
   });
   it('auto-expands Settled when the active thread settles and preserves focus', () => {
@@ -200,24 +199,22 @@ describe('ThreadsSidebar', () => {
     expect(screen.queryByRole('region', { name: 'Settled threads' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Select Stale work' })).toBeVisible();
   });
-  it('keeps snoozed threads in a collapsible shelf and returns attention threads to the main list', () => {
-    const snoozed = buildSession('ss-a', 'Snoozed work', { threadLifecycle: { supported: true, snoozed: true, requiresAttention: false } });
-    const props = buildProps({ sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [snoozed] }], pinnedSessions: [], archivedSessions: [] });
+  it('moves Back later threads onto the Shelf and returns attention threads to the main list', () => {
+    const snoozed = buildSession('ss-a', 'Snoozed work', { threadLifecycle: { supported: true, snoozed: true, requiresAttention: false, snoozedUntilMs: Date.now() + 7200000 } });
+    const props = buildProps({ activeSessionId: null, sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [snoozed] }], pinnedSessions: [], archivedSessions: [] });
     const view = render(<ThreadsSidebar {...props} />);
-    const snoozedToggle = screen.getByRole('button', { name: 'Snoozed (1)' });
-    expect(snoozedToggle).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(snoozedToggle);
-    expect(screen.getByRole('region', { name: 'Snoozed threads' })).toHaveTextContent('Snoozed work');
-    view.rerender(<ThreadsSidebar {...props} sessionsGroupedByProject={[{ ...props.sessionsGroupedByProject[0], sessions: [{ ...snoozed, threadLifecycle: { supported: true, snoozed: false, requiresAttention: true } }] }]} />);
+    expect(screen.queryByRole('button', { name: 'Select Snoozed work' })).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Snoozed threads' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Shelf, 1 thread' })).toBeVisible();
+    view.rerender(<ThreadsSidebar {...props} sessionsGroupedByProject={[{ ...props.sessionsGroupedByProject[0], sessions: [{ ...snoozed, threadLifecycle: { supported: true, snoozed: false, requiresAttention: true } }] }]} />);
     expect(screen.getByRole('button', { name: 'Select Snoozed work' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: /^Shelf,/ })).not.toBeInTheDocument();
   });
-  it('names the app on rows in a shelf, and leaves that to the card heading for rows inside a card', () => {
-    const snoozed = buildSession('ss-a', 'Snoozed work', { threadLifecycle: { supported: true, snoozed: true, requiresAttention: false } });
-    const props = buildProps({ sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [snoozed, buildSession('plain', 'Plain work')] }], pinnedSessions: [], archivedSessions: [] });
+  it('names the app on rows shown outside a card, and leaves that to the card heading inside one', () => {
+    const snoozed = buildSession('ss-a', 'Snoozed work', { threadLifecycle: { supported: true, snoozed: true, requiresAttention: false, snoozedUntilMs: Date.now() + 7200000 } });
+    const props = buildProps({ activeSessionId: 'ss-a', sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [snoozed, buildSession('plain', 'Plain work')] }], pinnedSessions: [], archivedSessions: [] });
     render(<ThreadsSidebar {...props} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Snoozed (1)' }));
-    const shelfRow = screen.getByRole('region', { name: 'Snoozed threads' }).querySelector('.threads-card-foot');
+    const shelfRow = screen.getByRole('region', { name: 'Open thread on the Shelf' }).querySelector('.threads-card-foot');
     const cardRow = document.querySelector('.app-card .threads-card-foot');
     expect([shelfRow.querySelector('.threads-card-project').textContent, shelfRow.querySelector('.app-machine'), cardRow.querySelector('.threads-card-project'), cardRow.querySelector('.app-machine').textContent]).toEqual(['Project', null, null, homeDeviceName()]);
   });
@@ -230,10 +227,10 @@ describe('ThreadsSidebar', () => {
     expect(screen.getByRole('button', { name: 'Select Snoozed work' })).toHaveFocus();
   });
   it('does not wake a snoozed running thread merely because it has unread output', () => {
-    const session = buildSession('ss-a', 'Snoozed work', { threadLifecycle: { supported: true, snoozed: true, requiresAttention: false } });
-    render(<ThreadsSidebar {...buildProps({ sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [session] }], pinnedSessions: [], archivedSessions: [], sessionActivity: { 'ss-a': { isBusy: true, needsAttention: true } } })} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Snoozed (1)' }));
-    expect(screen.getByRole('region', { name: 'Snoozed threads' })).toHaveTextContent('Snoozed work');
+    const session = buildSession('ss-a', 'Snoozed work', { threadLifecycle: { supported: true, snoozed: true, requiresAttention: false, snoozedUntilMs: Date.now() + 7200000 } });
+    render(<ThreadsSidebar {...buildProps({ activeSessionId: null, sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [session] }], pinnedSessions: [], archivedSessions: [], sessionActivity: { 'ss-a': { isBusy: true, needsAttention: true } } })} />);
+    expect(screen.queryByRole('button', { name: 'Select Snoozed work' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Shelf, 1 thread' })).toBeVisible();
   });
   it('does not present a failed session inventory as an empty thread list', () => {
     const props = buildProps({ sessionsGroupedByProject: [], pinnedSessions: [], archivedSessions: [], sessionLoadError: true });
@@ -442,23 +439,27 @@ describe('ThreadsSidebar', () => {
     expect(screen.getByRole('button', { name: 'Show threads' })).toBeInTheDocument();
   });
 
-  it('exposes Archived as a disclosure that opens with Enter and closes with Space', async () => {
+  it('keeps archived threads off the list and on the Shelf, where Archived folds with Enter and Space', async () => {
     const user = userEvent.setup();
-    const props = buildProps();
+    const props = buildProps({ activeSessionId: null });
     render(<ThreadsSidebar {...props} />);
-    const disclosure = screen.getByRole('button', { name: 'Archived (1)' });
-
-    expect(disclosure).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByRole('button', { name: 'Select Archived work' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Shelf, 1 thread' }));
+    const disclosure = screen.getByRole('button', { name: 'Archived (1)' });
+    expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('button', { name: 'Open Archived work' })).not.toBeInTheDocument();
     disclosure.focus();
     await user.keyboard('{Enter}');
     expect(disclosure).toHaveAttribute('aria-expanded', 'true');
-    await user.click(screen.getByRole('button', { name: 'Select Archived work' }));
+    await user.click(screen.getByRole('button', { name: 'Open Archived work' }));
     expect(props.onSelectSession.mock.calls).toEqual([['session-4']]);
-    disclosure.focus();
+    expect(screen.queryByRole('region', { name: 'Shelf' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Shelf, 1 thread' }));
+    const again = screen.getByRole('button', { name: 'Archived (1)' });
+    again.focus();
     await user.keyboard(' ');
-    expect(disclosure).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByRole('button', { name: 'Select Archived work' })).not.toBeInTheDocument();
+    expect(again).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('button', { name: 'Open Archived work' })).not.toBeInTheDocument();
   });
 
   it('keeps named collapsed controls reachable by Tab and activates them with Enter', async () => {

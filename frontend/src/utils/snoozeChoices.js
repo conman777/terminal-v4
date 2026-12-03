@@ -1,36 +1,68 @@
 export const SNOOZE_MIN_SECONDS = 60;
 export const SNOOZE_MAX_SECONDS = 2592000;
 const MAX_TIMER_MS = 2147483647;
-const RANGE_MESSAGE = 'Enter a snooze between 1 minute and 30 days, such as 90m, 2h or 3d.';
+const RANGE_MESSAGE = 'Pick a time between 1 minute and 30 days from now.';
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+export const EVENING_CUTOFF_HOUR = 17;
 
-export function snoozeChoices(now = new Date()) {
-  const morning = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0, 0);
-  return [
-    { id: '1h', label: 'Snooze for one hour', seconds: 3600 },
-    { id: '4h', label: 'Snooze for 4 hours', seconds: 14400 },
-    { id: 'tomorrow', label: 'Snooze until tomorrow morning', seconds: Math.round((morning - now) / 1000) },
-  ];
+const pad = value => String(value).padStart(2, '0');
+
+export function clockLabel(date, now = new Date()) {
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const sameDay = date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+  return sameDay ? time : `${WEEKDAYS[date.getDay()]} ${time}`;
 }
 
-export function parseCustomSnooze(text) {
-  const match = /^(\d+(?:\.\d+)?)\s*([mhd]?)$/i.exec(String(text ?? '').trim());
+// The "Later" menu. `at` is when the thread comes back; the seconds are measured again when a choice is clicked.
+export function laterChoices(now = new Date()) {
+  const dayAt = (days, hour) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, hour, 0, 0, 0);
+  const tomorrow = dayAt(1, 9);
+  const daysToMonday = (8 - now.getDay()) % 7 || 7;
+  const nextWeek = dayAt(daysToMonday, 9);
+  const choices = [
+    { id: '1h', label: 'In 1 hour', seconds: 3600, at: new Date(now.getTime() + 3600 * 1000) },
+    { id: '3h', label: 'In 3 hours', seconds: 3 * 3600, at: new Date(now.getTime() + 3 * 3600 * 1000) },
+    ...(now.getHours() < EVENING_CUTOFF_HOUR ? [{ id: 'evening', label: 'This evening', at: dayAt(0, 18) }] : []),
+    { id: 'tomorrow', label: 'Tomorrow morning', at: tomorrow },
+    ...(nextWeek.getTime() === tomorrow.getTime() ? [] : [{ id: 'next-week', label: 'Next week', at: nextWeek }]),
+  ];
+  return choices.map(choice => ({ ...choice, detail: clockLabel(choice.at, now) }));
+}
+
+export function secondsUntil(date, now = Date.now()) {
+  return Math.round((date.getTime() - now) / 1000);
+}
+
+// "In 1 hour" is an hour from the click, however long the menu was open; clock-time choices are measured to their time.
+export function laterSeconds(choice, now = Date.now()) {
+  return choice.seconds ?? Math.max(SNOOZE_MIN_SECONDS, secondsUntil(choice.at, now));
+}
+
+export function toLocalInputValue(date) {
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function pickedTimeBounds(now = new Date()) {
+  return {
+    min: toLocalInputValue(new Date(now.getTime() + SNOOZE_MIN_SECONDS * 1000)),
+    max: toLocalInputValue(new Date(now.getTime() + SNOOZE_MAX_SECONDS * 1000)),
+  };
+}
+
+// `value` comes from <input type="datetime-local">, which is local time.
+export function parsePickedTime(value, now = Date.now()) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(String(value ?? ''));
   if (!match) throw new Error(RANGE_MESSAGE);
-  const unit = { m: 60, h: 3600, d: 86400 }[match[2].toLowerCase() || 'h'];
-  const seconds = Math.round(Number(match[1]) * unit);
+  const [year, month, day, hour, minute] = match.slice(1).map(Number);
+  const seconds = secondsUntil(new Date(year, month - 1, day, hour, minute, 0, 0), now);
   if (!Number.isSafeInteger(seconds) || seconds < SNOOZE_MIN_SECONDS || seconds > SNOOZE_MAX_SECONDS) throw new Error(RANGE_MESSAGE);
   return seconds;
-}
-
-export function promptCustomSnoozeSeconds() {
-  const answer = window.prompt('Snooze for how long? Use minutes, hours or days (for example 90m, 2h, 3d). Bare numbers are hours.', '2h');
-  return answer === null ? null : parseCustomSnooze(answer);
 }
 
 export function settlementUnavailableReason(session) {
   const lifecycle = session?.threadLifecycle;
   if (typeof session?.id !== 'string') return null;
-  if (!session.id.startsWith('ss-')) return 'Terminal sessions cannot be settled: Terminal V4 cannot verify their running processes.';
-  if (session.runtime !== 'v4') return 'Claude and Codex sessions cannot be settled: Terminal V4 cannot verify their approvals, queued work or running commands.';
+  if (!session.id.startsWith('ss-')) return 'Terminal sessions cannot be wrapped up: Terminal V4 cannot verify their running processes.';
   if (lifecycle?.settlementSupported === false) return lifecycle.settlementUnavailableReason || 'Queued work or background commands cannot be verified for this thread right now.';
   return null;
 }

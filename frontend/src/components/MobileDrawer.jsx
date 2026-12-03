@@ -24,6 +24,8 @@ import { IdeasBulbIcon } from './OrchestraIdeasButton';
 import { HistoryNoticeLine } from './HistoryNoticeLine';
 import MobileSwipeRow from './MobileSwipeRow';
 import ThreadNotice from './ThreadNotice';
+import { MobileShelfSheet, ThreadsShelfBar } from './ThreadsShelf';
+import { useThreadShelf } from '../hooks/useThreadShelf';
 
 function formatRelativeTime(timestamp) {
   if (!timestamp) return null;
@@ -245,8 +247,8 @@ export function MobileDrawer({
   const [restoreError, setRestoreError] = useState(null);
   const [notice, setNotice] = useState(null);
   const dismissNotice = useCallback(() => setNotice(null), []);
-  const [archivedExpanded, setArchivedExpanded] = useState(false);
-  const [searchArchivedExpanded, setSearchArchivedExpanded] = useState(true);
+  const [shelfSheetOpen, setShelfSheetOpen] = useState(false);
+  const shelfLineRef = useRef(null);
   const overlayRef = useRef(null);
   const moreButtonRef = useRef(null);
   const moreTrayId = useId();
@@ -257,7 +259,6 @@ export function MobileDrawer({
   const [searchQuery, setSearchQuery] = useState('');
   const [threadSearch, setThreadSearch] = useState('');
   const searchingThreads = Boolean(threadSearch.trim());
-  const showArchivedThreads = searchingThreads ? searchArchivedExpanded : archivedExpanded;
   const [historySearch, setHistorySearch] = useState({ rows: [], loading: false, error: '' });
 
   useEffect(() => {
@@ -353,35 +354,33 @@ export function MobileDrawer({
   });
 
   const snoozeTick = useSnoozeExpiry(activeSessions);
-  const { workingGroups, snoozedGroups, settledGroups, otherGroups, workingCount } = useMemo(() => {
+  const shelfSessions = useMemo(() => [...activeSessions, ...(sessionsGroupedByProject || []).flatMap(group => group.sessions || [])], [activeSessions, sessionsGroupedByProject]);
+  const { groups: shelfGroups, dueSoon: shelfDueSoon } = useThreadShelf({ sessions: shelfSessions, archived: archivedSessions, activity: sessionActivity, sessionLoadError });
+  // Shelved threads leave the list, except the open one and any that match a search.
+  const { workingGroups, otherGroups, workingCount } = useMemo(() => {
     const workingGroups = [];
-    const snoozedGroups = [];
-    const settledGroups = [];
     const otherGroups = [];
     let workingCount = 0;
     for (const group of visibleThreadGroups) {
       const working = [];
-      const snoozed = [];
-      const settled = [];
       const other = [];
       for (const session of group.sessions) {
         const activity = sessionActivity?.[session.id];
         const isBusy = typeof activity?.isBusy === 'boolean' ? activity.isBusy : Boolean(session.isBusy);
         const needsRecovery = ['cleanup_required', 'reconciliation_required'].includes(session.status);
-        if (!needsRecovery && isSnoozedThread(session, activity)) snoozed.push(session);
-        else if (!sessionLoadError && !needsRecovery && isSettledThread(session, activity)) settled.push(session);
-        else if (!sessionLoadError && isBusy && ['accepted', 'running'].includes(session.status) && !needsRecovery && session.threadLifecycle?.supported === true
+        const shelved = !needsRecovery && (isSnoozedThread(session, activity) || (!sessionLoadError && isSettledThread(session, activity)));
+        if (shelved) {
+          if (searchingThreads || session.id === activeSessionId) other.push(session);
+        } else if (!sessionLoadError && isBusy && ['accepted', 'running'].includes(session.status) && !needsRecovery && session.threadLifecycle?.supported === true
           && session.threadLifecycle.requiresAttention === false && !session.thread?.pinned && session.id !== activeSessionId) working.push(session);
         else other.push(session);
       }
       if (working.length) { workingGroups.push({ ...group, sessions: working }); workingCount += working.length; }
-      if (snoozed.length) snoozedGroups.push({ ...group, sessions: snoozed });
-      if (settled.length) settledGroups.push({ ...group, sessions: settled });
       if (other.length) otherGroups.push({ ...group, sessions: other });
     }
-    return { workingGroups, snoozedGroups, settledGroups, otherGroups, workingCount };
-  }, [visibleThreadGroups, sessionActivity, activeSessionId, sessionLoadError, snoozeTick]);
-  // Git facts go on rows in the main list, not on threads in the Working, Snoozed or Settled shelves.
+    return { workingGroups, otherGroups, workingCount };
+  }, [visibleThreadGroups, sessionActivity, activeSessionId, sessionLoadError, searchingThreads, snoozeTick]);
+  // Git facts go on rows in the main list, not on threads in the Working shelf.
   const gitOwners = useMemo(() => gitFactOwners(otherGroups.flatMap(group => group.sessions)), [otherGroups]);
 
   useLayoutEffect(() => {
@@ -392,15 +391,17 @@ export function MobileDrawer({
     if (target) target.focus();
   });
 
+  // Archived threads show here only while you search for them or have one open; otherwise they live on the Shelf.
   const visibleArchived = useMemo(() => {
     const query = threadSearch.trim().toLowerCase();
     return archivedSessions.filter(session => {
       if (!session.thread?.archived) return false;
+      if (!query && session.id !== activeSessionId) return false;
       const display = getSessionDisplayInfo(session, 'Terminal');
       return !query || [display.primaryLabel, display.secondaryLabel, display.projectPath, session.title]
         .some(value => typeof value === 'string' && value.toLowerCase().includes(query));
     });
-  }, [archivedSessions, threadSearch]);
+  }, [archivedSessions, threadSearch, activeSessionId]);
 
   useEffect(() => {
     const invalidate = () => { restoreRequestRef.current = null; setRestorePendingId(null); setRestoreError(null); };
@@ -419,6 +420,7 @@ export function MobileDrawer({
       setRestoreError(null);
       setNotice(null);
       setMoreOpen(false);
+      setShelfSheetOpen(false);
     }
   }, [isOpen]);
 
@@ -630,6 +632,7 @@ export function MobileDrawer({
             rowProps={{ 'data-reorder-id': session.id, ...(canReorder ? touchReorder.bind(session.id, siblings) : {}) }}
             onPin={onPinSession} onUnpin={onUnpinSession} onArchive={onArchiveSession} onUnarchive={onUnarchiveSession} onUpdateThreadMetadata={onUpdateThreadMetadata}
             onNotice={setNotice}
+            shelfKind={shelfGroups.kindById.get(session.id) ?? null}
             onSwipeStart={touchReorder.disarm}
             main={<>
             <button ref={node => {
@@ -644,6 +647,7 @@ export function MobileDrawer({
               <span className="app-row-line">
                 <span id={`md-thread-title-${session.id}`} className="thread-item-title-modern">{display.primaryLabel}</span>
                 <span id={`md-thread-meta-${session.id}`} className="thread-item-meta-modern">
+                  {shelfGroups.kindById.has(session.id) && <span className="threads-shelf-tag">Shelf</span>}
                   {session.thread?.pinned && <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" role="img" aria-label="Pinned thread"><title>Pinned thread</title><path d="m16 3 5 5-4 1-3 5v4l-3-3-6 6 6-6-3-3h4l5-3z" /></svg>}
                   <SessionStateIndicator isBusy={isBusy} needsRecovery={needsRecovery} showReady={showReady} busySince={sessionActivity?.[session.id]?.busySince || 0} />
                   {relativeTime && !(isBusy || needsRecovery || showReady) && <span className="thread-item-time-modern">{relativeTime}</span>}
@@ -820,7 +824,7 @@ export function MobileDrawer({
           <div className="mobile-drawer-section-modern">
             <div className="mobile-drawer-section-title-modern">Threads</div>
             <div className="md-thread-search">
-              <input ref={threadSearchRef} type="search" className="md-search-input" aria-label="Search threads" placeholder="Search threads" maxLength={256} value={threadSearch} onChange={event => { setThreadSearch(event.target.value); setSearchArchivedExpanded(true); }} />
+              <input ref={threadSearchRef} type="search" className="md-search-input" aria-label="Search threads" placeholder="Search threads" maxLength={256} value={threadSearch} onChange={event => setThreadSearch(event.target.value)} />
               {threadSearch && <button type="button" className="md-clear-thread-search" aria-label="Clear thread search" onClick={() => { setThreadSearch(''); threadSearchRef.current?.focus(); }}>×</button>}
             </div>
             <div className="mobile-drawer-threads-modern">
@@ -845,25 +849,6 @@ export function MobileDrawer({
                 </div>
                 {renderThreadGroups(workingGroups)}
               </section>}
-              {snoozedGroups.length > 0 && <section className="md-shelf-section" aria-label="Snoozed threads">
-                <div className="md-shelf-header">
-                  <svg className="md-shelf-icon md-shelf-icon-snoozed" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <circle cx="12" cy="12" r="9" />
-                    <polyline points="12 7 12 12 15 14" />
-                  </svg>
-                  <span className="collapsible-title-modern">Snoozed</span>
-                </div>
-                {renderThreadGroups(snoozedGroups)}
-              </section>}
-              {settledGroups.length > 0 && <section className="md-shelf-section" aria-label="Settled threads">
-                <div className="md-shelf-header">
-                  <svg className="md-shelf-icon md-shelf-icon-settled" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <polyline points="20 6 9 17 4 12" />
-                  </svg>
-                  <span className="collapsible-title-modern">Settled</span>
-                </div>
-                {renderThreadGroups(settledGroups)}
-              </section>}
               {visibleThreadGroups.length === 0 && !sessionLoadError && sessionsLoading && <div className="md-empty-state" role="status">Loading threads…</div>}
               {visibleThreadGroups.length === 0 && !sessionLoadError && !sessionsLoading && (
                 threadSearch.trim() || !onCreateSession
@@ -873,12 +858,8 @@ export function MobileDrawer({
                     <button type="button" className="md-empty-start-button" onClick={() => openAction(onCreateSession)}>Start a thread</button>
                   </div>
               )}
-              {visibleArchived.length > 0 && <section className="md-shelf-section" aria-label="Archived threads">
-                <button type="button" className="mobile-drawer-section-collapsible-modern" aria-expanded={showArchivedThreads} onClick={() => searchingThreads ? setSearchArchivedExpanded(value => !value) : setArchivedExpanded(value => !value)}>
-                  <span className="collapsible-title-modern">Archived threads ({visibleArchived.length})</span>
-                  <DisclosureChevron expanded={showArchivedThreads} />
-                </button>
-                {showArchivedThreads && visibleArchived.map(session => {
+              {visibleArchived.length > 0 && <section className="md-shelf-section" aria-label={searchingThreads ? 'Archived on the Shelf' : 'Open thread on the Shelf'}>
+                {visibleArchived.map(session => {
                   const title = getSessionDisplayInfo(session, 'Thread').primaryLabel;
                   return <MobileSwipeRow
                     key={session.id}
@@ -886,15 +867,17 @@ export function MobileDrawer({
                     className="md-archived-row"
                     allowPin={false}
                     enabled={!restorePendingId}
+                    shelfKind="archived"
                     onUnarchive={onUnarchiveSession ? restoreArchived : undefined}
                     main={<button type="button" className="mobile-drawer-thread-item-modern" aria-label={`Restore ${title}`} disabled={Boolean(restorePendingId) || !onUnarchiveSession} onClick={() => restoreArchived(session.id)}>
                       <span className="thread-item-main-modern"><span className="thread-item-title-modern">{title}</span></span>
-                      <span className="thread-item-meta-modern">{restorePendingId === session.id ? 'Restoring…' : 'Restore'}</span>
+                      <span className="thread-item-meta-modern"><span className="threads-shelf-tag">Shelf</span>{restorePendingId === session.id ? 'Restoring…' : 'Restore'}</span>
                     </button>}
                     below={restoreError?.sessionId === session.id && <p role="alert">{restoreError.message}</p>}
                   />;
                 })}
               </section>}
+              <ThreadsShelfBar count={shelfGroups.count} dueSoon={shelfDueSoon} expanded={shelfSheetOpen} buttonRef={shelfLineRef} onOpen={() => setShelfSheetOpen(true)} />
             </div>
           </div>
 
@@ -1106,6 +1089,13 @@ export function MobileDrawer({
         sessions={allKnownSessions}
         onOpen={handleSelectSession}
         onClose={() => { restoreThreadFocusRef.current = relatedFor; setRelatedFor(null); }}
+      />}
+      {isOpen && shelfSheetOpen && <MobileShelfSheet
+        groups={shelfGroups}
+        onClose={() => { setShelfSheetOpen(false); shelfLineRef.current?.focus(); }}
+        onOpenThread={id => { setShelfSheetOpen(false); handleSelectSession(id); }}
+        onUpdateThreadMetadata={onUpdateThreadMetadata}
+        onUnarchiveSession={onUnarchiveSession}
       />}
     </>
   );

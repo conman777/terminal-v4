@@ -66,19 +66,19 @@ describe('MobileHeader', () => {
       act(() => { setUser(null); setActiveEnvironment(null); });
     }
   });
-  it('settles an eligible V4 thread without changing the open conversation', async () => {
+  it('wraps up an eligible thread without changing the open conversation', async () => {
     const onUpdateThreadMetadata = vi.fn().mockResolvedValue({});
     const lifecycle = { supported: true, settlementSupported: true, settled: false, canSettle: true, requiresAttention: false };
-    const props = buildProps({ activeSessions: [{ id: 'ss-phone', title: 'Phone', runtime: 'v4', status: 'idle', threadLifecycle: lifecycle }], activeSessionId: 'ss-phone', onUpdateThreadMetadata });
+    const props = buildProps({ activeSessions: [{ id: 'ss-phone', title: 'Phone', runtime: 'claude', status: 'idle', threadLifecycle: lifecycle }], activeSessionId: 'ss-phone', onUpdateThreadMetadata });
     const view = render(<MobileHeader {...props} />);
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Settle thread' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Wrap up' }));
     await waitFor(() => expect(onUpdateThreadMetadata).toHaveBeenCalledWith('ss-phone', { settled: true }));
     expect(props.onSelectSession).not.toHaveBeenCalled();
     expect(props.onCloseSession).not.toHaveBeenCalled();
     view.rerender(<MobileHeader {...props} activeSessions={[{ ...props.activeSessions[0], threadLifecycle: { ...lifecycle, settled: true } }]} />);
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Un-settle thread' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Bring back' }));
     await waitFor(() => expect(onUpdateThreadMetadata).toHaveBeenCalledWith('ss-phone', { settled: false }));
   });
   it('keeps a settlement error visible and allows retry', async () => {
@@ -87,18 +87,19 @@ describe('MobileHeader', () => {
     const props = buildProps({ activeSessions: [{ id: 'ss-phone', title: 'Phone', runtime: 'v4', status: 'idle', threadLifecycle: lifecycle }], activeSessionId: 'ss-phone', onUpdateThreadMetadata });
     render(<MobileHeader {...props} />);
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Settle thread' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Wrap up' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Queue is busy');
-    fireEvent.click(screen.getByRole('button', { name: 'Retry settlement change' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry wrap-up change' }));
     await waitFor(() => expect(onUpdateThreadMetadata).toHaveBeenCalledTimes(2));
     expect(props.onCloseSession).not.toHaveBeenCalled();
   });
-  it('snoozes a supported structured thread without leaving the conversation', async () => {
+  it('sends a supported structured thread Later without leaving the conversation', async () => {
     const onUpdateThreadMetadata = vi.fn().mockResolvedValue({ snooze: { untilMs: 999999, afterSeq: 0 } });
     const props = buildProps({ activeSessions: [{ id: 'ss-phone', title: 'Phone', threadLifecycle: { supported: true, snoozed: false, requiresAttention: false } }], activeSessionId: 'ss-phone', onUpdateThreadMetadata });
     render(<MobileHeader {...props} />);
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Snooze for one hour' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Later…' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /In 1 hour/ }));
     await waitFor(() => expect(onUpdateThreadMetadata).toHaveBeenCalledWith('ss-phone', { snoozeForSeconds: 3600 }));
     expect(props.onSelectSession).not.toHaveBeenCalled();
     expect(props.onCloseSession).not.toHaveBeenCalled();
@@ -534,7 +535,7 @@ describe('MobileHeader', () => {
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
     const overflow = screen.getByRole('group', { name: 'More actions' });
     expect(within(overflow).getAllByRole('button').map(button => button.textContent))
-      .toEqual(['New thread', 'Rename thread', 'Settling unavailableTerminal sessions cannot be settled: Terminal V4 cannot verify their running processes.', 'Close thread', 'Show keyboard bar']);
+      .toEqual(['New thread', 'Rename thread', 'Wrap up unavailableTerminal sessions cannot be wrapped up: Terminal V4 cannot verify their running processes.', 'Close thread', 'Show keyboard bar']);
     fireEvent.click(within(overflow).getByRole('button', { name: 'New thread' }));
     expect(props.onCreateSession).toHaveBeenCalledWith();
   });
@@ -970,32 +971,31 @@ describe('MobileHeader close recovery', () => {
     expect(props.onCloseSession.mock.calls).toEqual([['session-1']]);
   });
 
-  it('offers longer snooze choices and a custom time on mobile and keeps the chosen duration on retry', async () => {
+  it('offers the Later times and a picked time on mobile and keeps the chosen time on retry', async () => {
     const onUpdateThreadMetadata = vi.fn().mockRejectedValueOnce(new Error('Busy')).mockResolvedValue({});
     const props = buildProps({ activeSessions: [{ id: 'ss-phone', title: 'Phone', threadLifecycle: { supported: true, snoozed: false, requiresAttention: false } }], activeSessionId: 'ss-phone', onUpdateThreadMetadata });
     render(<MobileHeader {...props} />);
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Snooze for 4 hours' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Later…' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /In 3 hours/ }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Busy');
-    fireEvent.click(screen.getByRole('button', { name: 'Retry snooze change' }));
-    await waitFor(() => expect(onUpdateThreadMetadata.mock.calls).toEqual([['ss-phone', { snoozeForSeconds: 14400 }], ['ss-phone', { snoozeForSeconds: 14400 }]]));
-    const prompt = vi.spyOn(window, 'prompt').mockReturnValueOnce('2d');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry Later change' }));
+    await waitFor(() => expect(onUpdateThreadMetadata.mock.calls).toEqual([['ss-phone', { snoozeForSeconds: 10800 }], ['ss-phone', { snoozeForSeconds: 10800 }]]));
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Snooze for custom time…' }));
-    await waitFor(() => expect(onUpdateThreadMetadata).toHaveBeenLastCalledWith('ss-phone', { snoozeForSeconds: 172800 }));
-    prompt.mockReturnValueOnce('0');
-    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Snooze for custom time…' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Later…' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Pick a time…' }));
+    fireEvent.change(screen.getByLabelText('Bring it back at'), { target: { value: '2999-01-01T09:00' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Set' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('between 1 minute and 30 days');
-    expect(onUpdateThreadMetadata).toHaveBeenCalledTimes(3);
+    expect(onUpdateThreadMetadata).toHaveBeenCalledTimes(2);
   });
 
   it('shows the visible reason a native session cannot be settled', () => {
     const props = buildProps({ activeSessions: [{ id: 'ss-native', title: 'Native', runtime: 'codex', threadLifecycle: { supported: true, settlementSupported: false, requiresAttention: false } }], activeSessionId: 'ss-native', onUpdateThreadMetadata: vi.fn() });
     render(<MobileHeader {...props} />);
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-    const item = screen.getByRole('button', { name: /Settling unavailable/ });
+    const item = screen.getByRole('button', { name: /Wrap up unavailable/ });
     expect(item).toBeDisabled();
-    expect(item).toHaveTextContent('Claude and Codex sessions cannot be settled');
+    expect(item).toHaveTextContent('cannot be verified');
   });
 });
