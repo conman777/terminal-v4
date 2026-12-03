@@ -6,7 +6,7 @@ import ThreadsSidebar from '../../src/components/ThreadsSidebar';
 import '../../src/styles.css';
 
 function Fixture() {
-  const [session, setSession] = useState({ id: 'ss-settle-fixture', title: 'Synthetic thread', cwd: '/fixture', runtime: 'v4', status: 'idle', isBusy: false,
+  const [session, setSession] = useState({ id: 'ss-settle-fixture', title: 'Synthetic thread', cwd: '/fixture', runtime: 'claude', status: 'idle', isBusy: false,
     thread: { topic: 'Synthetic thread', projectPath: '/fixture' }, threadLifecycle: { supported: true, snoozed: false, settlementSupported: true, settled: false, canSettle: true, requiresAttention: false } });
   const updateThread = async (_id, update) => {
     setSession(current => ({ ...current, threadLifecycle: { ...current.threadLifecycle, settled: update.settled, canSettle: !update.settled } }));

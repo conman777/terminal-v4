@@ -1,56 +1,91 @@
-import { describe, expect, it, vi } from 'vitest';
-import { nextSnoozeExpiryDelay, parseCustomSnooze, promptCustomSnoozeSeconds, settlementUnavailableReason, snoozeChoices } from './snoozeChoices';
+import { describe, expect, it } from 'vitest';
+import { laterChoices, laterSeconds, nextSnoozeExpiryDelay, parsePickedTime, pickedTimeBounds, settlementUnavailableReason } from './snoozeChoices';
 
-describe('snoozeChoices', () => {
-  it('offers one hour, four hours and tomorrow morning measured from the given local time', () => {
-    const now = new Date(2026, 0, 5, 22, 30, 0);
-    const choices = snoozeChoices(now);
-    expect(choices.map(choice => [choice.label, choice.seconds])).toEqual([
-      ['Snooze for one hour', 3600],
-      ['Snooze for 4 hours', 14400],
-      ['Snooze until tomorrow morning', 10.5 * 3600],
+const local = (...parts) => new Date(...parts);
+const summary = now => laterChoices(now).map(choice => [choice.id, choice.detail]);
+
+describe('laterChoices', () => {
+  it('offers 1 hour, 3 hours, this evening, tomorrow morning and next Monday from a Wednesday morning', () => {
+    expect(summary(local(2026, 0, 7, 10, 42))).toEqual([
+      ['1h', '11:42'], ['3h', '13:42'], ['evening', '18:00'], ['tomorrow', 'Thu 09:00'], ['next-week', 'Mon 09:00'],
     ]);
   });
 
+  it.each([
+    ['16:59 still offers this evening', local(2026, 0, 7, 16, 59), true],
+    ['17:00 hides this evening', local(2026, 0, 7, 17, 0), false],
+    ['late at night hides this evening', local(2026, 0, 7, 22, 30), false],
+  ])('%s', (_name, now, expected) => {
+    expect(laterChoices(now).some(choice => choice.id === 'evening')).toBe(expected);
+  });
+
+  it('on a Monday, next week means seven days ahead', () => {
+    const next = laterChoices(local(2026, 0, 5, 9, 0)).find(choice => choice.id === 'next-week');
+    expect([next.at.getDate(), next.at.getDay(), next.at.getHours()]).toEqual([12, 1, 9]);
+  });
+
+  it('on a Sunday, tomorrow morning is already Monday so next week is not repeated', () => {
+    expect(laterChoices(local(2026, 0, 4, 12, 0)).map(choice => choice.id)).toEqual(['1h', '3h', 'evening', 'tomorrow']);
+  });
+
   it('measures tomorrow morning to 9:00 the next calendar day even early in the morning', () => {
-    expect(snoozeChoices(new Date(2026, 0, 5, 7, 0, 0))[2].seconds).toBe(26 * 3600);
+    const tomorrow = laterChoices(local(2026, 0, 5, 7, 0)).find(choice => choice.id === 'tomorrow');
+    expect(laterSeconds(tomorrow, local(2026, 0, 5, 7, 0).getTime())).toBe(26 * 3600);
+  });
+
+  it('measures the seconds again when a choice is clicked', () => {
+    const choice = laterChoices(local(2026, 0, 7, 10, 0)).find(item => item.id === 'evening');
+    expect(laterSeconds(choice, local(2026, 0, 7, 12, 0).getTime())).toBe(6 * 3600);
+  });
+
+  it('never goes below the server minimum', () => {
+    const choice = laterChoices(local(2026, 0, 7, 10, 0)).find(item => item.id === 'evening');
+    expect(laterSeconds(choice, local(2026, 0, 7, 17, 59, 50).getTime())).toBe(60);
   });
 });
 
-describe('parseCustomSnooze', () => {
-  it('reads minutes, hours and days and defaults bare numbers to hours', () => {
-    expect(parseCustomSnooze('90m')).toBe(5400);
-    expect(parseCustomSnooze('2h')).toBe(7200);
-    expect(parseCustomSnooze('3d')).toBe(259200);
-    expect(parseCustomSnooze(' 2 ')).toBe(7200);
-    expect(parseCustomSnooze('1.5h')).toBe(5400);
+describe('parsePickedTime', () => {
+  const now = local(2026, 0, 7, 10, 0).getTime();
+
+  it('reads a local date and time as seconds from now', () => {
+    expect(parsePickedTime('2026-01-07T12:30', now)).toBe(2.5 * 3600);
   });
 
-  it.each(['', 'soon', '0m', '59s', '-1h', '31d', '721h', '1e9h'])('rejects %j', value => {
-    expect(() => parseCustomSnooze(value)).toThrow(/between 1 minute and 30 days/);
+  it.each([
+    ['', 'empty'],
+    ['soon', 'not a time'],
+    ['2026-01-07T10:00', 'now'],
+    ['2026-01-07T10:00:30', 'a bad shape'],
+    ['2026-01-06T10:00', 'the past'],
+    ['2026-02-07T10:00', 'more than 30 days away'],
+  ])('rejects %j (%s)', value => {
+    expect(() => parsePickedTime(value, now)).toThrow(/between 1 minute and 30 days/);
+  });
+
+  it('accepts exactly 30 days', () => {
+    expect(parsePickedTime('2026-02-06T10:00', now)).toBe(30 * 86400);
   });
 });
 
-describe('promptCustomSnoozeSeconds', () => {
-  it('returns null when cancelled and seconds when valid', () => {
-    const prompt = vi.spyOn(window, 'prompt');
-    prompt.mockReturnValueOnce(null);
-    expect(promptCustomSnoozeSeconds()).toBeNull();
-    prompt.mockReturnValueOnce('45m');
-    expect(promptCustomSnoozeSeconds()).toBe(2700);
-    prompt.mockRestore();
+describe('pickedTimeBounds', () => {
+  it('gives the picker a local minimum and maximum', () => {
+    expect(pickedTimeBounds(local(2026, 0, 7, 10, 0))).toEqual({ min: '2026-01-07T10:01', max: '2026-02-06T10:00' });
   });
 });
 
 describe('settlementUnavailableReason', () => {
-  it('explains why native and terminal sessions are never settled', () => {
-    expect(settlementUnavailableReason({ id: 'ss-native', runtime: 'claude', threadLifecycle: { supported: true } })).toMatch(/Claude and Codex/);
-    expect(settlementUnavailableReason({ id: 'term-1' })).toMatch(/Terminal sessions/);
-  });
-
-  it('uses the server reason for an unverifiable V4 thread and nothing for a settleable one', () => {
-    expect(settlementUnavailableReason({ id: 'ss-v4', runtime: 'v4', threadLifecycle: { settlementSupported: false, settlementUnavailableReason: 'Cannot verify.' } })).toBe('Cannot verify.');
-    expect(settlementUnavailableReason({ id: 'ss-v4', runtime: 'v4', threadLifecycle: { settlementSupported: true } })).toBeNull();
+  it('only explains terminal sessions and servers that cannot verify a thread', () => {
+    expect([
+      settlementUnavailableReason({ id: 'term-1' }),
+      settlementUnavailableReason({ id: 'ss-native', runtime: 'claude', threadLifecycle: { supported: true, settlementSupported: true } }),
+      settlementUnavailableReason({ id: 'ss-v4', runtime: 'v4', threadLifecycle: { settlementSupported: false, settlementUnavailableReason: 'Cannot verify.' } }),
+      settlementUnavailableReason({ id: 'ss-codex', runtime: 'codex', threadLifecycle: { settlementSupported: false } }),
+    ]).toEqual([
+      expect.stringMatching(/Terminal sessions cannot be wrapped up/),
+      null,
+      'Cannot verify.',
+      expect.stringMatching(/cannot be verified/),
+    ]);
   });
 });
 

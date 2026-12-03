@@ -930,16 +930,16 @@ export function TerminalSessionProvider({ children }) {
         if (isSnoozeChange && (data.threadLifecycleVersion !== 1
           || (updates.snoozeForSeconds != null && (!Number.isSafeInteger(nextThread?.snooze?.untilMs) || !Number.isSafeInteger(nextThread?.snooze?.afterSeq)))
           || (updates.wakeSnooze === true && nextThread?.snooze))) {
-          throw new Error('The server could not confirm this snooze change. Reload the thread before retrying.');
+          throw new Error('The server could not confirm this Later change. Reload the thread before retrying.');
         }
         if (isSettlementChange && (data.threadSettlementVersion !== 1
           || (updates.settled && (!Number.isSafeInteger(nextThread?.settlement?.afterSeq) || !/^[a-f0-9]{64}$/.test(nextThread?.settlement?.queueFingerprint || '')))
           || (!updates.settled && nextThread?.settlement))) {
-          throw new Error('The server could not confirm this settlement change. Reload the thread before retrying.');
+          throw new Error('The server could not confirm this wrap-up change. Reload the thread before retrying.');
         }
 
         if (isSnoozeChange || isSettlementChange) {
-          const change = isSettlementChange ? 'Settlement' : 'Snooze';
+          const change = isSettlementChange ? 'Wrap up' : 'Later';
           // A request or failure may have arrived after the PATCH was accepted.
           // Refresh its authoritative lifecycle instead of replaying the older response.
           const generation = ++inventoryGenerationRef.current;

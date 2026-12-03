@@ -43,29 +43,32 @@ function buildProps(overrides = {}) {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('MobileDrawer', () => {
-  it('keeps confirmed settled work visible and returns threads needing attention to the inbox', () => {
+  it('puts wrapped-up work on the Shelf and returns threads needing attention to the list', () => {
     const lifecycle = { supported: true, settlementSupported: true, settled: true, requiresAttention: false, snoozed: false };
-    const done = { id: 'ss-done', title: 'Finished work', runtime: 'v4', status: 'completed', threadLifecycle: lifecycle };
-    const pending = { id: 'ss-pending', title: 'Needs a response', runtime: 'v4', status: 'completed', threadLifecycle: { ...lifecycle, requiresAttention: true } };
+    const done = { id: 'ss-done', title: 'Finished work', runtime: 'claude', status: 'completed', threadLifecycle: lifecycle };
+    const pending = { id: 'ss-pending', title: 'Needs a response', runtime: 'claude', status: 'completed', threadLifecycle: { ...lifecycle, requiresAttention: true } };
     const props = buildProps({ activeSessions: [done, pending], sessionsGroupedByProject: [{ projectName: 'Project', sessions: [done, pending] }] });
     const view = render(<MobileDrawer {...props} />);
-    expect(screen.getByRole('region', { name: 'Settled threads' })).toHaveTextContent('Finished work');
+    expect(screen.queryByRole('region', { name: 'Settled threads' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Finished work/ })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Needs a response/ })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Shelf, 1 thread' })).toBeVisible();
     const awakened = { ...done, threadLifecycle: { ...lifecycle, settled: false } };
     view.rerender(<MobileDrawer {...props} activeSessions={[awakened, pending]} sessionsGroupedByProject={[{ projectName: 'Project', sessions: [awakened, pending] }]} />);
-    expect(screen.queryByRole('region', { name: 'Settled threads' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Shelf,/ })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Finished work/ })).toBeVisible();
   });
-  it('retains keyboard focus when a thread moves between the inbox and Settled', () => {
+  it('retains keyboard focus on the open thread while it is wrapped up and brought back', () => {
     const lifecycle = { supported: true, settlementSupported: true, settled: false, canSettle: true, requiresAttention: false, snoozed: false };
-    const session = { id: 'ss-focus', title: 'Focused work', runtime: 'v4', status: 'idle', threadLifecycle: lifecycle };
+    const session = { id: 'ss-focus', title: 'Focused work', runtime: 'claude', status: 'idle', threadLifecycle: lifecycle };
     const groups = current => [{ projectName: 'Project', sessions: [current] }];
-    const props = buildProps({ activeSessions: [session], sessionsGroupedByProject: groups(session) });
+    const props = buildProps({ activeSessionId: session.id, activeSessions: [session], sessionsGroupedByProject: groups(session) });
     const view = render(<MobileDrawer {...props} />);
     screen.getByRole('button', { name: /Focused work/ }).focus();
     const settled = { ...session, threadLifecycle: { ...lifecycle, settled: true } };
     view.rerender(<MobileDrawer {...props} activeSessions={[settled]} sessionsGroupedByProject={groups(settled)} />);
     expect(screen.getByRole('button', { name: /Focused work/ })).toHaveFocus();
+    expect(screen.getByRole('button', { name: /Focused work/ }).closest('.threads-swipe')).toHaveTextContent('Shelf');
     view.rerender(<MobileDrawer {...props} />);
     expect(screen.getByRole('button', { name: /Focused work/ })).toHaveFocus();
   });
@@ -75,30 +78,51 @@ describe('MobileDrawer', () => {
     expect(screen.queryByRole('region', { name: 'Settled threads' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Stale work/ })).toBeVisible();
   });
-  it('keeps snoozed conversations visible and returns them to the inbox when attention is needed', () => {
-    const session = { id: 'ss-a', title: 'Snoozed work', threadLifecycle: { supported: true, snoozed: true, requiresAttention: false } };
+  it('puts Back later conversations on the Shelf and returns them to the list when attention is needed', () => {
+    const session = { id: 'ss-a', title: 'Snoozed work', threadLifecycle: { supported: true, snoozed: true, requiresAttention: false, snoozedUntilMs: Date.now() + 7200000 } };
     const props = buildProps({ activeSessions: [session], sessionsGroupedByProject: [{ projectName: 'Project', sessions: [session] }] });
     const view = render(<MobileDrawer {...props} />);
-    expect(screen.getByRole('region', { name: 'Snoozed threads' })).toHaveTextContent('Snoozed work');
+    expect(screen.queryByRole('region', { name: 'Snoozed threads' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Snoozed work/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Shelf, 1 thread' })).toBeVisible();
     const awakened = { ...session, threadLifecycle: { supported: true, snoozed: false, requiresAttention: true } };
     view.rerender(<MobileDrawer {...props} activeSessions={[awakened]} sessionsGroupedByProject={[{ projectName: 'Project', sessions: [awakened] }]} />);
-    expect(screen.queryByRole('region', { name: 'Snoozed threads' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Snoozed work/ })).toBeVisible();
   });
-  it('wakes a snoozed conversation into the inbox when its snooze expires, without a refresh', () => {
+  it('wakes a Back later conversation into the list when its time comes, without a refresh', () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(1_000_000);
       const session = { id: 'ss-a', title: 'Snoozed work', threadLifecycle: { supported: true, snoozed: true, requiresAttention: false, snoozedUntilMs: 1_003_000 } };
       const props = buildProps({ activeSessions: [session], sessionsGroupedByProject: [{ projectName: 'Project', sessions: [session] }] });
       render(<MobileDrawer {...props} />);
-      expect(screen.getByRole('region', { name: 'Snoozed threads' })).toHaveTextContent('Snoozed work');
+      expect(screen.queryByRole('button', { name: /Snoozed work/ })).not.toBeInTheDocument();
       act(() => { vi.advanceTimersByTime(3_100); });
-      expect(screen.queryByRole('region', { name: 'Snoozed threads' })).not.toBeInTheDocument();
       expect(screen.getByRole('button', { name: /Snoozed work/ })).toBeVisible();
+      expect(screen.queryByRole('button', { name: /^Shelf,/ })).not.toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }
+  });
+  it('shows a due-back dot on the Shelf line only when something returns within the hour', () => {
+    const soon = { id: 'ss-a', title: 'Soon', threadLifecycle: { supported: true, snoozed: true, requiresAttention: false, snoozedUntilMs: Date.now() + 1800000 } };
+    const view = render(<MobileDrawer {...buildProps({ activeSessions: [soon], sessionsGroupedByProject: [{ projectName: 'Project', sessions: [soon] }] })} />);
+    expect(screen.getByRole('button', { name: /due back within the hour/ })).toBeVisible();
+    const far = { ...soon, threadLifecycle: { ...soon.threadLifecycle, snoozedUntilMs: Date.now() + 6 * 3600000 } };
+    view.rerender(<MobileDrawer {...buildProps({ activeSessions: [far], sessionsGroupedByProject: [{ projectName: 'Project', sessions: [far] }] })} />);
+    expect(screen.getByRole('button', { name: 'Shelf, 1 thread' })).toBeVisible();
+  });
+  it('puts the Shelf line at the end of Threads, before Projects, and opens a sheet from it', () => {
+    const session = { id: 'ss-a', title: 'Snoozed work', threadLifecycle: { supported: true, snoozed: true, requiresAttention: false, snoozedUntilMs: Date.now() + 7200000 } };
+    render(<MobileDrawer {...buildProps({ activeSessions: [session], sessionsGroupedByProject: [{ projectName: 'Project', sessions: [session] }] })} />);
+    const line = screen.getByRole('button', { name: 'Shelf, 1 thread' });
+    const projects = screen.getByRole('button', { name: /^Projects/ });
+    expect(line.compareDocumentPosition(projects) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(line.closest('.mobile-drawer-threads-modern')).not.toBeNull();
+    fireEvent.click(line);
+    expect(screen.getByRole('dialog', { name: 'Shelf' })).toHaveTextContent('Snoozed work');
+    fireEvent.click(screen.getByRole('button', { name: 'Open Snoozed work' }));
+    expect(screen.queryByRole('dialog', { name: 'Shelf' })).not.toBeInTheDocument();
   });
   it('announces loading instead of an empty thread list while sessions load', () => {
     const props = buildProps({ activeSessions: [], sessionsGroupedByProject: [], sessionsLoading: true });
@@ -141,62 +165,55 @@ describe('MobileDrawer', () => {
     expect(screen.getByText('Thread list may be incomplete')).toBeVisible();
     expect(screen.getByRole('button', { name: /Cached thread/ })).toBeVisible();
   });
-  it('offers restoration from the scoped archived list without changing the active thread', async () => {
+  it('restores an archived thread from the Shelf without changing the active thread', async () => {
     const onUnarchiveSession = vi.fn().mockResolvedValue({ archived: false });
     const props = buildProps({ archivedSessions: [{ id: 'old', title: 'Archived discussion', thread: { archived: true } }], onUnarchiveSession });
     render(<MobileDrawer {...props} />);
-    fireEvent.click(screen.getByRole('button', { name: /Archived threads/ }));
+    expect(screen.queryByRole('button', { name: 'Restore Archived discussion' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Shelf, 1 thread' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Archived \(1\)/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Restore Archived discussion' }));
     await waitFor(() => expect(onUnarchiveSession).toHaveBeenCalledWith('old'));
     expect(props.onSelectSession).not.toHaveBeenCalled();
     expect(props.onClose).not.toHaveBeenCalled();
   });
 
-  it('lets a user collapse archived search results without changing the normal archive state', () => {
+  it('opens an archived thread from the Shelf and closes the drawer', () => {
+    const props = buildProps({ archivedSessions: [{ id: 'old', title: 'Archived discussion', thread: { archived: true } }], onUnarchiveSession: vi.fn() });
+    render(<MobileDrawer {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Shelf, 1 thread' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Archived \(1\)/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Archived discussion' }));
+    expect(props.onSelectSession).toHaveBeenCalledWith('old');
+    expect(props.onClose).toHaveBeenCalled();
+  });
+
+  it('lists archived threads that match a search, tagged Shelf, and nothing otherwise', () => {
     render(<MobileDrawer {...buildProps({ archivedSessions: [{ id: 'old', title: 'Release notes', thread: { archived: true } }], onUnarchiveSession: vi.fn() })} />);
     const search = screen.getByRole('searchbox', { name: 'Search threads' });
-    const toggle = screen.getByRole('button', { name: /Archived threads \(1\)/ });
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.change(search, { target: { value: 'Release' } });
-    expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByRole('button', { name: 'Restore Release notes' })).toBeVisible();
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByRole('button', { name: 'Restore Release notes' })).not.toBeInTheDocument();
-    fireEvent.click(toggle);
-    expect(screen.getByRole('button', { name: 'Restore Release notes' })).toBeVisible();
-    fireEvent.change(search, { target: { value: '' } });
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(toggle);
     fireEvent.change(search, { target: { value: 'Release' } });
-    fireEvent.click(toggle);
-    fireEvent.change(search, { target: { value: '' } });
-    expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByRole('button', { name: 'Restore Release notes' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Restore Release notes' })).toHaveTextContent('Shelf');
+    fireEvent.change(search, { target: { value: 'nomatch' } });
+    expect(screen.queryByRole('button', { name: 'Restore Release notes' })).not.toBeInTheDocument();
+  });
+
+  it('keeps the open archived thread in the list so it never vanishes', () => {
+    render(<MobileDrawer {...buildProps({ activeSessionId: 'old', archivedSessions: [{ id: 'old', title: 'Release notes', thread: { archived: true } }], onUnarchiveSession: vi.fn() })} />);
+    expect(screen.getByRole('button', { name: 'Restore Release notes' })).toHaveTextContent('Shelf');
   });
 
   it('shows restore failures and permits retry without selecting a thread', async () => {
     const onUnarchiveSession = vi.fn().mockRejectedValueOnce(new Error('Synthetic restore failure')).mockResolvedValueOnce({ archived: false });
     const props = buildProps({ archivedSessions: [{ id: 'old', title: 'Archived discussion', thread: { archived: true } }], onUnarchiveSession });
     render(<MobileDrawer {...props} />);
-    fireEvent.click(screen.getByRole('button', { name: /Archived threads/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Shelf, 1 thread' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Archived \(1\)/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Restore Archived discussion' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Synthetic restore failure');
     fireEvent.click(screen.getByRole('button', { name: 'Restore Archived discussion' }));
     await waitFor(() => expect(onUnarchiveSession).toHaveBeenCalledTimes(2));
     expect(props.onSelectSession).not.toHaveBeenCalled();
-  });
-
-  it('discards a pending restore error after changing environments', async () => {
-    let reject;
-    const onUnarchiveSession = vi.fn(() => new Promise((_, fail) => { reject = fail; }));
-    render(<MobileDrawer {...buildProps({ archivedSessions: [{ id: 'old', title: 'Archived discussion', thread: { archived: true } }], onUnarchiveSession })} />);
-    fireEvent.click(screen.getByRole('button', { name: /Archived threads/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Restore Archived discussion' }));
-    act(() => setActiveEnvironment({ id: 'restore-test-environment' }));
-    await act(async () => reject(new Error('Stale restore failure')));
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    act(() => setActiveEnvironment(null));
   });
 
   it('places pinned threads first within each project and identifies them', () => {

@@ -21,7 +21,7 @@ describe('ThreadsSessionItem', () => {
     vi.restoreAllMocks();
   });
 
-  it('settles and restores only supported V4 threads without closing them', async () => {
+  it('wraps up and brings back a thread the server says can be wrapped up, without closing it', async () => {
     const user = userEvent.setup();
     const onUpdateThreadMetadata = vi.fn().mockResolvedValue({});
     const onClose = vi.fn();
@@ -29,30 +29,31 @@ describe('ThreadsSessionItem', () => {
     const session = buildSession({ id: 'ss-work', runtime: 'v4', status: 'idle', threadLifecycle: lifecycle });
     const view = render(<ThreadsSessionItem session={session} onSelect={vi.fn()} onClose={onClose} onUpdateThreadMetadata={onUpdateThreadMetadata} />);
     await user.click(screen.getByRole('button', { name: 'Thread actions for Old title' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Settle thread' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Wrap up' }));
     expect(onUpdateThreadMetadata).toHaveBeenCalledWith('ss-work', { settled: true });
     view.rerender(<ThreadsSessionItem session={{ ...session, threadLifecycle: { ...lifecycle, settled: true } }} onSelect={vi.fn()} onClose={onClose} onUpdateThreadMetadata={onUpdateThreadMetadata} />);
     await user.click(screen.getByRole('button', { name: 'Thread actions for Old title' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Un-settle thread' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Bring back' }));
     expect(onUpdateThreadMetadata).toHaveBeenCalledWith('ss-work', { settled: false });
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it('offers snooze and wake only for supported structured threads', async () => {
+  it('offers Later and Bring back only for supported structured threads', async () => {
     const user = userEvent.setup();
     const onUpdateThreadMetadata = vi.fn().mockResolvedValue({ snooze: { untilMs: 999999, afterSeq: 0 } });
     const session = buildSession({ id: 'ss-work', threadLifecycle: { supported: true, snoozed: false, requiresAttention: false } });
     const view = render(<ThreadsSessionItem session={session} onSelect={vi.fn()} onUpdateThreadMetadata={onUpdateThreadMetadata} />);
     await user.click(screen.getByRole('button', { name: 'Thread actions for Old title' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Snooze for one hour' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Later…' }));
+    await user.click(screen.getByRole('menuitem', { name: /In 1 hour/ }));
     await waitFor(() => expect(onUpdateThreadMetadata).toHaveBeenCalledWith('ss-work', { snoozeForSeconds: 3600 }));
     view.rerender(<ThreadsSessionItem session={{ ...session, threadLifecycle: { supported: true, snoozed: true } }} onSelect={vi.fn()} onUpdateThreadMetadata={onUpdateThreadMetadata} />);
     await user.click(screen.getByRole('button', { name: 'Thread actions for Old title' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Wake thread' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Bring back' }));
     await waitFor(() => expect(onUpdateThreadMetadata).toHaveBeenCalledWith('ss-work', { wakeSnooze: true }));
     view.rerender(<ThreadsSessionItem session={{ ...session, threadLifecycle: undefined }} onSelect={vi.fn()} onUpdateThreadMetadata={onUpdateThreadMetadata} />);
     await user.click(screen.getByRole('button', { name: 'Thread actions for Old title' }));
-    expect(screen.queryByRole('menuitem', { name: /Snooze|Wake/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /Later|Bring back/ })).not.toBeInTheDocument();
   });
   it('marks the provider and says how long a thread has been working', () => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-03-05T18:10:00.000Z'));
@@ -499,33 +500,42 @@ describe('ThreadsSessionItem actions and metadata', () => {
     expect(container.querySelector('time')).not.toBeInTheDocument();
   });
 
-  it('offers duration choices including a validated custom time and sends only seconds', async () => {
+  it('offers the Later times and a validated picked time, and sends only seconds', async () => {
     const user = userEvent.setup();
     const onUpdateThreadMetadata = vi.fn().mockResolvedValue({});
     const session = buildSession({ id: 'ss-work', threadLifecycle: { supported: true, snoozed: false, requiresAttention: false } });
     render(<ThreadsSessionItem session={session} onSelect={vi.fn()} onUpdateThreadMetadata={onUpdateThreadMetadata} />);
-    const open = () => user.click(screen.getByRole('button', { name: 'Thread actions for Old title' }));
-    await open();
-    expect(screen.getAllByRole('menuitem').map(item => item.textContent).filter(label => label.startsWith('Snooze'))).toEqual([
-      'Snooze for one hour', 'Snooze for 4 hours', 'Snooze until tomorrow morning', 'Snooze for custom time…',
-    ]);
-    await user.click(screen.getByRole('menuitem', { name: 'Snooze for 4 hours' }));
-    await waitFor(() => expect(onUpdateThreadMetadata).toHaveBeenLastCalledWith('ss-work', { snoozeForSeconds: 14400 }));
-    await open();
-    await user.click(screen.getByRole('menuitem', { name: 'Snooze until tomorrow morning' }));
+    const openLater = async () => {
+      await user.click(screen.getByRole('button', { name: 'Thread actions for Old title' }));
+      await user.click(screen.getByRole('menuitem', { name: 'Later…' }));
+    };
+    await openLater();
+    const labels = screen.getAllByRole('menuitem').map(item => item.querySelector('span')?.textContent);
+    expect(labels.slice(0, 2)).toEqual(['In 1 hour', 'In 3 hours']);
+    expect(labels).toContain('Tomorrow morning');
+    expect(labels.at(-1)).toBe('Pick a time…');
+    await user.click(screen.getByRole('menuitem', { name: /In 3 hours/ }));
+    await waitFor(() => expect(onUpdateThreadMetadata).toHaveBeenLastCalledWith('ss-work', { snoozeForSeconds: 10800 }));
+    await openLater();
+    await user.click(screen.getByRole('menuitem', { name: /Tomorrow morning/ }));
     await waitFor(() => expect(onUpdateThreadMetadata).toHaveBeenCalledTimes(2));
     const tomorrow = onUpdateThreadMetadata.mock.calls[1][1].snoozeForSeconds;
     expect(tomorrow).toBeGreaterThan(3600 * 9 - 1);
     expect(tomorrow).toBeLessThanOrEqual(3600 * 33);
-    const prompt = vi.spyOn(window, 'prompt').mockReturnValueOnce('90m');
-    await open();
-    await user.click(screen.getByRole('menuitem', { name: 'Snooze for custom time…' }));
-    await waitFor(() => expect(onUpdateThreadMetadata).toHaveBeenLastCalledWith('ss-work', { snoozeForSeconds: 5400 }));
-    prompt.mockReturnValueOnce('99d');
-    await open();
-    await user.click(screen.getByRole('menuitem', { name: 'Snooze for custom time…' }));
+    await openLater();
+    await user.click(screen.getByRole('menuitem', { name: 'Pick a time…' }));
+    const input = screen.getByLabelText('Bring it back at');
+    fireEvent.change(input, { target: { value: '2999-01-01T09:00' } });
+    await user.click(screen.getByRole('button', { name: 'Set' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('between 1 minute and 30 days');
-    expect(onUpdateThreadMetadata).toHaveBeenCalledTimes(3);
+    expect(onUpdateThreadMetadata).toHaveBeenCalledTimes(2);
+    const soon = new Date(Date.now() + 2 * 3600 * 1000);
+    const local = `${soon.getFullYear()}-${String(soon.getMonth() + 1).padStart(2, '0')}-${String(soon.getDate()).padStart(2, '0')}T${String(soon.getHours()).padStart(2, '0')}:${String(soon.getMinutes()).padStart(2, '0')}`;
+    fireEvent.change(input, { target: { value: local } });
+    await user.click(screen.getByRole('button', { name: 'Set' }));
+    await waitFor(() => expect(onUpdateThreadMetadata).toHaveBeenCalledTimes(3));
+    expect(onUpdateThreadMetadata.mock.calls[2][1].snoozeForSeconds).toBeGreaterThan(2 * 3600 - 120);
+    expect(onUpdateThreadMetadata.mock.calls[2][1].snoozeForSeconds).toBeLessThanOrEqual(2 * 3600);
   });
 
   it('shows an honest disabled reason for sessions that can never be settled', async () => {
@@ -533,12 +543,12 @@ describe('ThreadsSessionItem actions and metadata', () => {
     const native = buildSession({ id: 'ss-native', runtime: 'claude', threadLifecycle: { supported: true, settlementSupported: false, requiresAttention: false } });
     const view = render(<ThreadsSessionItem session={native} onSelect={vi.fn()} onUpdateThreadMetadata={vi.fn()} />);
     await user.click(screen.getByRole('button', { name: 'Thread actions for Old title' }));
-    const item = screen.getByRole('menuitem', { name: 'Settling unavailable' });
+    const item = screen.getByRole('menuitem', { name: 'Wrap up unavailable' });
     expect(item).toBeDisabled();
-    expect(item).toHaveAttribute('title', expect.stringContaining('Claude and Codex'));
-    expect(screen.queryByRole('menuitem', { name: 'Settle thread' })).not.toBeInTheDocument();
+    expect(item).toHaveAttribute('title', expect.stringContaining('cannot be verified'));
+    expect(screen.queryByRole('menuitem', { name: 'Wrap up' })).not.toBeInTheDocument();
     view.rerender(<ThreadsSessionItem session={buildSession({ id: 'term-1' })} onSelect={vi.fn()} />);
     await user.click(screen.getByRole('button', { name: 'Thread actions for Old title' }));
-    expect(screen.getByRole('menuitem', { name: 'Settling unavailable' })).toHaveAttribute('title', expect.stringContaining('Terminal sessions'));
+    expect(screen.getByRole('menuitem', { name: 'Wrap up unavailable' })).toHaveAttribute('title', expect.stringContaining('Terminal sessions'));
   });
 });

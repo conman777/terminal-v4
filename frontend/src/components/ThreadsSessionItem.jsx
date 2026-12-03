@@ -3,13 +3,15 @@ import { createPortal } from 'react-dom';
 import { getPreferredSessionTopic } from '../utils/sessionTopic';
 import { ProjectBadge } from './ProjectBadge';
 import { DiffCounts, JumpHint, PullRequestChip, ThreadProviderMark, WorkingDuration, workingLabel } from './ThreadRowMeta';
-import { promptCustomSnoozeSeconds, settlementUnavailableReason, snoozeChoices } from '../utils/snoozeChoices';
+import { settlementUnavailableReason } from '../utils/snoozeChoices';
+import { shelfTimeBadge } from '../utils/threadShelf';
 import { MachineTag } from './AppCards';
 import { isDefaultBranch, threadNeedsUser } from '../utils/appCards';
 import { isStructuredSessionId } from '../utils/structuredSessions';
 import { useThreadLinkCopy } from '../hooks/useThreadLinkCopy';
 import { useSwipeRow } from '../hooks/useSwipeRow';
 import ThreadSwipeActions from './ThreadSwipeActions';
+import LaterMenu from './LaterMenu';
 import { STOP_FIRST_NOTICE, threadSwipeEnd } from '../utils/threadSwipe';
 
 function formatRelativeTime(isoString) {
@@ -52,12 +54,14 @@ export default function ThreadsSessionItem({
   cardLayout = false,
   machineName = '',
   machineColor = '',
+  shelfKind = null,
 }) {
   const [isEditing, setIsEditing] = useState(false);
   const [editValue, setEditValue] = useState('');
   const [contextMenu, setContextMenu] = useState(null);
   const [pendingAction, setPendingAction] = useState(null);
   const [actionError, setActionError] = useState(null);
+  const [laterAnchor, setLaterAnchor] = useState(null);
   const pendingActionRef = useRef(null);
   const inputRef = useRef(null);
   const selectRef = useRef(null);
@@ -165,7 +169,8 @@ export default function ThreadsSessionItem({
   };
 
   const folderPath = session.thread?.projectPath || session.cwd || '';
-  const { canSettle, kind: endKind, label: endLabel, handler: endHandler } = threadSwipeEnd(session, { onArchive, onUnarchive, onUpdateThreadMetadata });
+  const end = threadSwipeEnd(session, { onArchive, onUnarchive, onUpdateThreadMetadata }, shelfKind);
+  const { canSettle, kind: endKind, label: endLabel, handler: endHandler } = end;
   const startHandler = isPinned ? onUnpin : onPin;
   const swipeAction = (label, call) => runAction(label, async () => {
     const result = await call();
@@ -175,22 +180,33 @@ export default function ThreadsSessionItem({
     if (side === 'start') return swipeAction(isPinned ? 'Unpin' : 'Pin', () => startHandler(session.id));
     if (endKind === 'archive') return swipeAction('Archive', () => onArchive(session.id, { via: 'swipe' }));
     if (endKind === 'unarchive') return swipeAction('Unarchive', () => onUnarchive(session.id));
-    return swipeAction('Settle thread', () => onUpdateThreadMetadata(session.id, { settled: true })).then(ok => {
-      if (ok) onNotice?.({ message: 'Thread settled', actionLabel: 'Undo', onAction: () => onUpdateThreadMetadata(session.id, { settled: false }) });
+    if (endKind === 'bring-back') return swipeAction('Bring back', () => onUpdateThreadMetadata(session.id, shelfKind === 'later' ? { wakeSnooze: true } : { settled: false }));
+    return swipeAction('Wrap up', () => onUpdateThreadMetadata(session.id, { settled: true })).then(ok => {
+      if (ok) onNotice?.({ message: 'Thread wrapped up', actionLabel: 'Undo', ms: 5000, onAction: () => onUpdateThreadMetadata(session.id, { settled: false }) });
       return ok;
     });
   };
+  const sendLater = seconds => swipeAction('Back later', () => onUpdateThreadMetadata(session.id, { snoozeForSeconds: seconds })).then(ok => {
+    if (ok) onNotice?.({ message: `Back later · ${shelfTimeBadge(Date.now() + seconds * 1000)}`, actionLabel: 'Undo', ms: 5000, onAction: () => onUpdateThreadMetadata(session.id, { wakeSnooze: true }) });
+    return ok;
+  });
   const swipe = useSwipeRow({
     enabled: !isEditing && !contextMenu && !pendingAction,
     mouse: true,
     canEnd: Boolean(endHandler),
     canStart: Boolean(startHandler),
-    endBlocked: resolvedIsBusy && endKind !== 'unarchive',
-    resetKey: `${session.id}|${isArchived}|${isPinned}|${lifecycle?.settled === true}`,
+    endBlocked: resolvedIsBusy && endKind !== 'unarchive' && endKind !== 'bring-back',
+    endWidth: end.width,
+    resetKey: `${session.id}|${isArchived}|${isPinned}|${lifecycle?.settled === true}|${lifecycle?.snoozed === true}|${endKind}|${end.canLater}|${shelfKind || ''}`,
     onSwipeStart: () => reorder?.onDragEnd?.(),
     onBlocked: () => onNotice?.(STOP_FIRST_NOTICE),
     onCommit: commitSwipe,
   });
+  const chooseLater = seconds => {
+    setLaterAnchor(null);
+    if (swipe.phase === 'open') swipe.activate('end', () => sendLater(seconds));
+    else sendLater(seconds);
+  };
   const settleBlockedReason = !isArchived && lifecycle?.requiresAttention !== true ? settlementUnavailableReason(session) : null;
   const navigationItems = [
     ...(onShowRelated ? [{ label: 'Related threads', action: () => onShowRelated(session.id) }] : []),
@@ -203,14 +219,11 @@ export default function ThreadsSessionItem({
     { label: isArchived ? 'Unarchive' : 'Archive', action: () => (isArchived ? onUnarchive : onArchive)?.(session.id) },
     ...(onUpdateThreadMetadata && typeof session.id === 'string' && session.id.startsWith('ss-') && !isArchived && lifecycle?.supported === true && (lifecycle.snoozed || !lifecycle.requiresAttention)
       ? (lifecycle.snoozed
-        ? [{ label: 'Wake thread', action: () => onUpdateThreadMetadata(session.id, { wakeSnooze: true }) }]
-        : [
-          ...snoozeChoices().map(choice => ({ label: choice.label, action: () => onUpdateThreadMetadata(session.id, { snoozeForSeconds: choice.seconds }) })),
-          { label: 'Snooze for custom time…', action: () => { const seconds = promptCustomSnoozeSeconds(); return seconds === null ? undefined : onUpdateThreadMetadata(session.id, { snoozeForSeconds: seconds }); } },
-        ]) : []),
+        ? [{ label: 'Bring back', action: () => onUpdateThreadMetadata(session.id, { wakeSnooze: true }) }]
+        : [{ label: 'Later…', action: () => setLaterAnchor({ x: contextMenu?.x ?? 0, y: contextMenu?.y ?? 0 }) }]) : []),
     ...(canSettle
-      ? [{ label: lifecycle.settled ? 'Un-settle thread' : 'Settle thread', action: () => onUpdateThreadMetadata(session.id, { settled: !lifecycle.settled }) }] : []),
-    ...(settleBlockedReason ? [{ label: 'Settling unavailable', disabled: true, title: settleBlockedReason }] : []),
+      ? [{ label: lifecycle.settled ? 'Bring back' : 'Wrap up', action: () => onUpdateThreadMetadata(session.id, { settled: !lifecycle.settled }) }] : []),
+    ...(settleBlockedReason ? [{ label: 'Wrap up unavailable', disabled: true, title: settleBlockedReason }] : []),
     ...(onMarkUnread && !hasActivity ? [{ label: 'Mark as unread', action: () => onMarkUnread(session.id) }] : []),
     ...(folderPath ? [{ label: 'Copy folder path', action: () => navigator.clipboard?.writeText(folderPath) }] : []),
     ...(branch ? [{ label: 'Copy branch name', action: () => navigator.clipboard?.writeText(branch) }] : []),
@@ -297,6 +310,7 @@ export default function ThreadsSessionItem({
             </div>
           )}
         </div>
+        {shelfKind && <span className="threads-shelf-tag" title="This thread is on the Shelf">Shelf</span>}
         {jumpHint !== null ? <JumpHint index={jumpHint} />
           : needsAttention || resolvedIsBusy || showReadyIndicator
           ? <span className={`threads-session-indicator ${needsAttention ? 'attention' : resolvedIsBusy ? 'busy' : 'ready'}`} role="img" aria-label={needsAttention ? 'Needs attention' : resolvedIsBusy ? workingLabel(busySince) : 'Ready to review'}>
@@ -335,7 +349,9 @@ export default function ThreadsSessionItem({
           <path d="m16 3 5 5-4 1-3 5v4l-3-3-6 6 6-6-3-3h4l5-3z" />
         </svg>}
       </div>}
-      {swipe.phase !== 'idle' && swipe.side && <ThreadSwipeActions side={swipe.side} endLabel={endHandler ? endLabel : null} startLabel={startHandler ? (isPinned ? 'Unpin' : 'Pin') : null} onActivate={swipe.activate} />}
+      {swipe.phase !== 'idle' && swipe.side && <ThreadSwipeActions side={swipe.side} endLabel={endHandler ? endLabel : null} startLabel={startHandler ? (isPinned ? 'Unpin' : 'Pin') : null} onActivate={swipe.activate}
+        onLater={end.canLater ? rect => setLaterAnchor({ x: rect.left, y: rect.bottom + 4 }) : undefined} />}
+      {laterAnchor && <LaterMenu anchor={laterAnchor} onChoose={chooseLater} onClose={() => setLaterAnchor(null)} />}
       {contextMenu && createPortal(
         <div
           ref={menuRef}

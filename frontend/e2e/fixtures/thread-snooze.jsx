@@ -9,7 +9,7 @@ function Fixture() {
   const [session, setSession] = useState({ id: 'ss-snooze-fixture', title: 'Synthetic thread', cwd: '/fixture', isBusy: true,
     thread: { topic: 'Synthetic thread', projectPath: '/fixture' }, threadLifecycle: { supported: true, snoozed: false, requiresAttention: false } });
   const updateThread = async (_id, update) => {
-    setSession(current => ({ ...current, threadLifecycle: { supported: true, snoozed: Boolean(update.snoozeForSeconds), requiresAttention: false } }));
+    setSession(current => ({ ...current, threadLifecycle: { supported: true, snoozed: Boolean(update.snoozeForSeconds), requiresAttention: false, ...(update.snoozeForSeconds ? { snoozedUntilMs: Date.now() + update.snoozeForSeconds * 1000 } : {}) } }));
     return update.snoozeForSeconds ? { snooze: { untilMs: Date.now() + 3600000, afterSeq: 1 } } : {};
   };
   const groups = [{ projectName: 'Fixture', projectPath: '/fixture', sessions: [session] }];

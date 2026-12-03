@@ -8,7 +8,7 @@ export function isSnoozedThread(session) {
 export function isSettledThread(session, activity) {
   const lifecycle = session?.threadLifecycle;
   return typeof session?.id === 'string' && session.id.startsWith('ss-')
-    && session.runtime === 'v4' && !session.thread?.archived
+    && !session.thread?.archived
     && ['idle', 'completed', 'cancelled'].includes(session.status)
     && session.isBusy !== true && activity?.isBusy !== true
     && lifecycle?.settlementSupported === true && lifecycle.settled === true

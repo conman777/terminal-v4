@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ACTION_WIDTH, WHEEL_IDLE_MS, isSidewaysDrag, lockAxis, prefersReducedMotion, resolveRelease, rubberBand, wheelGestureEnded, wheelStep } from './useSwipeRow';
+import { ACTION_WIDTH, WHEEL_IDLE_MS, commitThreshold, isSidewaysDrag, lockAxis, prefersReducedMotion, resolveRelease, rubberBand, wheelGestureEnded, wheelStep } from './useSwipeRow';
 
 describe('lockAxis', () => {
   it.each([
@@ -131,5 +131,31 @@ describe('prefersReducedMotion', () => {
   it('defaults to full motion without matchMedia', () => {
     expect(prefersReducedMotion({})).toBe(false);
     expect(prefersReducedMotion(undefined)).toBe(false);
+  });
+});
+
+describe('two buttons held open', () => {
+  const pair = 160;
+  const width = 300;
+
+  it('needs a swipe clearly past the held-open buttons to commit, even on a narrow row', () => {
+    expect([commitThreshold(300, pair), commitThreshold(390, pair), commitThreshold(300), commitThreshold(500)]).toEqual([216, 216, 150, 250]);
+  });
+
+  it('rubber-bands from the commit threshold, not from half the row', () => {
+    expect(rubberBand(-200, width, 216)).toBe(-200);
+    expect(rubberBand(-300, width, 216)).toBeGreaterThan(-300);
+  });
+
+  it.each([
+    ['holds open a partial swipe that reaches the buttons', -pair, 0, { outcome: 'open', side: 'end' }],
+    ['holds open a small partial swipe', -70, 0, { outcome: 'open', side: 'end' }],
+    ['closes a swipe shorter than the open distance', -50, 0, { outcome: 'close', side: null }],
+    ['does not commit a fast flick that only reaches the buttons', -pair, -1.2, { outcome: 'open', side: 'end' }],
+    ['commits a fast flick well past the buttons', -pair - 40, -1.2, { outcome: 'commit', side: 'end' }],
+    ['commits a full swipe', -220, 0, { outcome: 'commit', side: 'end' }],
+    ['closes when swiping back from the held position', -pair, 0.7, { outcome: 'close', side: null }],
+  ])('%s', (_name, offset, velocity, expected) => {
+    expect(resolveRelease({ offset, width, velocity, actionWidth: pair })).toEqual(expected);
   });
 });

@@ -23,6 +23,8 @@ const selectButton = (name = 'Old title') => screen.getByRole('button', { name: 
 const shellOf = node => node.closest('.threads-swipe');
 const rowOf = node => node.closest('.threads-session-item');
 const FAR_LEFT = [250, 230, 180, 120, 70];
+const FULL_LEFT = [250, 230, 150, 60, 5];
+const PARTIAL_LEFT = [250, 230, 190, 150];
 const SHORT_LEFT = [250, 230, 190, 170];
 const FAR_RIGHT = [40, 60, 120, 180, 220];
 
@@ -126,17 +128,87 @@ describe('swiping a thread row', () => {
     expect(onArchive).not.toHaveBeenCalled();
   });
 
-  it('settles a thread the menu would offer Settle for, and offers Undo through the notice', async () => {
-    const { onArchive, onUpdateThreadMetadata, onNotice } = renderItem({ session: session('ss-work', { runtime: 'v4', status: 'idle', threadLifecycle: settleable }) });
-    drag(selectButton(), SHORT_LEFT);
-    expect(await screen.findByRole('button', { name: 'Settle' })).toBeInTheDocument();
-    drag(selectButton(), [250, 230, 150, 70]);
+  it.each(['v4', 'claude', 'codex'])('wraps up a %s thread the server says can be wrapped up, and offers Undo through the notice', async runtime => {
+    const { onArchive, onUpdateThreadMetadata, onNotice } = renderItem({ session: session('ss-work', { runtime, status: 'idle', threadLifecycle: settleable }) });
+    drag(selectButton(), PARTIAL_LEFT);
+    expect(await screen.findByRole('button', { name: 'Wrap up' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Later' })).toBeInTheDocument();
+    drag(selectButton(), FULL_LEFT);
     await waitFor(() => expect(onUpdateThreadMetadata).toHaveBeenCalledWith('ss-work', { settled: true }));
     await waitFor(() => expect(onNotice).toHaveBeenCalledTimes(1));
     const notice = onNotice.mock.calls[0][0];
-    expect({ message: notice.message, actionLabel: notice.actionLabel, archived: onArchive.mock.calls.length }).toEqual({ message: 'Thread settled', actionLabel: 'Undo', archived: 0 });
+    expect({ message: notice.message, actionLabel: notice.actionLabel, ms: notice.ms, archived: onArchive.mock.calls.length }).toEqual({ message: 'Thread wrapped up', actionLabel: 'Undo', ms: 5000, archived: 0 });
     notice.onAction();
     expect(onUpdateThreadMetadata).toHaveBeenLastCalledWith('ss-work', { settled: false });
+  });
+
+  it('shows Later and an honest Archive when the server cannot wrap the thread up', async () => {
+    const lifecycle = { supported: true, settlementSupported: false, settled: false, canSettle: false, requiresAttention: false };
+    const { onArchive } = renderItem({ session: session('ss-claude', { runtime: 'claude', status: 'idle', threadLifecycle: lifecycle }) });
+    drag(selectButton(), PARTIAL_LEFT);
+    expect(await screen.findByRole('button', { name: 'Archive' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Later' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Wrap up' })).not.toBeInTheDocument();
+    expect(onArchive).not.toHaveBeenCalled();
+  });
+
+  it('keeps a plain terminal session to the single Archive button', async () => {
+    renderItem();
+    drag(selectButton(), SHORT_LEFT);
+    await screen.findByRole('button', { name: 'Archive' });
+    expect(screen.queryByRole('button', { name: 'Later' })).not.toBeInTheDocument();
+  });
+
+  it('holds two buttons open, and Later opens the menu without leaving the row', async () => {
+    const { onUpdateThreadMetadata } = renderItem({ session: session('ss-work', { runtime: 'codex', status: 'idle', threadLifecycle: settleable }) });
+    const select = selectButton();
+    drag(select, PARTIAL_LEFT);
+    fireEvent.click(await screen.findByRole('button', { name: 'Later' }));
+    expect(await screen.findByRole('menu', { name: 'Bring it back' })).toBeInTheDocument();
+    expect({ phase: shellOf(select).dataset.phase, transform: rowOf(select).style.transform, calls: onUpdateThreadMetadata.mock.calls.length }).toEqual({ phase: 'open', transform: 'translate3d(-160px,0,0)', calls: 0 });
+  });
+
+  it('slides the row out and sends the chosen time from Later, with a 5 second Undo', async () => {
+    const { onUpdateThreadMetadata, onNotice } = renderItem({ session: session('ss-work', { runtime: 'claude', status: 'idle', threadLifecycle: settleable }) });
+    drag(selectButton(), PARTIAL_LEFT);
+    fireEvent.click(await screen.findByRole('button', { name: 'Later' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /In 1 hour/ }));
+    await waitFor(() => expect(onUpdateThreadMetadata).toHaveBeenCalledWith('ss-work', { snoozeForSeconds: 3600 }));
+    await waitFor(() => expect(onNotice).toHaveBeenCalledTimes(1));
+    const notice = onNotice.mock.calls[0][0];
+    expect({ message: notice.message.startsWith('Back later'), actionLabel: notice.actionLabel, ms: notice.ms }).toEqual({ message: true, actionLabel: 'Undo', ms: 5000 });
+    notice.onAction();
+    expect(onUpdateThreadMetadata).toHaveBeenLastCalledWith('ss-work', { wakeSnooze: true });
+  });
+
+  it('still lets a running thread go Later, but blocks Wrap up and Archive', async () => {
+    const { onUpdateThreadMetadata, onNotice } = renderItem({ isBusy: true, session: session('ss-work', { runtime: 'claude', status: 'running', threadLifecycle: { ...settleable, canSettle: false } }) });
+    drag(selectButton(), PARTIAL_LEFT);
+    fireEvent.click(await screen.findByRole('button', { name: 'Archive' }));
+    expect(onNotice).toHaveBeenCalledWith({ message: 'Stop the thread first' });
+    drag(selectButton(), PARTIAL_LEFT);
+    fireEvent.click(await screen.findByRole('button', { name: 'Later' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /In 3 hours/ }));
+    await waitFor(() => expect(onUpdateThreadMetadata).toHaveBeenCalledWith('ss-work', { snoozeForSeconds: 10800 }));
+  });
+
+  it('brings a shelved thread back with one button, and says so on the row', async () => {
+    const lifecycle = { supported: true, snoozed: true, snoozedUntilMs: Date.now() + 3600000, requiresAttention: false };
+    const { onUpdateThreadMetadata } = renderItem({ shelfKind: 'later', session: session('ss-work', { runtime: 'claude', status: 'idle', threadLifecycle: lifecycle }) });
+    expect(screen.getByText('Shelf')).toBeInTheDocument();
+    drag(selectButton(), PARTIAL_LEFT);
+    expect(screen.queryByRole('button', { name: 'Later' })).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Bring back' }));
+    await waitFor(() => expect(onUpdateThreadMetadata).toHaveBeenCalledWith('ss-work', { wakeSnooze: true }));
+  });
+
+  it('re-opens with the new buttons when the thread is wrapped up while held open', async () => {
+    const { rerender, onArchive } = renderItem({ session: session('ss-work', { runtime: 'claude', status: 'idle', threadLifecycle: settleable }) });
+    const select = selectButton();
+    drag(select, PARTIAL_LEFT);
+    await screen.findByRole('button', { name: 'Wrap up' });
+    rerender(<ThreadsSessionItem session={session('ss-work', { runtime: 'claude', status: 'idle', threadLifecycle: { ...settleable, snoozed: true } })} onArchive={onArchive} onNotice={vi.fn()} onSelect={vi.fn()} />);
+    expect(shellOf(selectButton()).dataset.phase).toBe('idle');
   });
 
   it('offers Unarchive instead on an archived thread', async () => {
@@ -343,13 +415,13 @@ describe('dragging a row sideways with the mouse', () => {
     expect({ transform: rowOf(select).style.transform, selected: onSelect.mock.calls.length }).toEqual({ transform: '', selected: 1 });
   });
 
-  it('settles a thread and offers Undo, like the touch swipe', async () => {
-    const { onUpdateThreadMetadata, onNotice } = renderItem({ reorder: reorder(), session: session('ss-work', { runtime: 'v4', status: 'idle', threadLifecycle: settleable }) });
+  it('wraps a thread up and offers Undo, like the touch swipe', async () => {
+    const { onUpdateThreadMetadata, onNotice } = renderItem({ reorder: reorder(), session: session('ss-work', { runtime: 'claude', status: 'idle', threadLifecycle: settleable }) });
     const select = selectButton();
-    sidewaysDrag(select, rowOf(select), [250, 246, 190, 120, 60]);
+    sidewaysDrag(select, rowOf(select), [250, 246, 190, 100, 20]);
     await waitFor(() => expect(onUpdateThreadMetadata).toHaveBeenCalledWith('ss-work', { settled: true }));
     await waitFor(() => expect(onNotice).toHaveBeenCalledTimes(1));
-    expect(onNotice.mock.calls[0][0]).toMatchObject({ message: 'Thread settled', actionLabel: 'Undo' });
+    expect(onNotice.mock.calls[0][0]).toMatchObject({ message: 'Thread wrapped up', actionLabel: 'Undo' });
   });
 });
 
