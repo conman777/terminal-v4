@@ -372,6 +372,14 @@ pub(crate) fn parse_lsof_ports(text: &str) -> Vec<u16> {
     ports
 }
 
+/// A port V4 needs that the app's processes took anyway (for example a tool's default 8080).
+pub(crate) fn reserved_in_use(ports: &[u16], own_port: u16) -> Option<u16> {
+    ports
+        .iter()
+        .copied()
+        .find(|port| reserved_port(*port, own_port))
+}
+
 pub(crate) fn choose_port(ports: &[u16], guess: Option<u16>, own_port: u16) -> Option<u16> {
     let usable: Vec<u16> = ports
         .iter()
@@ -397,16 +405,18 @@ async fn command_output(program: &str, args: &[&str]) -> Option<String> {
     String::from_utf8(output.stdout).ok()
 }
 
-async fn process_table() -> Vec<(u32, u32)> {
+/// `None` when the table could not be read; never an empty table that would look like an exit.
+async fn process_table() -> Option<Vec<(u32, u32)>> {
     command_output("ps", &["-A", "-o", "pid=", "-o", "ppid="])
         .await
         .map(|text| parse_process_table(&text))
-        .unwrap_or_default()
+        .filter(|table| !table.is_empty())
 }
 
-pub(crate) async fn listening_ports(pids: &[u32]) -> Vec<u16> {
+/// `None` when lsof could not run; `Some(empty)` when nothing listens.
+pub(crate) async fn listening_ports(pids: &[u32]) -> Option<Vec<u16>> {
     if pids.is_empty() {
-        return Vec::new();
+        return Some(Vec::new());
     }
     let list = pids
         .iter()
@@ -419,7 +429,6 @@ pub(crate) async fn listening_ports(pids: &[u32]) -> Vec<u16> {
     )
     .await
     .map(|text| parse_lsof_ports(&text))
-    .unwrap_or_default()
 }
 
 /// Terminal output without escape sequences, as its last few non-empty lines.
@@ -613,7 +622,11 @@ async fn refresh(state: &AppState, user_id: &str, key: &RunKey) -> Option<Run> {
         None
     };
     let pids = match root {
-        Some(root) => descendants(root, &process_table().await),
+        Some(root) => match process_table().await {
+            Some(table) => descendants(root, &table),
+            // Unknown is not the same as gone: keep the last answer.
+            None => return Some(run),
+        },
         None => Vec::new(),
     };
     if pids.is_empty() {
@@ -623,8 +636,18 @@ async fn refresh(state: &AppState, user_id: &str, key: &RunKey) -> Option<Run> {
         }
     } else {
         run.seen_children = true;
-        let ports = listening_ports(&pids).await;
-        run.port = choose_port(&ports, run.guess, state.config().port);
+        let own_port = state.config().port;
+        if let Some(ports) = listening_ports(&pids).await {
+            if let Some(port) = reserved_in_use(&ports, own_port) {
+                let _ = manager.close(user_id, &run.session_id).await;
+                run.exited = Some(vec![format!(
+                    "Stopped because it took port {port}, which V4 needs. Give it another port to run it here."
+                )]);
+                run.port = None;
+            } else {
+                run.port = choose_port(&ports, run.guess, own_port);
+            }
+        }
     }
     if let Ok(mut runs) = runs().lock() {
         // Keep the newer value if Stop or a new Start replaced the run meanwhile.
@@ -1065,6 +1088,9 @@ mod tests {
         assert_eq!(choose_port(&[24678, 5174], Some(5173), 3020), Some(5174));
         assert_eq!(choose_port(&[5173, 5174], Some(5174), 3020), Some(5174));
         assert_eq!(choose_port(&[3030, 8080], None, 3020), None);
+        assert_eq!(reserved_in_use(&[5173, 8080], 3020), Some(8080));
+        assert_eq!(reserved_in_use(&[5173, 24678], 3020), None);
+        assert_eq!(reserved_in_use(&[3041], 3041), Some(3041));
     }
 
     #[test]
@@ -1080,7 +1106,7 @@ mod tests {
     async fn listening_ports_reads_this_process_listener() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let ports = listening_ports(&[std::process::id()]).await;
+        let ports = listening_ports(&[std::process::id()]).await.unwrap();
         assert!(ports.contains(&port), "{ports:?} should include {port}");
     }
 

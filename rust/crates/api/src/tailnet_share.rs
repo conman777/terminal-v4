@@ -502,6 +502,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reaches_a_dev_server_listening_only_on_ipv6_loopback() {
+        let Ok(target) = TcpListener::bind("[::1]:0").await else {
+            return;
+        };
+        let target_port = target.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = target.accept().await.unwrap();
+            let mut buffer = [0u8; 64];
+            let read = socket.read(&mut buffer).await.unwrap();
+            socket.write_all(&buffer[..read]).await.unwrap();
+        });
+        let (port, stop, _deadline, task) = forwarder(target_port, TTL).await;
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        stream.write_all(b"ping over ipv6").await.unwrap();
+        let mut reply = [0u8; 14];
+        stream.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"ping over ipv6");
+        stop.send(true).unwrap();
+        task.await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn expires_at_the_deadline_unless_extended() {
         let (target, server) = http_server().await;
         let (port, _stop, deadline, task) = forwarder(target, Duration::from_millis(300)).await;

@@ -63,6 +63,48 @@ describe('DevServerBar', () => {
     window.removeEventListener(OPEN_BROWSER_URL_EVENT, opened);
   });
 
+  it('keeps polling after a failed check and opens the app only once per run', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const answers = [
+      () => ok(view({ remembered: true, run: runAt('starting') })),
+      () => ({ ok: false, status: 500, json: async () => ({ error: 'busy' }) }),
+      () => ok(view({ remembered: true, run: runAt('running') })),
+      () => ok(view({ remembered: true, run: runAt('starting') })),
+      () => ok(view({ remembered: true, run: runAt('running') })),
+    ];
+    let index = 0;
+    serve({
+      'GET /api/dev-servers': () => answers[Math.min(index++, answers.length - 1)](),
+      'GET /api/tailnet-shares': () => ok([]),
+    });
+    const opened = vi.fn();
+    window.addEventListener(OPEN_BROWSER_URL_EVENT, opened);
+    render(<DevServerBar folder={FOLDER} />);
+    expect(await screen.findByText('Starting', { exact: false })).toBeInTheDocument();
+    for (let step = 0; step < 3; step += 1) await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(16000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('started for you'));
+    expect(index).toBeGreaterThanOrEqual(5);
+    expect(opened).toHaveBeenCalledTimes(1);
+    window.removeEventListener(OPEN_BROWSER_URL_EVENT, opened);
+  });
+
+  it('ends the phone link when the dev server is stopped', async () => {
+    serve({
+      'GET /api/dev-servers': () => ok(view({ remembered: true, run: runAt('running') })),
+      'GET /api/tailnet-shares': () => ok([{ id: 'share-1', targetPort: 5174, url: 'http://100.77.116.11:51234/', expiresAt: Date.now() + 60000 }]),
+      'DELETE /api/tailnet-shares/share-1': () => ({ ok: true, status: 204 }),
+      'POST /api/dev-servers/stop': () => ok(view({ remembered: true })),
+    });
+    render(<DevServerBar folder={FOLDER} />);
+    await screen.findByText(/^until /);
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('npm run dev is off');
+    expect(apiFetch.mock.calls.map(([url, options]) => `${options?.method || 'GET'} ${url.split('?')[0]}`).slice(-2))
+      .toEqual(['DELETE /api/tailnet-shares/share-1', 'POST /api/dev-servers/stop']);
+  });
+
   it('starts a confirmed command by itself and never an unconfirmed one', async () => {
     serve({
       'GET /api/dev-servers': () => ok(view({ remembered: true })),

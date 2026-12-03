@@ -44,6 +44,7 @@ export function DevServerBar({ folder }) {
   const [, setTick] = useState(0);
   const previousStatus = useRef(null);
   const announce = useRef(false);
+  const announced = useRef('');
   const autoTried = useRef('');
   const current = useRef(folder);
   current.current = folder;
@@ -52,8 +53,11 @@ export function DevServerBar({ folder }) {
   const accept = useCallback((value, forFolder) => {
     if (!value || forFolder !== current.current) return;
     const status = value.run?.status || null;
-    if (status === 'running' && value.run.url && (announce.current || previousStatus.current === 'starting')) {
+    // Once per run: a restart on a config change must not pull the Browser off the user's page.
+    if (status === 'running' && value.run.url && announced.current !== value.run.sessionId
+      && (announce.current || previousStatus.current === 'starting')) {
       announce.current = false;
+      announced.current = value.run.sessionId;
       window.dispatchEvent(new CustomEvent(OPEN_BROWSER_URL_EVENT, { detail: { url: value.run.url } }));
     }
     previousStatus.current = status;
@@ -100,16 +104,21 @@ export function DevServerBar({ folder }) {
   useEffect(() => {
     if (status !== 'starting' && status !== 'running') return undefined;
     let timer = null;
+    let cancelled = false;
     const schedule = () => {
       clearTimeout(timer);
-      if (document.visibilityState !== 'visible') return;
-      timer = setTimeout(async () => { await load(); }, status === 'starting' ? STARTING_POLL_MS : RUNNING_POLL_MS);
+      if (cancelled || document.visibilityState !== 'visible') return;
+      // Every load schedules the next one, so one failed request does not end polling.
+      timer = setTimeout(async () => { await load(); schedule(); }, status === 'starting' ? STARTING_POLL_MS : RUNNING_POLL_MS);
     };
-    const visible = () => { if (document.visibilityState === 'visible') load(); else clearTimeout(timer); };
+    const visible = () => {
+      clearTimeout(timer);
+      if (document.visibilityState === 'visible') load().then(schedule);
+    };
     schedule();
     document.addEventListener('visibilitychange', visible);
-    return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', visible); };
-  }, [status, info, load]);
+    return () => { cancelled = true; clearTimeout(timer); document.removeEventListener('visibilitychange', visible); };
+  }, [status, load]);
 
   const port = status === 'running' ? info.run.port : null;
   useEffect(() => {
@@ -129,6 +138,8 @@ export function DevServerBar({ folder }) {
 
   const stop = async () => {
     setBusy(true); setError(''); setLogs(null);
+    // The phone link would otherwise keep forwarding to whatever takes this port next.
+    if (share) await stopSharing();
     try { accept(await call('/api/dev-servers/stop', { method: 'POST', body: { path: folder } }), folder); }
     catch (stopError) { setError(stopError.message); }
     finally { setBusy(false); }
