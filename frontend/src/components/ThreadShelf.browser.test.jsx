@@ -1,0 +1,459 @@
+import { createServer } from 'node:http';
+import { execFileSync } from 'node:child_process';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { launchSharedChromium } from '../test/sharedChromium';
+
+// The Shelf and the Later / Wrap up swipe in a real browser. Set V4_BROWSER_ENGINE=webkit and V4_WEBKIT_EXECUTABLE to
+// run the mouse and trackpad cases in WebKit (touch needs Chromium's CDP, so those cases are skipped there).
+const webkitRun = process.env.V4_BROWSER_ENGINE === 'webkit';
+let browser, server, origin, bundle;
+let orderState = { revision: 0, projects: {} };
+
+async function launchBrowser() {
+  if (!webkitRun) return launchSharedChromium();
+  const { webkit } = await import('@playwright/test');
+  return webkit.launch({ executablePath: process.env.V4_WEBKIT_EXECUTABLE });
+}
+
+beforeAll(async () => {
+  const fixture = `
+    import React, { useState } from 'react';
+    import { createRoot } from 'react-dom/client';
+    import './src/styles.css';
+    import './src/WorkspaceUI.css';
+    import './src/ProUI.css';
+    import { ThemeProvider } from './src/contexts/ThemeContext';
+    import ThreadsSidebar from './src/components/ThreadsSidebar';
+    import { MobileDrawer } from './src/components/MobileDrawer';
+    const quiet = { supported: true, snoozed: false, requiresAttention: false, settlementSupported: true, settled: false, canSettle: true };
+    const make = (id, topic, extra = {}) => ({
+      id, title: topic, runtime: 'claude', status: 'idle', cwd: '/repo', updatedAt: '2026-03-05T18:00:00.000Z',
+      thread: { topic, projectPath: '/repo', lastActivityAt: '2026-03-05T18:00:00.000Z', ...extra.thread }, threadLifecycle: { ...quiet, ...extra.threadLifecycle }, ...extra.session,
+    });
+    const initial = () => [
+      make('ss-a', 'Alpha conversation about layout'),
+      make('ss-b', 'Bravo fork of alpha', { session: { runtime: 'codex' } }),
+      make('ss-c', 'Charlie delegated child task', { threadLifecycle: { settlementSupported: false, canSettle: false } }),
+      make('ss-d', 'Delta running job', { session: { status: 'running', isBusy: true }, threadLifecycle: { canSettle: false } }),
+      make('ss-e', 'Echo back later', { threadLifecycle: { snoozed: true, snoozedUntilMs: Date.now() + 30 * 60 * 1000 } }),
+      make('ss-f', 'Foxtrot wrapped up', { session: { status: 'completed' }, thread: { lastActivityAt: '2026-03-04T18:00:00.000Z' }, threadLifecycle: { settled: true, canSettle: false } }),
+      make('ss-g', 'Golf archived', { thread: { archived: true, lastActivityAt: '2026-03-03T18:00:00.000Z' } }),
+    ];
+    const apply = (item, update) => {
+      const next = { ...item, thread: { ...item.thread }, threadLifecycle: { ...item.threadLifecycle } };
+      if (update.snoozeForSeconds) Object.assign(next.threadLifecycle, { snoozed: true, snoozedUntilMs: Date.now() + update.snoozeForSeconds * 1000, settled: false });
+      if (update.wakeSnooze) next.threadLifecycle.snoozed = false;
+      if (update.settled === true) { next.status = 'completed'; Object.assign(next.threadLifecycle, { settled: true, canSettle: false }); }
+      if (update.settled === false) Object.assign(next.threadLifecycle, { settled: false, canSettle: true });
+      return next;
+    };
+    window.__log = [];
+    const hash = location.hash;
+    function App() {
+      const [list, setList] = useState(initial);
+      const patch = (id, change) => setList(items => items.map(item => (item.id === id ? { ...item, thread: { ...item.thread, ...change } } : item)));
+      const metadata = async (id, update) => { window.__log.push('meta:' + id + ':' + JSON.stringify(update)); setList(items => items.map(item => (item.id === id ? apply(item, update) : item))); return {}; };
+      const live = list.filter(item => !item.thread.archived);
+      const common = {
+        activeSessionId: hash === '#open' ? 'ss-e' : '', sessionActivity: { 'ss-d': { isBusy: true, busySince: Date.now() } },
+        sessionsGroupedByProject: [{ projectName: 'Repo', projectPath: '/repo', sessions: live }],
+        onSelectSession: id => window.__log.push('select:' + id),
+        onPinSession: id => { window.__log.push('pin:' + id); patch(id, { pinned: true }); },
+        onUnpinSession: id => { window.__log.push('unpin:' + id); patch(id, { pinned: false }); },
+        onArchiveSession: id => { window.__log.push('archive:' + id); patch(id, { archived: true }); },
+        onUnarchiveSession: id => { window.__log.push('unarchive:' + id); patch(id, { archived: false }); },
+        onUpdateThreadMetadata: metadata,
+      };
+      const noop = () => {};
+      if (hash === '#phone') {
+        return <MobileDrawer isOpen onClose={() => window.__log.push('close')} onCreateSession={noop} projects={[]} onViewChange={noop}
+          activeSessions={live} archivedSessions={list.filter(item => item.thread.archived)} {...common} />;
+      }
+      return <ThemeProvider><div style={{ width: hash === '#narrow' ? '100%' : 300, height: '100vh' }}><ThreadsSidebar
+        isCollapsed={false} workspacePath="/repo" onToggle={noop} projects={[]} pinnedSessions={live.filter(item => item.thread.pinned)} archivedSessions={list.filter(item => item.thread.archived)}
+        onTopicChange={noop} onCloseSession={noop} onCreateSession={noop} onCloseProject={noop} onAddProject={noop} onOpenSettings={noop} onTogglePreview={noop} onToggleFileManager={noop} logout={noop} {...common} /></div></ThemeProvider>;
+    }
+    createRoot(document.getElementById('root')).render(<App />);
+  `;
+  const out = execFileSync(process.execPath, ['-e', `require('esbuild').build({stdin:{contents:process.argv[1],resolveDir:process.cwd(),loader:'jsx'},bundle:true,write:false,outdir:'out',format:'iife',jsx:'automatic',loader:{'.css':'css','.svg':'dataurl','.png':'dataurl','.woff2':'dataurl','.woff':'dataurl','.ttf':'dataurl'},define:{'import.meta.env.VITE_API_URL':'""','import.meta.env.DEV':'false','import.meta.env.MODE':'"test"','import.meta.env.BASE_URL':'"/"','import.meta.env.PROD':'true'},logLevel:'error'}).then(r=>process.stdout.write(JSON.stringify(r.outputFiles.map(f=>({path:f.path,text:f.text})))))`, fixture], { cwd: process.cwd(), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  bundle = JSON.parse(out);
+  server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://x');
+    const send = (code, body, type = 'application/json') => { res.statusCode = code; res.setHeader('Content-Type', type); res.end(typeof body === 'string' ? body : JSON.stringify(body)); };
+    if (url.pathname === '/fixture.js') return send(200, bundle.find(f => f.path.endsWith('.js')).text, 'text/javascript');
+    if (url.pathname === '/fixture.css') return send(200, bundle.find(f => f.path.endsWith('.css')).text, 'text/css');
+    if (url.pathname === '/api/thread-order' && req.method === 'GET') return send(200, orderState);
+    if (url.pathname === '/api/thread-order' && req.method === 'PUT') {
+      let body = '';
+      req.on('data', chunk => { body += chunk; });
+      req.on('end', () => {
+        const input = JSON.parse(body);
+        if (input.expectedRevision !== orderState.revision) return send(409, { error: 'stale', current: orderState });
+        orderState = { revision: orderState.revision + 1, projects: { ...orderState.projects, [input.projectPath]: input.order } };
+        send(200, orderState);
+      });
+      return;
+    }
+    if (url.pathname === '/api/thread-lineage') return send(200, { links: [] });
+    if (url.pathname === '/api/workspace/tasks') return send(200, { tasks: [], schedules: [] });
+    if (url.pathname.startsWith('/api/')) return send(200, []);
+    send(200, '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/fixture.css"><div id="root"></div><script src="/fixture.js"></script>', 'text/html');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  origin = `http://127.0.0.1:${server.address().port}`;
+  browser = await launchBrowser();
+}, 60000);
+
+afterAll(async () => {
+  await browser?.close();
+  server?.closeAllConnections();
+  if (server) await new Promise(resolve => server.close(resolve));
+});
+
+const log = page => page.evaluate(() => window.__log);
+const metaLog = async page => (await log(page)).filter(entry => entry.startsWith('meta:'));
+const rowBox = (page, id) => page.locator(`[data-thread-id="${id}"]`).first().boundingBox();
+const settle = (page, ms = 450) => page.waitForTimeout(ms);
+const noOverflow = page => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
+const rowState = (page, id) => page.evaluate(rowId => {
+  const row = document.querySelector(`.threads-session-item[data-thread-id="${rowId}"]`);
+  return { transform: (row?.style.transform ?? '').replace(/translate3d\((-?\d+)px.*/, 'x$1'), phase: row?.parentElement.dataset.phase ?? null, buttons: [...(row?.querySelectorAll('.threads-swipe-action button') ?? [])].map(button => button.textContent) };
+}, id);
+
+async function openPage(context, hash = '', ready = '.threads-recent .threads-session-topic') {
+  const page = await context.newPage();
+  await page.goto(`${origin}/${hash}`);
+  await page.locator(ready).first().waitFor();
+  await page.waitForTimeout(250);
+  return page;
+}
+async function mouseDrag(page, from, to, { stepPx = 2, stepMs = 8, release = true } = {}) {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  const steps = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / stepPx));
+  for (let i = 1; i <= steps; i += 1) {
+    await page.mouse.move(from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps);
+    await page.waitForTimeout(stepMs);
+  }
+  if (release) await page.mouse.up();
+}
+async function wheelLeft(page, box, events) {
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  for (let i = 0; i < events; i += 1) { await page.mouse.wheel(14, 0); await page.waitForTimeout(14); }
+}
+async function touchPath(page, points, { stepMs = 22, release = true } = {}) {
+  const cdp = page.__cdp || (page.__cdp = await page.context().newCDPSession(page));
+  const send = (type, point) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: point ? [{ x: Math.round(point.x), y: Math.round(point.y) }] : [] });
+  await send('touchStart', points[0]);
+  for (const point of points.slice(1)) { await send('touchMove', point); await page.waitForTimeout(stepMs); }
+  if (release) await send('touchEnd');
+}
+const line = (from, to, steps = 12) => Array.from({ length: steps + 1 }, (_, i) => ({ x: from.x + ((to.x - from.x) * i) / steps, y: from.y + ((to.y - from.y) * i) / steps }));
+
+describe('the swipe left choices with a mouse and a trackpad', () => {
+  it('a partial mouse drag holds Later and Wrap up open; tapping elsewhere closes them; a click after the swipe does not open the thread', async () => {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+    try {
+      const page = await openPage(context);
+      const box = await rowBox(page, 'ss-a');
+      const y = box.y + box.height / 2;
+      await mouseDrag(page, { x: box.x + box.width * 0.85, y }, { x: box.x + box.width * 0.85 - 100, y: y + 1 });
+      await page.getByRole('button', { name: 'Later' }).waitFor();
+      await settle(page, 300);
+      expect(await rowState(page, 'ss-a')).toEqual({ transform: 'x-160', phase: 'open', buttons: ['Later', 'Wrap up'] });
+      const [later, wrap] = await Promise.all([page.getByRole('button', { name: 'Later' }).boundingBox(), page.getByRole('button', { name: 'Wrap up' }).boundingBox()]);
+      expect([Math.round(later.width), wrap.width >= 80, later.x < wrap.x, later.height >= 36]).toEqual([80, true, true, true]);
+      expect(await metaLog(page)).toEqual([]);
+      await page.mouse.click(box.x + 30, 550);
+      await page.waitForFunction(() => !document.querySelector('.threads-swipe-action'));
+      expect(await log(page)).toEqual([]);
+      await mouseDrag(page, { x: box.x + box.width * 0.85, y }, { x: box.x + box.width * 0.85 - 100, y });
+      await page.mouse.click(box.x + 20, y);
+      expect(await log(page)).toEqual([]);
+      await page.waitForFunction(() => !document.querySelector('.threads-swipe-action'));
+      await settle(page, 450);
+      await page.mouse.click(box.x + 40, y);
+      expect(await log(page)).toEqual(['select:ss-a']);
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('a full mouse drag commits Wrap up, with a 5 second Undo', async () => {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+    try {
+      const page = await openPage(context);
+      const box = await rowBox(page, 'ss-b');
+      const y = box.y + box.height / 2;
+      await mouseDrag(page, { x: box.x + box.width * 0.9, y }, { x: box.x + box.width * 0.9 - 250, y: y + 1 });
+      await page.waitForFunction(() => !document.querySelector('.threads-recent [data-thread-id="ss-b"]'));
+      expect(await metaLog(page)).toEqual(['meta:ss-b:{"settled":true}']);
+      await page.getByRole('status').filter({ hasText: 'Thread wrapped up' }).waitFor();
+      await page.getByRole('button', { name: 'Undo' }).click();
+      await page.waitForFunction(() => document.querySelector('.threads-recent [data-thread-id="ss-b"]'));
+      expect(await metaLog(page)).toEqual(['meta:ss-b:{"settled":true}', 'meta:ss-b:{"settled":false}']);
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('a partial trackpad swipe holds the buttons open and a long one commits', async () => {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+    try {
+      const page = await openPage(context);
+      const box = await rowBox(page, 'ss-a');
+      await wheelLeft(page, box, 9);
+      await page.getByRole('button', { name: 'Wrap up' }).waitFor();
+      await settle(page, 400);
+      expect(await rowState(page, 'ss-a')).toEqual({ transform: 'x-160', phase: 'open', buttons: ['Later', 'Wrap up'] });
+      expect(await noOverflow(page)).toBe(true);
+      await page.mouse.click(box.x + 30, 550);
+      await page.waitForFunction(() => !document.querySelector('.threads-swipe-action'));
+      const next = await rowBox(page, 'ss-b');
+      await wheelLeft(page, next, 26);
+      await page.waitForFunction(() => !document.querySelector('.threads-recent [data-thread-id="ss-b"]'), null, { timeout: 4000 });
+      expect(await metaLog(page)).toEqual(['meta:ss-b:{"settled":true}']);
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('Later opens a small menu, sends the chosen time, and the thread moves onto the Shelf with an Undo', async () => {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+    try {
+      const page = await openPage(context);
+      expect(await page.getByRole('button', { name: /^Shelf,/ }).getAttribute('aria-label')).toMatch(/^Shelf, 3 threads/);
+      const box = await rowBox(page, 'ss-a');
+      const y = box.y + box.height / 2;
+      await mouseDrag(page, { x: box.x + box.width * 0.85, y }, { x: box.x + box.width * 0.85 - 100, y });
+      await page.getByRole('button', { name: 'Later' }).click();
+      const menu = page.getByRole('menu', { name: 'Bring it back' });
+      await menu.waitFor();
+      const labels = await menu.getByRole('menuitem').evaluateAll(items => items.map(item => item.querySelector('span')?.textContent));
+      expect(labels.slice(0, 2)).toEqual(['In 1 hour', 'In 3 hours']);
+      expect(labels).toContain('Tomorrow morning');
+      expect(labels.at(-1)).toBe('Pick a time…');
+      expect(await rowState(page, 'ss-a')).toMatchObject({ phase: 'open' });
+      await menu.getByRole('menuitem', { name: /In 1 hour/ }).click();
+      await page.waitForFunction(() => !document.querySelector('.threads-recent [data-thread-id="ss-a"]'));
+      expect(await metaLog(page)).toEqual(['meta:ss-a:{"snoozeForSeconds":3600}']);
+      await page.getByRole('status').filter({ hasText: 'Back later' }).waitFor();
+      expect(await page.getByRole('button', { name: /^Shelf,/ }).getAttribute('aria-label')).toMatch(/^Shelf, 4 threads/);
+      await page.getByRole('button', { name: 'Undo' }).click();
+      await page.waitForFunction(() => document.querySelector('.threads-recent [data-thread-id="ss-a"]'));
+      expect(await metaLog(page)).toEqual(['meta:ss-a:{"snoozeForSeconds":3600}', 'meta:ss-a:{"wakeSnooze":true}']);
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('the in-menu picker rejects a time that is too far away, and a running thread can still go Later but not Archive', async () => {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+    try {
+      const page = await openPage(context);
+      await page.getByRole('button', { name: 'Working (1)' }).click();
+      const box = await rowBox(page, 'ss-d');
+      const y = box.y + box.height / 2;
+      await mouseDrag(page, { x: box.x + box.width * 0.85, y }, { x: box.x + box.width * 0.85 - 100, y });
+      await page.getByRole('button', { name: 'Archive' }).click();
+      await page.getByRole('status').filter({ hasText: 'Stop the thread first' }).waitFor();
+      await page.waitForFunction(() => !document.querySelector('.threads-swipe-action'));
+      await mouseDrag(page, { x: box.x + box.width * 0.85, y }, { x: box.x + box.width * 0.85 - 100, y });
+      await page.getByRole('button', { name: 'Later' }).click();
+      await page.getByRole('menuitem', { name: 'Pick a time…' }).click();
+      await page.getByLabel('Bring it back at').fill('2999-01-01T09:00');
+      await page.getByRole('button', { name: 'Set', exact: true }).click();
+      await page.getByRole('alert').filter({ hasText: 'between 1 minute and 30 days' }).waitFor();
+      expect(await metaLog(page)).toEqual([]);
+      const soon = await page.evaluate(() => { const d = new Date(Date.now() + 2 * 3600 * 1000); const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; });
+      await page.getByLabel('Bring it back at').fill(soon);
+      await page.getByRole('button', { name: 'Set', exact: true }).click();
+      await page.waitForFunction(() => window.__log.some(entry => entry.startsWith('meta:ss-d:')));
+      const [entry] = await metaLog(page);
+      const seconds = JSON.parse(entry.slice('meta:ss-d:'.length)).snoozeForSeconds;
+      expect(seconds).toBeGreaterThan(2 * 3600 - 120);
+      expect(seconds).toBeLessThanOrEqual(2 * 3600);
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('an honest Archive replaces Wrap up when the server cannot wrap the thread up', async () => {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+    try {
+      const page = await openPage(context);
+      const box = await rowBox(page, 'ss-c');
+      const y = box.y + box.height / 2;
+      await mouseDrag(page, { x: box.x + box.width * 0.85, y }, { x: box.x + box.width * 0.85 - 100, y });
+      await page.getByRole('button', { name: 'Archive' }).waitFor();
+      expect(await rowState(page, 'ss-c')).toMatchObject({ buttons: ['Later', 'Archive'] });
+      await mouseDrag(page, { x: box.x + 50, y }, { x: box.x + 50 - 200, y });
+      await page.waitForFunction(() => !document.querySelector('.threads-recent [data-thread-id="ss-c"]'));
+      expect((await log(page)).filter(entry => /archive|meta/.test(entry))).toEqual(['archive:ss-c']);
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('a vertical mouse drag still reorders', async () => {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+    try {
+      orderState = { revision: 0, projects: {} };
+      const page = await openPage(context);
+      const c = await rowBox(page, 'ss-c');
+      const a = await rowBox(page, 'ss-a');
+      await mouseDrag(page, { x: c.x + 60, y: c.y + c.height / 2 }, { x: c.x + 60, y: a.y + 3 });
+      await page.waitForFunction(() => document.querySelector('.threads-recent .threads-session-topic').textContent.startsWith('Charlie'));
+      expect(orderState.projects['/repo'].slice(0, 4)).toEqual(['ss-c', 'ss-a', 'ss-b', 'ss-d']);
+      expect((await log(page)).filter(entry => /archive|pin|select|meta/.test(entry))).toEqual([]);
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('swipe right still pins', async () => {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+    try {
+      const page = await openPage(context);
+      const b = await rowBox(page, 'ss-b');
+      await mouseDrag(page, { x: b.x + 30, y: b.y + b.height / 2 }, { x: b.x + b.width * 0.85, y: b.y + b.height / 2 });
+      await page.waitForFunction(() => window.__log.includes('pin:ss-b'));
+    } finally { await context.close(); }
+  }, 60000);
+});
+
+describe('the Shelf on desktop', () => {
+  it('is one quiet line; opening it covers the list below the header, Back later first with a time, and Esc closes it', async () => {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+    try {
+      const page = await openPage(context);
+      expect(await page.evaluate(() => ['Snoozed', 'Settled', 'Archived'].map(name => [...document.querySelectorAll('.threads-shelf-toggle')].some(node => node.textContent.includes(name))))).toEqual([false, false, false]);
+      const bar = page.getByRole('button', { name: /^Shelf,/ });
+      const barBox = await bar.boundingBox();
+      const footerBox = await page.locator('.pro-sidebar-footer').boundingBox();
+      expect(barBox.y + barBox.height).toBeLessThanOrEqual(footerBox.y + 1);
+      expect(barBox.height).toBeLessThan(40);
+      expect(await page.evaluate(() => document.querySelector('.threads-shelf-bar-due') !== null)).toBe(true);
+      await bar.click();
+      const panel = page.getByRole('region', { name: 'Shelf' });
+      await panel.waitFor();
+      const [panelBox, headerBox, tree] = await Promise.all([panel.boundingBox(), page.locator('.pro-sidebar-header').boundingBox(), page.locator('.threads-list-body').boundingBox()]);
+      expect([panelBox.y >= headerBox.y + headerBox.height - 1, Math.abs(panelBox.height - tree.height) <= 2, panelBox.width <= 300]).toEqual([true, true, true]);
+      expect(await page.evaluate(() => [...document.querySelectorAll('.threads-shelf-panel .shelf-section-head')].map(head => [head.getAttribute('aria-label'), head.getAttribute('aria-expanded')]))).toEqual([['Back later (1)', 'true'], ['Wrapped up (1)', 'false'], ['Archived (1)', 'false']]);
+      expect(await panel.locator('.shelf-time').first().textContent()).toMatch(/^in (29|30)m$/);
+      expect(await noOverflow(page)).toBe(true);
+      await page.keyboard.press('Escape');
+      await panel.waitFor({ state: 'detached' });
+      await page.getByRole('button', { name: /^Shelf,/ }).waitFor();
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('keeps the open thread in the list with a Shelf tag, and finds shelved threads by name', async () => {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+    try {
+      const page = await openPage(context, '#open');
+      const card = page.locator('.threads-session-item[data-thread-id="ss-e"]');
+      await card.waitFor();
+      expect(await card.locator('.threads-shelf-tag').textContent()).toBe('Shelf');
+      await page.reload();
+      await page.getByRole('textbox', { name: 'Search threads' }).fill('golf');
+      await page.getByRole('region', { name: 'On the Shelf' }).locator('[data-thread-id="ss-g"]').waitFor();
+      expect(await page.locator('[data-thread-id="ss-g"] .threads-shelf-tag').textContent()).toBe('Shelf');
+    } finally { await context.close(); }
+  }, 60000);
+});
+
+describe.skipIf(webkitRun)('touch swipe on a phone-width sidebar', () => {
+  it('360px: a short swipe holds both buttons open, tapping elsewhere closes them, and a full swipe commits Wrap up', async () => {
+    const context = await browser.newContext({ viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true });
+    try {
+      const page = await openPage(context, '#narrow');
+      const box = await rowBox(page, 'ss-a');
+      const y = box.y + box.height / 2;
+      await touchPath(page, line({ x: box.x + box.width * 0.85, y }, { x: box.x + box.width * 0.85 - 100, y }));
+      await page.getByRole('button', { name: 'Later' }).waitFor();
+      await settle(page, 300);
+      expect(await rowState(page, 'ss-a')).toEqual({ transform: 'x-160', phase: 'open', buttons: ['Later', 'Wrap up'] });
+      const wrap = await page.getByRole('button', { name: 'Wrap up' }).boundingBox();
+      expect(wrap.x + wrap.width).toBeLessThanOrEqual(361);
+      expect(wrap.height).toBeGreaterThanOrEqual(40);
+      expect(await noOverflow(page)).toBe(true);
+      await page.touchscreen.tap(20, 550);
+      await page.waitForFunction(() => !document.querySelector('.threads-swipe-action'));
+      expect(await log(page)).toEqual([]);
+      const b = await rowBox(page, 'ss-b');
+      await touchPath(page, line({ x: b.x + b.width * 0.9, y: b.y + b.height / 2 }, { x: b.x + b.width * 0.9 - 260, y: b.y + b.height / 2 }));
+      await page.waitForFunction(() => !document.querySelector('.threads-recent [data-thread-id="ss-b"]'));
+      expect(await metaLog(page)).toEqual(['meta:ss-b:{"settled":true}']);
+      expect(await log(page)).not.toContain('select:ss-b');
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('360px: a vertical touch drag does not swipe, and a tap opens the thread', async () => {
+    const context = await browser.newContext({ viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true });
+    try {
+      const page = await openPage(context, '#narrow');
+      const b = await rowBox(page, 'ss-b');
+      await touchPath(page, line({ x: b.x + 150, y: b.y + 10 }, { x: b.x + 160, y: b.y + 150 }));
+      expect(await rowState(page, 'ss-b')).toMatchObject({ transform: '', phase: 'idle' });
+      await page.touchscreen.tap(b.x + 100, b.y + b.height / 2);
+      expect(await log(page)).toEqual(['select:ss-b']);
+    } finally { await context.close(); }
+  }, 60000);
+});
+
+describe.skipIf(webkitRun)('the phone drawer', () => {
+  const phone = browser => browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  it('390px: Shelf is the last line of Threads, before Projects, with no Snoozed, Settled or Archived sections', async () => {
+    const context = await phone(browser);
+    try {
+      const page = await openPage(context, '#phone', '.md-thread-row');
+      const layout = await page.evaluate(() => {
+        const shelf = document.querySelector('.threads-shelf-bar');
+        const projects = [...document.querySelectorAll('.mobile-drawer-section-collapsible-modern')].find(node => node.textContent.includes('Projects'));
+        const sections = [...document.querySelectorAll('.md-shelf-section')].map(node => node.getAttribute('aria-label'));
+        return { shelfBeforeProjects: Boolean(shelf.compareDocumentPosition(projects) & Node.DOCUMENT_POSITION_FOLLOWING), sections, shelfHeight: shelf.getBoundingClientRect().height, label: shelf.getAttribute('aria-label') };
+      });
+      expect(layout.shelfBeforeProjects).toBe(true);
+      expect(layout.sections.filter(name => /Snoozed|Settled|Archived/.test(name))).toEqual([]);
+      expect(layout.shelfHeight).toBeGreaterThanOrEqual(40);
+      expect(layout.label).toMatch(/^Shelf, 3 threads/);
+      expect(await noOverflow(page)).toBe(true);
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('390px: the sheet has 40px tap targets, opens a thread, and closes by swiping down, tapping outside or Esc', async () => {
+    const context = await phone(browser);
+    try {
+      const page = await openPage(context, '#phone', '.md-thread-row');
+      await page.getByRole('button', { name: /^Shelf,/ }).tap();
+      const sheet = page.getByRole('dialog', { name: 'Shelf' });
+      await sheet.waitFor();
+      const small = await sheet.locator('button').evaluateAll(nodes => nodes.map(node => [node.getAttribute('aria-label') || node.textContent, node.getBoundingClientRect().height]).filter(([, height]) => height > 0 && height < 40));
+      expect(small).toEqual([]);
+      expect(await noOverflow(page)).toBe(true);
+      const sheetBox = await sheet.boundingBox();
+      expect(sheetBox.y + sheetBox.height).toBeLessThanOrEqual(845);
+      await touchPath(page, line({ x: 195, y: sheetBox.y + 20 }, { x: 195, y: sheetBox.y + 220 }));
+      await sheet.waitFor({ state: 'detached' });
+      await page.getByRole('button', { name: /^Shelf,/ }).tap();
+      await sheet.waitFor();
+      await page.touchscreen.tap(195, 40);
+      await sheet.waitFor({ state: 'detached' });
+      await page.getByRole('button', { name: /^Shelf,/ }).tap();
+      await page.getByRole('button', { name: 'Open Echo back later' }).tap();
+      await sheet.waitFor({ state: 'detached' });
+      expect((await log(page)).filter(entry => /select|close/.test(entry))).toEqual(['select:ss-e', 'close']);
+    } finally { await context.close(); }
+  }, 60000);
+
+  it('390px: a row swipe holds Later and Wrap up open, and Later sends it to the Shelf', async () => {
+    const context = await phone(browser);
+    try {
+      const page = await openPage(context, '#phone', '.md-thread-row');
+      const row = page.locator('[data-reorder-id="ss-a"]');
+      const box = await row.boundingBox();
+      const y = box.y + box.height / 2;
+      await touchPath(page, line({ x: box.x + box.width * 0.85, y }, { x: box.x + box.width * 0.85 - 100, y }));
+      await page.getByRole('button', { name: 'Later' }).waitFor();
+      await settle(page, 300);
+      const [later, wrap] = await Promise.all([page.getByRole('button', { name: 'Later' }).boundingBox(), page.getByRole('button', { name: 'Wrap up' }).boundingBox()]);
+      expect([later.height >= 40, wrap.height >= 40]).toEqual([true, true]);
+      await page.getByRole('button', { name: 'Later' }).tap();
+      const item = page.getByRole('menuitem', { name: /In 3 hours/ });
+      expect((await item.boundingBox()).height).toBeGreaterThanOrEqual(40);
+      await item.tap();
+      await page.waitForFunction(() => !document.querySelector('[data-reorder-id="ss-a"]'));
+      expect(await metaLog(page)).toEqual(['meta:ss-a:{"snoozeForSeconds":10800}']);
+      expect(await page.getByRole('button', { name: /^Shelf,/ }).getAttribute('aria-label')).toMatch(/^Shelf, 4 threads/);
+      expect(await log(page)).not.toContain('close');
+    } finally { await context.close(); }
+  }, 60000);
+});

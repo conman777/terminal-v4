@@ -7,6 +7,7 @@ const AXIS_RATIO = 1.5;
 const COMMIT_FRACTION = 0.5;
 const OPEN_FRACTION = 0.4;
 const FLICK_VELOCITY = 0.8;
+const PAIR_COMMIT_MARGIN = 36;
 const BACK_VELOCITY = 0.5;
 const RESISTANCE = 0.35;
 const SPRING = 'transform 200ms cubic-bezier(.2,.8,.2,1)';
@@ -31,9 +32,11 @@ export function isSidewaysDrag(dx, dy) {
   return Math.abs(dx) > AXIS_RATIO * Math.abs(dy);
 }
 
-// A full swipe must go clearly past the held-open buttons, or a two-button row would commit while still opening.
+// A single button commits at half the row. Two held-open buttons would be reached before that on a narrow row,
+// so a full swipe there must go clearly past them.
 export function commitThreshold(width, actionWidth = ACTION_WIDTH) {
-  return Math.max(width * COMMIT_FRACTION, actionWidth * 1.35);
+  const half = width * COMMIT_FRACTION;
+  return actionWidth > ACTION_WIDTH ? Math.max(half, actionWidth + PAIR_COMMIT_MARGIN) : half;
 }
 
 export function rubberBand(offset, width, threshold = width * COMMIT_FRACTION) {

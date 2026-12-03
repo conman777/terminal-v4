@@ -31,7 +31,8 @@ export default function LaterMenu({ anchor, onChoose, onClose, touch = false }) 
 
   useEffect(() => {
     const dismiss = event => { if (!menuRef.current?.contains(event.target)) onClose(); };
-    const dismissOnScroll = event => { if (!menuRef.current?.contains(event.target)) onClose(); };
+    // The row that owns the Later button scrolls a little when a click brings the button into view; that is not the user leaving.
+    const dismissOnScroll = event => { if (!menuRef.current?.contains(event.target) && !event.target.closest?.('.threads-swipe')) onClose(); };
     document.addEventListener('pointerdown', dismiss);
     document.addEventListener('scroll', dismissOnScroll, true);
     const dismissOnResize = () => onClose();
