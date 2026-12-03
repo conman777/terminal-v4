@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { LightweightMarkdown } from './LightweightMarkdown';
+import { loadedKatex } from '../utils/katexLoader';
 import ToolCallBlock from './ToolCallBlock';
 import userEvent from '@testing-library/user-event';
 
@@ -79,17 +80,18 @@ describe('LightweightMarkdown', () => {
     expect(view.container).toHaveTextContent('<details onclick="alert(1)">');
   });
 
-  it('renders inline and block math accessibly while leaving code and currency literal', () => {
+  it('renders inline and block math accessibly while leaving code and currency literal', async () => {
     const view = render(<LightweightMarkdown content={'The formula is $E=mc^2$. Price: $5 and $10.\n\n$$\n\\frac{1}{2}\n$$\n\n`$x$`\n\n```tex\n$x$\n```'} />);
-    expect(view.container.querySelectorAll('.katex-mathml math')).toHaveLength(2);
+    await waitFor(() => expect(view.container.querySelectorAll('.katex-mathml math')).toHaveLength(2));
     expect(screen.getByText('The formula is', { exact: false })).toBeVisible();
     expect(view.container.textContent).toContain('Price: $5 and $10.');
     expect(view.container.querySelector('code.inline-code')).toHaveTextContent('$x$');
     expect(screen.getByRole('region', { name: 'tex code' })).toHaveTextContent('$x$');
   });
 
-  it('shows invalid math as literal text and does not enable unsafe TeX HTML commands', () => {
+  it('shows invalid math as literal text and does not enable unsafe TeX HTML commands', async () => {
     const view = render(<LightweightMarkdown content={'$\\badcommand$ and $\\includegraphics{https://example.test/x.png}$'} />);
+    await waitFor(() => expect(loadedKatex()).not.toBeNull());
     expect(view.container.textContent).toContain('\\badcommand');
     expect(view.container.querySelector('img')).toBeNull();
     expect(view.container.querySelector('a')).toBeNull();
