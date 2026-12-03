@@ -1,10 +1,10 @@
 export const MAX_CONTEXT_CHARS = 8000;
 const MAX_LABEL = 120;
 const SAFE_ID = /^[\w.:-]{1,128}$/;
-const KINDS = ['terminal', 'thread', 'pr'];
+const KINDS = ['terminal', 'thread', 'pr', 'browser'];
 const CLOSE = '</composer-context';
 const ESCAPED_CLOSE = '<\\/composer-context';
-const BLOCK = /^<composer-context kind="(terminal|thread|pr)" label="([^"]*)"(?: id="([^"]*)")?(?: truncated="true")?>\n([\s\S]*?)\n<\/composer-context>\n?/;
+const BLOCK = /^<composer-context kind="(terminal|thread|pr|browser)" label="([^"]*)"(?: id="([^"]*)")?(?: truncated="true")?>\n([\s\S]*?)\n<\/composer-context>\n?/;
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
 
 const SECRET_RULES = [
@@ -91,5 +91,5 @@ export function removeContext(value, index) {
 
 export function redactContextBlocks(value) {
   const { chips, text } = splitContext(value);
-  return joinContext(chips.map(chip => (chip.kind === 'terminal' ? { ...chip, body: redactSecrets(chip.body).slice(-MAX_CONTEXT_CHARS) } : chip)), text);
+  return joinContext(chips.map(chip => (chip.kind === 'terminal' || chip.kind === 'browser' ? { ...chip, body: redactSecrets(chip.body).slice(-MAX_CONTEXT_CHARS) } : chip)), text);
 }

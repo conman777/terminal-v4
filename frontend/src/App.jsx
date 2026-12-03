@@ -83,6 +83,7 @@ import { resolveDesktopTerminalInputPreference } from './utils/desktopTypingPref
 
 import { WorkspaceBrowser, PreviewPanel, SettingsModal, BookmarkModal, ApiSettingsModal, BrowserSettingsModal, ProcessManagerModal, DeviceRelayPanel, RemoteDesktopPanel, RemoteHostPanel, RemoteTunnelsPanel, FolderBrowserModal, AddScanFolderModal, FileManager, ScreenshotGallery, CommandPalette, FindInThread, SystemResourcesView } from './appLazyPanels';
 import { browserAppFolder, publishBrowserAppFolder } from './utils/browserAppFolder';
+import { publishBrowserThread } from './utils/browserPick';
 import { isTextEntryElement } from './utils/isTextEntryElement';
 import { OPEN_BROWSER_URL_EVENT, OPEN_TERMINAL_EVENT, opensInBrowser, phonePreviewOpensBrowser, requestBrowserOpen, subscribeBrowserOpenRequests, subscribeSimplePreviewRequests } from './utils/browserOpenRequest';
 
@@ -1715,6 +1716,7 @@ function AppContent({ serverControl }) {
   const insertNavigationPrompt = navigationCanInsert ? prompt => {
     getComposerDraftStore(navigationDraftId).setText(value => value.trim() ? `${value}\n\n${prompt}` : prompt);
   } : undefined;
+  useEffect(() => publishBrowserThread(navigationCanInsert ? { id: navigationDraftId, title: navigationSession?.thread?.topic || navigationSession?.title || 'New thread' } : null), [navigationCanInsert, navigationDraftId, navigationSession?.thread?.topic, navigationSession?.title]);
   const insertNavigationContext = navigationCanInsert ? context => {
     getComposerDraftStore(navigationDraftId).setText(value => context + (value.trim() ? `\n\nTask:\n${value}` : ''));
   } : undefined;

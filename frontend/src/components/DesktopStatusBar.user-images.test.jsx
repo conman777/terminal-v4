@@ -3,6 +3,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DesktopStatusBar } from './DesktopStatusBar';
+import { hasBrowserPickImages, queueBrowserPickImage, takeBrowserPickImages } from '../utils/browserPick';
 
 vi.mock('../contexts/AutocorrectContext', () => ({ useAutocorrect: () => ({ autocorrectEnabled: false, toggleAutocorrect: vi.fn() }) }));
 vi.mock('../utils/api', () => ({ uploadScreenshot: vi.fn(), apiFetch: vi.fn(), apiGet: vi.fn(), apiPost: vi.fn(), apiPut: vi.fn(), apiDelete: vi.fn() }));
@@ -63,6 +64,23 @@ describe('owned image controller presentation in the real shared StatusBar', () 
     expect(send()).toBeEnabled(); fireEvent.click(send());
     expect(onComposerSubmit).toHaveBeenCalledExactlyOnceWith('');
     expect(uploadScreenshot).not.toHaveBeenCalled(); expect(apiFetch).not.toHaveBeenCalled();
+  });
+
+  it('takes pictures from the Browser\'s Add to message once, only in the matching thread that can add images', async () => {
+    const picture = new File(['png'], 'button-Hero.jsx-42.png', { type: 'image/png' });
+    const blocked = controller({ items: [], canAdd: false });
+    const first = render(<DesktopStatusBar {...props({ userImages: blocked })} />);
+    queueBrowserPickImage('ss-gui-fixture', picture);
+    queueBrowserPickImage('ss-other-thread', picture);
+    expect(blocked.addFiles).not.toHaveBeenCalled();
+    expect(hasBrowserPickImages('ss-gui-fixture')).toBe(true);
+    first.unmount();
+    const ready = controller({ items: [] }), sibling = controller({ items: [] });
+    render(<><DesktopStatusBar {...props({ userImages: ready })} /><DesktopStatusBar {...props({ userImages: sibling })} /></>);
+    await waitFor(() => expect(ready.addFiles.mock.calls.length + sibling.addFiles.mock.calls.length).toBe(1));
+    expect([...ready.addFiles.mock.calls, ...sibling.addFiles.mock.calls]).toEqual([[[picture], { source: 'browser' }]]);
+    expect(hasBrowserPickImages('ss-gui-fixture')).toBe(false);
+    expect(takeBrowserPickImages('ss-other-thread')).toEqual([picture]);
   });
 
   it('passes the ordered multiple picker files to the controller instead of the legacy path uploader', async () => {

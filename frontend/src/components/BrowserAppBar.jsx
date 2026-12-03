@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '../utils/api';
 import { useBrowserAppFolder } from '../utils/browserAppFolder';
+import { openPortOnPhone } from '../utils/phoneShare';
 import './BrowserAppBar.css';
 
 export { OPEN_BROWSER_URL_EVENT, OPEN_TERMINAL_EVENT } from '../utils/browserOpenRequest';
@@ -164,15 +165,9 @@ export function DevServerBar({ folder }) {
 
   const openInSafari = async () => {
     if (!port) return;
-    // iOS only opens a new tab during the tap itself, so open it now and point it at the link after.
-    const tab = window.open('about:blank', '_blank');
     setError(''); setShareHelp(false);
-    try {
-      const created = await call('/api/tailnet-shares', { method: 'POST', body: { port } });
-      setShare(created);
-      if (tab) { tab.opener = null; tab.location.href = created.url; } else window.open(created.url, '_blank', 'noopener');
-    } catch (shareError) {
-      tab?.close();
+    try { setShare(await openPortOnPhone(port)); }
+    catch (shareError) {
       setError(shareError.message);
       setShareHelp(true);
     }

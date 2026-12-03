@@ -1,4 +1,5 @@
 .workspace-browser {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -460,6 +461,385 @@
   min-width: 0;
   min-height: 0;
   background: var(--bg-base);
+}
+
+/* Point, View as and Console */
+.workspace-browser .workspace-browser-tool,
+.workspace-browser-view > summary {
+  position: relative;
+  color: var(--text-secondary);
+}
+
+.workspace-browser .workspace-browser-tool[aria-pressed=true],
+.workspace-browser-view > summary[data-active=true] {
+  background: rgb(255 255 255 / 11%);
+  color: var(--text-primary);
+}
+
+.workspace-browser-badge {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  box-sizing: border-box;
+  border-radius: 7px;
+  background: var(--error);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.workspace-browser-view-menu {
+  width: min(220px, calc(100vw - 32px));
+  padding: 4px;
+}
+
+.workspace-browser-menu .workspace-browser-menu-heading {
+  margin: 0;
+  padding: 6px 10px 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.workspace-browser-menu .workspace-browser-menu-note {
+  margin: 0 10px 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.workspace-browser-menu .workspace-browser-view-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 0;
+  font-size: 14px;
+}
+
+.workspace-browser-menu .workspace-browser-view-option[aria-pressed=true] {
+  background: rgb(255 255 255 / 4%);
+  font-weight: 500;
+}
+
+.workspace-browser-view-option small {
+  display: inline-flex;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.workspace-browser-view-menu hr {
+  margin: 4px 6px;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.workspace-browser-point-hint {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 8px 2px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.workspace-browser-point-hint > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.workspace-browser-surface.pointing {
+  cursor: crosshair;
+}
+
+.workspace-browser-pick-box {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid #60a5fa;
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+.workspace-browser-pick-box > span {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: -2px;
+  max-width: 260px;
+  overflow: hidden;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: #60a5fa;
+  color: #000;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.workspace-browser-pick-box > span.below {
+  top: calc(100% + 4px);
+  bottom: auto;
+}
+
+/* The sheet and console float over the page so opening them never resizes it. */
+.workspace-browser-point-sheet,
+.workspace-browser-console {
+  position: absolute;
+  z-index: 4;
+  box-sizing: border-box;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.workspace-browser-point-sheet {
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(340px, calc(100% - 24px));
+  padding: 12px;
+  border-radius: 8px;
+  outline: none;
+}
+
+.workspace-browser-point-grab {
+  display: none;
+}
+
+.workspace-browser-point-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.workspace-browser-point-thumb {
+  width: 44px;
+  height: 32px;
+  flex-shrink: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  object-fit: cover;
+  background: #fff;
+}
+
+.workspace-browser-point-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.workspace-browser-point-title {
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.workspace-browser-point-source {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font: 12px/16px var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.workspace-browser-point-note {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid rgb(255 255 255 / 11%);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  resize: none;
+}
+
+.workspace-browser-point-error {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.workspace-browser-point-error[role=alert] {
+  color: var(--error);
+}
+
+.workspace-browser-point-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.workspace-browser .workspace-browser-point-actions button {
+  flex: 1;
+  min-height: 36px;
+  border-color: rgb(255 255 255 / 11%);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.workspace-browser .workspace-browser-point-actions button.primary {
+  border-color: transparent;
+  background: var(--accent-primary);
+  color: #fff;
+}
+
+.workspace-browser .workspace-browser-point-actions button.primary:hover:not(:disabled) {
+  background: var(--accent-primary);
+  filter: brightness(1.08);
+}
+
+.workspace-browser-console {
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  height: min(50%, 360px);
+  border-width: 1px 0 0;
+}
+
+.workspace-browser-console-bar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.workspace-browser-console-filters {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+}
+
+.workspace-browser .workspace-browser-console-filters button {
+  color: var(--text-secondary);
+}
+
+.workspace-browser .workspace-browser-console-filters button[aria-pressed=true] {
+  background: rgb(255 255 255 / 8%);
+  color: var(--text-primary);
+}
+
+.workspace-browser-console-count {
+  color: var(--error);
+}
+
+.workspace-browser-console-error {
+  margin: 0;
+  padding: 6px 12px;
+  color: var(--error);
+  font-size: 12px;
+}
+
+.workspace-browser-console-list {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+  overscroll-behavior: contain;
+}
+
+.workspace-browser-console-list > li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  font: 12px/16px var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
+}
+
+.workspace-browser-console-list > li[data-level=error] {
+  color: var(--error);
+}
+
+.workspace-browser-console-list > li[data-level=warning] {
+  color: var(--warning);
+}
+
+.workspace-browser-console-list > li.workspace-browser-console-empty {
+  border: 0;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+}
+
+.workspace-browser-console-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.workspace-browser-console-where {
+  color: var(--text-secondary);
+}
+
+@media (max-width: 600px), (pointer: coarse) {
+  .workspace-browser-point-sheet {
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: auto;
+    padding: 10px 14px 18px;
+    border-width: 1px 0 0;
+    border-radius: 16px 16px 0 0;
+  }
+
+  .workspace-browser-point-grab {
+    display: block;
+    width: 36px;
+    height: 4px;
+    margin: 0 auto;
+    border-radius: 4px;
+    background: rgb(255 255 255 / 18%);
+  }
+
+  .workspace-browser-point-note {
+    font-size: 16px;
+  }
+
+  .workspace-browser .workspace-browser-point-actions button {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .workspace-browser-console {
+    height: min(60%, 420px);
+  }
+
+  .workspace-browser-heading .workspace-browser-title {
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .workspace-browser-heading .workspace-browser-icon,
+  .workspace-browser-heading .workspace-browser-actions > summary {
+    width: 44px;
+    height: 44px;
+  }
 }
 
 @media (max-width: 600px), (pointer: coarse) {

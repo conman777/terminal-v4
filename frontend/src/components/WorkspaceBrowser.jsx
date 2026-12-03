@@ -7,6 +7,12 @@ import { RESERVED_LOCAL_PORTS, localAppOrigin, requestSimplePreview, subscribeBr
 import './WorkspaceBrowser.css';
 import { PreviewIcon } from './preview/PreviewIcon';
 import BrowserAppBar from './BrowserAppBar';
+import BrowserConsole from './BrowserConsole';
+import BrowserPointSheet from './BrowserPointSheet';
+import BrowserViewMenu from './BrowserViewMenu';
+import { BrowserIcon } from './BrowserIcons';
+import { addBrowserPickToDraft, browserPickImageFile, queueBrowserPickImage, useBrowserThread } from '../utils/browserPick';
+import { openPortOnPhone } from '../utils/phoneShare';
 
 const BASE = '/api/workspace-browser/sessions';
 const PROFILE = '/api/workspace-browser/profile';
@@ -69,6 +75,19 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
   const [menuBusy, setMenuBusy] = useState('');
   const [apps, setApps] = useState([]);
   const [openSignal, setOpenSignal] = useState(0);
+  const [pointMode, setPointMode] = useState(false);
+  const [pick, setPick] = useState(null);
+  const [picking, setPicking] = useState(false);
+  const [pickError, setPickError] = useState('');
+  const [picksAdded, setPicksAdded] = useState(0);
+  const [consoleOpen, setConsoleOpen] = useState(false);
+  const [surfaceBox, setSurfaceBox] = useState(null);
+  const thread = useBrowserThread();
+  const pointStart = useRef(null), pickingRef = useRef(false);
+  const view = state.view?.name ? state.view : { name: 'fit', rotated: false };
+  const preset = view.name !== 'fit';
+  const presetRef = useRef(preset), wasPreset = useRef(preset);
+  presetRef.current = preset;
   const menuRef = useRef(null);
   const resumeAddress = useRef(null);
   const lifecycle = useRef(null), sessionRef = useRef(null), addressRef = useRef(null), surfaceRef = useRef(null), closeRef = useRef(null);
@@ -272,10 +291,14 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
     if (!session || typeof ResizeObserver === 'undefined') return;
     let timer, previous = '';
     const update = (force = false) => {
-      const dimensions = viewportSize(surfaceRef.current?.getBoundingClientRect());
+      const box = surfaceRef.current?.getBoundingClientRect();
+      const dimensions = viewportSize(box);
       if (!dimensions) return;
       const { width, height } = dimensions;
       observedSurface.current = dimensions;
+      setSurfaceBox(current => current?.width === box.width && current?.height === box.height ? current : { width: box.width, height: box.height });
+      // A chosen device keeps its own size; the picture is scaled to fit instead.
+      if (presetRef.current) { previous = ''; return; }
       const next = `${width}:${height}`;
       if ((!force && previous === next) || (resizeFence.current?.width === width && resizeFence.current?.height === height)) return;
       previous = next;
@@ -318,6 +341,12 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
   useEffect(() => {
     if (!state.dialog && !dragging.current) resizeFence.current?.start();
   }, [state.dialog?.id]);
+  useEffect(() => {
+    if (preset && resizeFence.current) { resizeFence.current = null; setResizing(false); }
+    if (wasPreset.current && !preset) requestResize.current?.();
+    wasPreset.current = preset;
+  }, [preset]);
+  useEffect(() => { setPick(null); setPickError(''); pointStart.current = null; }, [state.activeTabId]);
   useEffect(() => subscribeBrowserOpenRequests(() => setOpenSignal(value => value + 1)), []);
   useEffect(() => {
     if (!session) return;
@@ -450,7 +479,71 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
     if (!pointerGesture.current || !Number.isSafeInteger(frame?.revision)) return;
     inputSequence.current = { id: pointerGesture.current, at: Date.now(), tabId: frame.tabId, documentId: frame.documentId, width: frame.width, height: frame.height };
   }
+  async function pickAt({ x, y }) {
+    const id = sessionRef.current;
+    if (!id || pickingRef.current) return;
+    pickingRef.current = true; setPicking(true); setPickError(''); setPick(null);
+    try {
+      const value = await request(`${BASE}/${id}/command`, { method: 'POST', body: { type: 'pick', x, y, ...(frameBinding.current ? { frame: { ...frameBinding.current } } : {}) }, signal: lifecycle.current.signal });
+      if (sessionRef.current === id) setPick(value);
+    } catch (error) { if (!lifecycle.current?.signal.aborted) setPickError(error.message); }
+    finally { pickingRef.current = false; setPicking(false); }
+  }
+  // In Point mode a tap reads the element under it instead of clicking; a touch drag still scrolls.
+  function pointAt(event, action) {
+    const target = event.currentTarget, rect = target.getBoundingClientRect();
+    const coordinates = browserPoint(rect, size.width, size.height, event.clientX, event.clientY);
+    if (action === 'down') {
+      if (!coordinates || !surfaceReady(rect) || !active?.url || active.url === 'about:blank') return;
+      event.preventDefault();
+      target.focus();
+      pointStart.current = { ...coordinates, clientX: event.clientX, clientY: event.clientY, touch: event.pointerType === 'touch', moved: false, last: coordinates,
+        scrollId: Number.isSafeInteger(frameBinding.current?.revision) ? newPointerGesture() : undefined };
+      return;
+    }
+    const start = pointStart.current;
+    if (!start) return;
+    if (action === 'move') {
+      if (start.touch && coordinates && !inputBlocked) {
+        const deltaX = start.last.x - coordinates.x, deltaY = start.last.y - coordinates.y;
+        if (Math.abs(deltaX) + Math.abs(deltaY) > 6) {
+          send({ type: 'wheel', deltaX: Math.max(-2000, Math.min(2000, deltaX)), deltaY: Math.max(-2000, Math.min(2000, deltaY)), ...(start.scrollId ? { scrollId: start.scrollId } : {}) });
+          start.last = coordinates; start.moved = true; setPick(null);
+        }
+      } else if (Math.abs(event.clientX - start.clientX) + Math.abs(event.clientY - start.clientY) > 6) start.moved = true;
+      return;
+    }
+    pointStart.current = null;
+    if (start.moved || action !== 'up') return;
+    event.preventDefault();
+    void pickAt(start);
+  }
+  function togglePoint() {
+    setPointMode(value => !value);
+    setPick(null); setPickError(''); setPicksAdded(0); pointStart.current = null;
+  }
+  function addPick(note) {
+    if (!thread || !pick) return false;
+    if (!addBrowserPickToDraft(thread.id, pick, note)) return 'Couldn’t add this to the message. Open the thread and try again.';
+    const file = browserPickImageFile(pick);
+    if (file) queueBrowserPickImage(thread.id, file);
+    setPicksAdded(value => value + 1);
+    setPick(null);
+    return true;
+  }
+  function chooseDevice(name, rotated) {
+    if (inputBlocked) return;
+    send({ type: 'device', name, rotated }, true);
+  }
+  const phonePort = (() => { const origin = localAppOrigin(active?.url); try { return origin ? Number(new URL(origin).port) || null : null; } catch { return null; } })();
+  async function openOnPhone() {
+    try {
+      const url = new URL(active.url);
+      await openPortOnPhone(phonePort, url.pathname + url.search + url.hash);
+    } catch (error) { setError(`${error.message} Phone links use this computer’s Tailscale address, so Tailscale needs to be on here and on your phone.`); }
+  }
   function point(event, action) {
+    if (pointMode) { pointAt(event, action); return; }
     if (inputBlocked) return;
     if (action === 'down' && dragging.current) return;
     if (action === 'up' && !dragging.current) return;
@@ -523,6 +616,11 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
     <header className="workspace-browser-heading"><span className="workspace-browser-title">Browser</span>
     <span className="workspace-browser-ownership" role="status" title={agentHasControl ? `${state.control.label || 'An agent'} is controlling the browser` : undefined}>{agentHasControl ? `${state.control.label || 'Agent'} has control` : takeoverPending ? 'Takeover pending' : state.control?.owner === 'human' ? 'You have control' : <span className="workspace-browser-sr-only">Shared browser ready</span>}</span>
     <button type="button" className="workspace-browser-typing-toggle" aria-label={typingOpen ? 'Hide typing controls' : 'Show typing controls'} aria-expanded={typingOpen} aria-controls={typingId} onClick={() => setTypingOpen(value => !value)}>Typing</button>
+    <button type="button" className="workspace-browser-icon workspace-browser-tool" aria-pressed={pointMode} disabled={!session} onClick={togglePoint} title="Point at something on the page" aria-label="Point"><BrowserIcon name="point" /></button>
+    <BrowserViewMenu view={view} disabled={!session || inputBlocked || busy} blockedReason={inputBlocked ? 'An agent is using the browser. Choose Take control to change the device.' : ''} onChoose={chooseDevice} phonePort={phonePort} onOpenOnPhone={openOnPhone} />
+    <button type="button" className="workspace-browser-icon workspace-browser-tool" aria-pressed={consoleOpen} disabled={!session} onClick={() => setConsoleOpen(value => !value)} title="Console" aria-label={active?.consoleErrors ? `Console, ${active.consoleErrors} ${active.consoleErrors === 1 ? 'error' : 'errors'}` : 'Console'}>
+      <BrowserIcon name="console" />{active?.consoleErrors > 0 && <span className="workspace-browser-badge" aria-hidden="true">{active.consoleErrors > 99 ? '99+' : active.consoleErrors}</span>}
+    </button>
     <details ref={menuRef} className="workspace-browser-actions" onToggle={menuOpened} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); } }} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}>
       <summary title="Browser actions"><span aria-hidden="true">⋯</span><span className="workspace-browser-sr-only">Browser actions</span></summary>
       <div className="workspace-browser-menu">
@@ -581,20 +679,33 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
       <button type="submit" disabled={!session || !address.trim() || busy}>Go</button>
     </form>
     </fieldset>
+    {pointMode && <div className="workspace-browser-point-hint" role="status">
+      <span>{picking ? 'Reading that element…' : pickError || (picksAdded ? `Added ${picksAdded} to your message${thread?.title ? ` in ${thread.title}` : ''}. Tap another, or Done.` : !active?.url || active.url === 'about:blank' ? 'Open a page, then tap anything on it to point the agent at it.' : 'Tap anything on the page to point the agent at it.')}</span>
+      <button type="button" onClick={togglePoint}>Done</button>
+    </div>}
     {(error || streamError) && <div className="workspace-browser-error" role="alert"><span><strong>{session ? 'The browser needs attention.' : 'Couldn’t open the browser.'}</strong> {error || streamError}</span><button type="button" onClick={end}>Restart browser</button></div>}
     {state.dialog && <form className="workspace-browser-dialog" onSubmit={event => { event.preventDefault(); if (!agentHasControl) send({ type: 'dialog', dialogId: state.dialog.id, accept: true, text: prompt }); }}><span>{state.dialog.message}</span>{state.dialog.type === 'prompt' && <input aria-label="Browser dialog response" value={prompt} onChange={event => setPrompt(event.target.value)} disabled={agentHasControl} />}<button type="submit" disabled={agentHasControl}>OK</button><button type="button" disabled={agentHasControl} onClick={() => send({ type: 'dialog', dialogId: state.dialog.id, accept: false })}>Cancel</button></form>}
-    <div ref={surfaceRef} className="workspace-browser-surface" tabIndex={0} role="application" aria-label="Interactive browser page" aria-description="Tab moves between website controls. Press Control+L or Command+L to return to the browser address." aria-busy={busy || resizing} onKeyDown={key}
+    <div ref={surfaceRef} className={`workspace-browser-surface${pointMode ? ' pointing' : ''}`} tabIndex={0} role="application" aria-label="Interactive browser page" aria-description="Tab moves between website controls. Press Control+L or Command+L to return to the browser address." aria-busy={busy || resizing} onKeyDown={key}
       onPaste={event => { event.preventDefault(); if (!inputBlocked && surfaceReady()) { const inputId = continuationIdentity(inputSequence); send({ type: 'text', text: event.clipboardData.getData('text/plain'), ...(inputId ? { inputId } : {}) }); } }}
       onPointerDown={event => point(event, 'down')} onPointerUp={event => point(event, 'up')}
-      onPointerCancel={event => { if (dragging.current && event.pointerType !== 'touch') cancelGesture(pointerGesture.current); dragging.current = false; touch.current = null; }}
-      onPointerMove={event => { if (dragging.current && Date.now() - lastMove.current > 60) { lastMove.current = Date.now(); point(event, 'move'); } }}
+      onPointerCancel={event => { pointStart.current = null; if (dragging.current && event.pointerType !== 'touch') cancelGesture(pointerGesture.current); dragging.current = false; touch.current = null; }}
+      onPointerMove={event => { if ((dragging.current || pointStart.current) && Date.now() - lastMove.current > 60) { lastMove.current = Date.now(); point(event, 'move'); } }}
       onContextMenu={event => event.preventDefault()}
       onWheel={event => { if (!inputBlocked && surfaceReady()) { const scrollId = continuationIdentity(scrollSequence); send({ type: 'wheel', deltaX: Math.max(-2000, Math.min(2000, event.deltaX)), deltaY: Math.max(-2000, Math.min(2000, event.deltaY)), ...(scrollId ? { scrollId } : {}) }); } }}>
       {blankPage && !needsAttention && !resizing && !busy && apps.length > 0 && !(image && active?.url !== 'about:blank') ? <div className="workspace-browser-start"><h2>Open an app running on this computer</h2>
         <div className="workspace-browser-apps">{apps.map(app => <button type="button" key={app.port} disabled={inputBlocked} onPointerDown={event => event.stopPropagation()} onPointerUp={event => event.stopPropagation()} onClick={() => send({ type: 'navigate', url: `http://localhost:${app.port}/` }, true)}><span>localhost:{app.port}</span>{app.folder && <small>{app.folder}</small>}</button>)}</div>
         <p>Or enter an address above. Your tabs stay open when you close this pane.</p></div>
-      : image && active?.url !== 'about:blank' ? <img src={image} alt="Live browser page" data-view-revision={size.revision} data-view-document={active?.documentId} data-view-tab={state.activeTabId} draggable={false} /> : <div className="workspace-browser-start"><h2>{needsAttention ? 'Browser unavailable' : !session ? 'Opening browser…' : resizing ? 'Resizing browser…' : waitingForPage ? 'Loading page…' : 'Where do you want to go?'}</h2><p role={resizing ? 'status' : undefined}>{needsAttention ? 'Review the message above, then try again.' : !session ? 'Your tabs will appear here shortly.' : resizing ? 'Page input will be available when the updated view is ready.' : waitingForPage ? 'Your page will appear here shortly.' : 'Search or enter an address above. Your tabs stay open when you close this pane.'}</p></div>}
+      : image && active?.url !== 'about:blank' ? <img src={image} alt="Live browser page" data-view-revision={size.revision} data-view-document={active?.documentId} data-view-tab={state.activeTabId} draggable={false} data-device={preset ? view.name : undefined} /> : <div className="workspace-browser-start"><h2>{needsAttention ? 'Browser unavailable' : !session ? 'Opening browser…' : resizing ? 'Resizing browser…' : waitingForPage ? 'Loading page…' : 'Where do you want to go?'}</h2><p role={resizing ? 'status' : undefined}>{needsAttention ? 'Review the message above, then try again.' : !session ? 'Your tabs will appear here shortly.' : resizing ? 'Page input will be available when the updated view is ready.' : waitingForPage ? 'Your page will appear here shortly.' : 'Search or enter an address above. Your tabs stay open when you close this pane.'}</p></div>}
+      {pointMode && pick?.rect && pick.documentId === active?.documentId && surfaceBox && (() => {
+        const scale = Math.min(surfaceBox.width / size.width, surfaceBox.height / size.height);
+        const left = (surfaceBox.width - size.width * scale) / 2 + pick.rect.x * scale, top = (surfaceBox.height - size.height * scale) / 2 + pick.rect.y * scale;
+        return <div className="workspace-browser-pick-box" aria-hidden="true" style={{ left, top, width: Math.max(2, pick.rect.width * scale), height: Math.max(2, pick.rect.height * scale) }}>
+          <span className={top < 26 ? 'below' : undefined}>{pick.label}</span>
+        </div>;
+      })()}
     </div>
+    {pointMode && pick && <BrowserPointSheet pick={pick} thread={thread} onAdd={addPick} onPickAnother={() => { setPick(null); surfaceRef.current?.focus(); }} onClose={() => setPick(null)} />}
+    {consoleOpen && session && <BrowserConsole sessionId={session} tabId={state.activeTabId} logSequence={active?.logSequence || 0} onClose={() => setConsoleOpen(false)} />}
     <form id={typingId} hidden={!typingOpen} className="workspace-browser-input" onSubmit={typeText}>
       <input aria-label="Type into browser page" placeholder="Type into the selected page field" value={text} onChange={event => setText(event.target.value)} disabled={!session || inputBlocked || resizing} />
       <button type="submit" disabled={!session || !text || inputBlocked || typingPending || resizing}>Type</button><button type="button" disabled={!session || inputBlocked || typingPending || resizing} onClick={() => { if (surfaceReady()) { const inputId = continuationIdentity(inputSequence); send({ type: 'key', key: 'Enter', ...(inputId ? { inputId } : {}) }); } }}>Enter</button>

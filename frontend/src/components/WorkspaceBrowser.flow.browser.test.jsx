@@ -43,9 +43,9 @@ beforeAll(async () => {
     const { build } = require('esbuild');
   const result = await build({
     stdin: { contents: `import React from 'react'; import {createRoot} from 'react-dom/client';import WorkspaceBrowser from './WorkspaceBrowser';const root=createRoot(document.getElementById('root'));window.hideBrowser=()=>root.render(null);window.mountBrowser=()=>root.render(<WorkspaceBrowser onClose={()=>{}} onToggleExpanded={()=>{}}/>);window.mountBrowser();`, resolveDir: process.argv[1], loader: 'jsx' },
-    bundle: true, write: false, format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
+    bundle: true, write: false, format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' }, define: { 'import.meta.env': '{"DEV":false}' },
     plugins: [{ name: 'isolated-engine-api', setup(builder) {
-      builder.onResolve({ filter: /utils\/api$/ }, () => ({ path: 'fixture-api', namespace: 'fixture' }));
+      builder.onResolve({ filter: /(utils|^\.)\/api$/ }, () => ({ path: 'fixture-api', namespace: 'fixture' }));
       builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `export async function apiFetch(path,options={}) {const value=await window.syntheticRequest(path,options.body);return {ok:true,status:200,json:async()=>value};}` }));
     } }],
   });

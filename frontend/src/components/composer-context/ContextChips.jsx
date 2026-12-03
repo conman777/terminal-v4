@@ -1,4 +1,4 @@
-const KIND_LABEL = { terminal: 'Terminal', thread: 'Thread', pr: 'Pull request' };
+const KIND_LABEL = { terminal: 'Terminal', thread: 'Thread', pr: 'Pull request', browser: 'Browser' };
 
 export function ContextChips({ chips, unavailable = () => false, onRemove }) {
   if (!chips.length) return null;
@@ -8,7 +8,7 @@ export function ContextChips({ chips, unavailable = () => false, onRemove }) {
         const missing = unavailable(chip);
         return (
           <li key={`${chip.kind}-${chip.id || index}`} className={`composer-context-chip${missing ? ' unavailable' : ''}`} data-kind={chip.kind}
-            title={chip.kind === 'terminal' ? chip.body.slice(0, 400) : chip.label}>
+            title={chip.kind === 'terminal' || chip.kind === 'browser' ? chip.body.slice(0, 400) : chip.label}>
             <span className="composer-context-chip-kind">{KIND_LABEL[chip.kind]}</span>
             <span className="composer-context-chip-label">{chip.label}</span>
             {missing && <span className="composer-context-chip-warning" role="status">Unavailable</span>}

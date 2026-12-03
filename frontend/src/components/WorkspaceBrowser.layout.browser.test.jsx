@@ -29,7 +29,7 @@ function compileFixture() {
     plugins: [{ name: 'synthetic-browser-api', setup(builder) {
       builder.onResolve({ filter: /\/(LazyTerminalChat)$/ }, args => ({ path: args.path.split('/').pop(), namespace: 'empty-component' }));
       builder.onLoad({ filter: /.*/, namespace: 'empty-component' }, args => ({ contents: `export function ${args.path}(){return null;}` }));
-      builder.onResolve({ filter: /^\.\.\/utils\/api$/ }, () => ({ path: 'fixture-api', namespace: 'fixture' }));
+      builder.onResolve({ filter: /^(\.\.\/utils|\.)\/api$/ }, () => ({ path: 'fixture-api', namespace: 'fixture' }));
       builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `export async function apiFetch(path){
         const state={activeTabId:'tab',tabs:[{id:'tab',title:'Fixture',url:'about:blank'}],dialog:null,control:window.fixtureControl};
         return {ok:true,status:200,json:async()=>path.endsWith('/sessions')?{id:'session',state}:path.endsWith('/approvals')?{requests:[]}:state};
@@ -75,6 +75,40 @@ describe('browser ownership chrome at minimum width', () => {
         expect(geometry).toEqual({ headerHeight: 52, actionFits: true, headerButtonsFit: true, headerTargets: true, overflow: false });
         await page.close();
       }
+    } finally { await context.close(); }
+  });
+});
+
+describe('Point, View as and Console at phone width', () => {
+  it('fits the header, View as menu and console in a 390 px phone without sideways scrolling', async () => {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    try {
+      const page = await context.newPage();
+      await page.setContent(`<meta name="viewport" content="width=device-width"><style>*{box-sizing:border-box}body{margin:0;font:12px system-ui}#root{display:flex;width:390px;height:780px}${styles}</style><div id="root"></div>`);
+      await page.addScriptTag({ content: script });
+      await page.evaluate(() => window.mount({ owner: 'human' }));
+      await page.getByRole('button', { name: 'Point', exact: true }).waitFor();
+      const header = () => page.evaluate(() => {
+        const heading = document.querySelector('.workspace-browser-heading').getBoundingClientRect();
+        const buttons = [...document.querySelectorAll('.workspace-browser-heading > button, .workspace-browser-heading > details > summary')].filter(node => node.getBoundingClientRect().width);
+        return {
+          names: buttons.map(node => node.getAttribute('aria-label') || node.getAttribute('title')),
+          fit: buttons.every(node => { const box = node.getBoundingClientRect(); return box.left >= 0 && box.right <= 390 && box.top >= heading.top && box.bottom <= heading.bottom; }),
+          targets: buttons.every(node => { const box = node.getBoundingClientRect(); return box.width >= 44 && box.height >= 44; }),
+          overflow: document.documentElement.scrollWidth > 390,
+        };
+      });
+      expect(await header()).toEqual({ names: ['Point', 'View as: Fit to panel', 'Console', 'Browser actions', 'Expand browser pane', 'Close browser pane'], fit: true, targets: true, overflow: false });
+      await page.locator('.workspace-browser-view > summary').click();
+      const menu = await page.locator('.workspace-browser-view-menu').boundingBox();
+      expect(menu.x >= 0 && menu.x + menu.width <= 390).toBe(true);
+      const option = await page.getByRole('button', { name: 'iPhone SE, 375 wide' }).boundingBox();
+      expect(option.height).toBeGreaterThanOrEqual(44);
+      await page.keyboard.press('Escape');
+      await page.getByRole('button', { name: 'Console', exact: true }).click();
+      const panel = await page.getByRole('region', { name: 'Console' }).boundingBox();
+      expect(panel.x >= 0 && panel.x + panel.width <= 390 && panel.y + panel.height <= 780).toBe(true);
+      expect((await header()).overflow).toBe(false);
     } finally { await context.close(); }
   });
 });
