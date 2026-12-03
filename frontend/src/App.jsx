@@ -82,6 +82,7 @@ import { resolveTerminalWebglEnabled } from './utils/terminalRendererPolicy';
 import { resolveDesktopTerminalInputPreference } from './utils/desktopTypingPreference';
 
 import { WorkspaceBrowser, PreviewPanel, SettingsModal, BookmarkModal, ApiSettingsModal, BrowserSettingsModal, ProcessManagerModal, DeviceRelayPanel, RemoteDesktopPanel, RemoteHostPanel, RemoteTunnelsPanel, FolderBrowserModal, AddScanFolderModal, FileManager, ScreenshotGallery, CommandPalette, FindInThread, SystemResourcesView } from './appLazyPanels';
+import { browserAppFolder, publishBrowserAppFolder } from './utils/browserAppFolder';
 import { isTextEntryElement } from './utils/isTextEntryElement';
 
 function AppContent({ serverControl }) {
@@ -1630,6 +1631,7 @@ function AppContent({ serverControl }) {
     : isStructuredSessionId(navigationSession.id)
       ? navigationSession.worktreeCwd || navigationSession.thread?.projectPath || navigationSession.cwd || currentWorkspacePath
       : currentWorkspacePath || navigationSession.cwd;
+  useEffect(() => publishBrowserAppFolder(navigationSession ? browserAppFolder(navigationSession, projectInfo) : navigationWorkspacePath), [navigationSession, navigationWorkspacePath, projectInfo]);
   const openIdeasPad = navigationSession?.id && navigationWorkspacePath ? () => requestIdeasPad(navigationSession.id) : undefined;
   const handleLaunchProviderTerminal = useCallback(async (provider, { mode = 'run' } = {}) => {
     const initialCommand = buildProviderTerminalCommand(provider, mode);

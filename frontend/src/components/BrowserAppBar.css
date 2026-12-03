@@ -1,0 +1,126 @@
+.browser-app-bar {
+  flex-shrink: 0;
+  min-width: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 13px;
+}
+
+.browser-app-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 2px 8px 2px 12px;
+  box-sizing: border-box;
+}
+
+.browser-app-bar-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-primary);
+}
+
+.browser-app-bar-meta {
+  color: var(--text-secondary);
+}
+
+.browser-app-bar-command {
+  font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
+  font-size: 12px;
+  color: var(--text-primary);
+  background: none;
+  padding: 0;
+}
+
+.browser-app-bar-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 2px;
+}
+
+.browser-app-bar .browser-app-bar-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+
+.browser-app-bar .browser-app-bar-actions button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.browser-app-bar .browser-app-bar-actions .browser-app-bar-primary {
+  background: var(--accent-primary);
+  color: #fff;
+  font-weight: 500;
+}
+
+.browser-app-bar .browser-app-bar-actions .browser-app-bar-primary:hover:not(:disabled) {
+  background: var(--accent-primary);
+  color: #fff;
+  filter: brightness(1.08);
+}
+
+.browser-app-bar .browser-app-bar-actions .browser-app-bar-icon {
+  width: 32px;
+  justify-content: center;
+  padding: 0;
+}
+
+.browser-app-bar-until {
+  font-size: 12px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.browser-app-bar-error {
+  margin: 0;
+  padding: 0 12px 8px;
+  font-size: 12px;
+  color: var(--error);
+}
+
+.browser-app-bar-logs {
+  margin: 0;
+  max-height: 160px;
+  overflow: auto;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-subtle);
+  font: 12px/1.45 var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+  .browser-app-bar-label {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .browser-app-bar-row {
+    min-height: 44px;
+  }
+
+  .browser-app-bar .browser-app-bar-actions button {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .browser-app-bar .browser-app-bar-actions .browser-app-bar-icon {
+    width: 44px;
+  }
+}
