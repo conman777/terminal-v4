@@ -118,6 +118,18 @@ async fn allow_local_origin(
     let spellings = local_origin_spellings(&request.origin).map_err(ApiError::bad_request)?;
     let mut config = browser::load_config(&state.config().data_dir, &user.user_id)
         .map_err(ApiError::internal)?;
+    if !config.enabled
+        && config
+            .allowed_origins
+            .iter()
+            .any(|origin| !spellings.contains(origin))
+    {
+        // Turning agent browsing on here would quietly re-allow the other saved sites.
+        return Err(ApiError {
+            status: axum::http::StatusCode::CONFLICT,
+            message: "Agent browsing is off and other sites are saved. Review them in Settings → Agent browser first.".into(),
+        });
+    }
     config.enabled = true;
     for origin in spellings {
         if !config.allowed_origins.contains(&origin) {
@@ -420,6 +432,30 @@ mod tests {
         assert_eq!(
             value(again).await["allowedOrigins"],
             json!(["http://localhost:5173", "http://127.0.0.1:5173"])
+        );
+        let mut disabled = request(
+            "PUT",
+            Some("owner-off"),
+            json!({"enabled":false,"allowedOrigins":["https://saved.example"]}),
+        );
+        assert_eq!(
+            app.clone().oneshot(disabled).await.unwrap().status(),
+            StatusCode::OK
+        );
+        disabled = request(
+            "POST",
+            Some("owner-off"),
+            json!({"origin":"http://localhost:5173"}),
+        );
+        *disabled.uri_mut() = "/api/agent/browser/local-origins".parse().unwrap();
+        assert_eq!(
+            app.clone().oneshot(disabled).await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+        assert!(
+            !browser::load_config(_directory.path(), "owner-off")
+                .unwrap()
+                .enabled
         );
         for origin in [
             "http://localhost:3030",

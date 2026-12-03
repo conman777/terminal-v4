@@ -127,7 +127,7 @@ async function createBrowser(options = {}) {
   const serialize = typeof options.serialize === 'function' ? options.serialize : run => run();
   let keepSignIns = Boolean(stateFile && options.keepSignIns !== false);
   let settings = contextSettings({ width: options.width, height: options.height });
-  let context, contextGeneration = 0, saveTimer = null, saving = Promise.resolve(), stateEpoch = 0;
+  let context, contextGeneration = 0, saveTimer = null, saving = Promise.resolve(), stateEpoch = 0, lastSaved = null;
   const modalListeners = new Set();
   async function policyFor(page) {
     if (policies.has(page)) return policies.get(page);
@@ -273,8 +273,9 @@ async function createBrowser(options = {}) {
       const epoch = stateEpoch, generation = contextGeneration, current = context;
       let text = JSON.stringify(await timed(current.storageState({ indexedDB: true }), 5000));
       if (Buffer.byteLength(text) > MAX_SAVED_STATE_BYTES) text = JSON.stringify(await timed(current.storageState(), 5000));
-      if (Buffer.byteLength(text) > MAX_SAVED_STATE_BYTES || !keepSignIns || epoch !== stateEpoch || generation !== contextGeneration) return;
+      if (Buffer.byteLength(text) > MAX_SAVED_STATE_BYTES || !keepSignIns || epoch !== stateEpoch || generation !== contextGeneration || text === lastSaved) return;
       writeSavedState(stateFile, text);
+      lastSaved = text;
     });
     saving = run.catch(() => {});
     return run;
@@ -283,6 +284,7 @@ async function createBrowser(options = {}) {
     stateEpoch++;
     clearTimeout(saveTimer); saveTimer = null;
     await saving;
+    lastSaved = null;
     removeSavedState(stateFile);
   }
   // Re-creating the context keeps sign-ins (unless storageState is null) and reopens
@@ -294,7 +296,10 @@ async function createBrowser(options = {}) {
     await saving;
     const urls = [...tabs.values()].map(page => page.url()).filter(url => /^https?:/.test(url));
     const activeIndex = Math.max(0, [...tabs.keys()].indexOf(active));
-    const carried = storageState === undefined ? await timed(context.storageState({ indexedDB: true }), 5000).catch(() => undefined) : storageState || undefined;
+    // If the live capture fails, fall back to the last saved file rather than starting
+    // empty and overwriting it. Only an explicit null starts without sign-ins.
+    const carried = storageState === null ? undefined
+      : storageState || await timed(context.storageState({ indexedDB: true }), 5000).catch(() => (keepSignIns ? readSavedState(stateFile) : undefined));
     const previous = context;
     previous.off('page', attach);
     stateEpoch++;

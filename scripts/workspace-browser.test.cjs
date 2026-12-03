@@ -886,3 +886,36 @@ test('an explicit save request writes sign-ins even while a dialog is open', asy
   assert.deepEqual(await session.command({ type: 'saveSignIns' }), { saved: true });
   assert.ok(JSON.parse(fs.readFileSync(path.join(profileDir, 'state.json'), 'utf8')).cookies.some(cookie => cookie.name === 'sid'));
 });
+
+test('sign-ins for sites without an open tab are saved without opening tabs, even with eight tabs open', async t => {
+  const site = () => http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html');
+    if (req.url === '/login') res.setHeader('Set-Cookie', 'sid=offscreen; Path=/');
+    const signedIn = req.url === '/login' || /sid=offscreen/.test(req.headers.cookie || '');
+    res.end(`<title>cookie:${signedIn ? 'yes' : 'no'}</title><script>${req.url === '/login' ? "localStorage.setItem('k','offscreen');" : ''}document.title += ' storage:' + (localStorage.getItem('k') || 'none');</script>`);
+  });
+  const first = site(), second = site();
+  for (const server of [first, second]) { server.listen(0, '127.0.0.1'); await once(server, 'listening'); t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); })); }
+  const a = `http://127.0.0.1:${first.address().port}`, b = `http://127.0.0.1:${second.address().port}`;
+  const profileDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'v4-browser-profile-'));
+  t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+  const titleOf = value => value.tabs.find(tab => tab.id === value.activeTabId).title;
+
+  const session = await createBrowser({ profileDir });
+  t.after(() => session.close().catch(() => {}));
+  await session.command({ type: 'navigate', url: a + '/login', human: true });
+  await session.command({ type: 'navigate', url: b + '/', human: true });
+  let before = session.metadata();
+  await session.saveSignIns();
+  assert.deepEqual(session.metadata(), before, 'saving an origin with no open tab must not open one');
+  for (let index = 1; index < 8; index++) await session.command({ type: 'newTab', url: `${b}/?tab=${index}`, human: true });
+  before = session.metadata();
+  assert.equal(before.tabs.length, 8);
+  await session.saveSignIns();
+  assert.deepEqual(session.metadata(), before, 'saving with eight tabs open keeps all eight');
+  await session.close();
+
+  const restarted = await createBrowser({ profileDir });
+  t.after(() => restarted.close().catch(() => {}));
+  assert.equal(titleOf(await restarted.command({ type: 'navigate', url: a + '/', human: true })), 'cookie:yes storage:offscreen');
+});
