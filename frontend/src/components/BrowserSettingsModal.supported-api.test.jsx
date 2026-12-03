@@ -23,7 +23,7 @@ it('uses the supported Home browser API from the legacy drawer entry and retains
   expect(await screen.findByText('Browser settings saved. No browser was started.')).toBeVisible();
   expect(requests).toEqual([
     { url: '/api/agent/browser', method: 'GET', body: undefined },
-    ...Array(2).fill({ url: '/api/agent/browser', method: 'PUT', body: { ...config, allowedOrigins: ['https://synthetic.test'] } }),
+    ...Array(2).fill({ url: '/api/agent/browser', method: 'PUT', body: { ...config, allowedOrigins: ['https://synthetic.test'], checkUiChanges: true } }),
   ]);
   expect(screen.queryByText('Max Lifetime')).not.toBeInTheDocument();
   expect(screen.getByText(/Browser actions.*Reset/)).toBeVisible();
