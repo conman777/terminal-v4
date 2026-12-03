@@ -641,6 +641,8 @@ function AppContent({ serverControl }) {
     try { const stored = JSON.parse(storage.getItem('tabOrder') || '[]'); return Array.isArray(stored) ? stored.filter(id => typeof id === 'string') : []; } catch { return []; }
   });
   const tabOrderSaveRef = useRef(null);
+  // The order the server holds, so an unchanged order is not saved back.
+  const serverTabOrderRef = useRef(null);
 
   // Keep tabOrder in sync: add new sessions, remove deleted ones
   useEffect(() => {
@@ -659,13 +661,15 @@ function AppContent({ serverControl }) {
     if (loadingSessions || sessionLoadError) return;
     try { storage.setItem('tabOrder', JSON.stringify(tabOrder)); } catch {}
     if (remotePreferences || tabOrder.length === 0) return;
+    const serialized = JSON.stringify(tabOrder);
+    if (serialized === serverTabOrderRef.current) return;
     clearTimeout(tabOrderSaveRef.current);
     tabOrderSaveRef.current = setTimeout(() => {
       if (!remotePreferences) apiFetch('/api/settings', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ tabOrder })
-      }).catch(() => {});
+      }).then(response => { if (response.ok) serverTabOrderRef.current = serialized; }).catch(() => {});
     }, 500);
     return () => clearTimeout(tabOrderSaveRef.current);
   }, [tabOrder, loadingSessions, sessionLoadError, remotePreferences, storage]);
@@ -859,11 +863,12 @@ function AppContent({ serverControl }) {
               hasLocalTheme = storage.getItem('theme') !== null;
             } catch { hasLocalTheme = false; }
             if (!hasLocalTheme) {
-              setTheme(data.theme);
+              setTheme(data.theme, { persist: false });
             }
           }
           // Apply server tab order
           if (Array.isArray(data.tabOrder) && data.tabOrder.length > 0) {
+            serverTabOrderRef.current = JSON.stringify(data.tabOrder);
             setTabOrder(data.tabOrder);
           }
         }
