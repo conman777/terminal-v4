@@ -84,7 +84,19 @@ describe('shared reads', () => {
     const stays = apiFetch('/api/agent/catalog');
     leaving.abort();
     await expect(leaves).rejects.toMatchObject({ name: 'AbortError' });
-    expect([(await stays).status, callsTo('/api/agent/catalog').length, global.fetch.mock.calls[0][1].signal]).toEqual([200, 1, undefined]);
+    expect([(await stays).status, callsTo('/api/agent/catalog').length, global.fetch.mock.calls[0][1].signal.aborted]).toEqual([200, 1, false]);
+  });
+
+  it('cancels the shared request once every caller waiting on it has left', async () => {
+    global.fetch = vi.fn((_url, options) => new Promise((_resolve, reject) => { options.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))); }));
+    const first = new AbortController();
+    const second = new AbortController();
+    const waiting = [apiFetch('/api/agent/catalog', { signal: first.signal }), apiFetch('/api/agent/catalog', { signal: second.signal })].map(request => request.catch(error => error.name));
+    first.abort();
+    await Promise.resolve();
+    expect(global.fetch.mock.calls[0][1].signal.aborted).toBe(false);
+    second.abort();
+    expect([await Promise.all(waiting), global.fetch.mock.calls[0][1].signal.aborted]).toEqual([['AbortError', 'AbortError'], true]);
   });
 
   it('does not hand a paired device the home server\'s answer', async () => {

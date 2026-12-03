@@ -6,6 +6,7 @@ import { CATALOG_UPDATED_EVENT } from './catalogEvents';
 // get that answer. A change to what the read returns, or an explicit refresh, forgets it.
 const SETTINGS = '/api/settings';
 const CATALOG = '/api/agent/catalog';
+const APPROVALS = '/api/workspace-browser/approvals';
 const MAX_AGE_MS = { [SETTINGS]: 5000, [CATALOG]: 10000 };
 const reads = new Map();
 
@@ -20,6 +21,7 @@ function forgetAfterChange(url) {
   const path = String(url).split('?')[0];
   if (path === SETTINGS) { forget(SETTINGS); forget(CATALOG); }
   if (path === CATALOG || path.startsWith('/api/agent/')) forget(CATALOG);
+  if (path.startsWith(APPROVALS)) forget(APPROVALS);
 }
 
 export function resetSharedReads() {
@@ -44,6 +46,39 @@ export function leaveWith(promise, signal) {
 
 const copyOf = response => (typeof response?.clone === 'function' ? response.clone() : response);
 
+// The request itself belongs to nobody: it is cancelled only when every caller waiting on it has left.
+function shareRead(key, path, maxAge, load, signal) {
+  const known = reads.get(key);
+  const entry = known && (known.pending || (known.ok && Date.now() - known.settledAt < maxAge)) ? known : null;
+  if (entry) return join(key, entry, signal);
+  const created = { path, pending: true, ok: false, settledAt: 0, waiters: 0, controller: new AbortController(), promise: null };
+  created.promise = load(created.controller.signal).then(
+    response => {
+      Object.assign(created, { pending: false, ok: response?.ok === true, settledAt: Date.now() });
+      if (!created.ok && reads.get(key) === created) reads.delete(key);
+      return response;
+    },
+    error => {
+      if (reads.get(key) === created) reads.delete(key);
+      throw error;
+    },
+  );
+  reads.set(key, created);
+  return join(key, created, signal);
+}
+
+function join(key, entry, signal) {
+  entry.waiters += 1;
+  const leave = () => {
+    entry.waiters -= 1;
+    if (entry.waiters > 0 || !entry.pending) return;
+    if (reads.get(key) === entry) reads.delete(key);
+    entry.controller.abort();
+  };
+  signal?.addEventListener('abort', leave, { once: true });
+  return leaveWith(entry.promise, signal).then(copyOf);
+}
+
 // `send(url, options)` is the real request.
 export function sharedApiFetch(url, options, send) {
   const method = String(options.method || 'GET').toUpperCase();
@@ -58,24 +93,11 @@ export function sharedApiFetch(url, options, send) {
   const maxAge = MAX_AGE_MS[url];
   if (!maxAge || options.cache === 'no-store' || options.cache === 'reload' || options.body) return send(url, options);
 
-  const key = keyFor(url, options);
-  const known = reads.get(key);
-  if (known && (known.pending || (known.ok && Date.now() - known.settledAt < maxAge))) {
-    return leaveWith(known.promise, options.signal).then(copyOf);
-  }
   const { signal: _signal, ...shared } = options;
-  const entry = { path: url, pending: true, ok: false, settledAt: 0, promise: null };
-  entry.promise = send(url, shared).then(
-    response => {
-      Object.assign(entry, { pending: false, ok: response?.ok === true, settledAt: Date.now() });
-      if (!entry.ok && reads.get(key) === entry) reads.delete(key);
-      return response;
-    },
-    error => {
-      if (reads.get(key) === entry) reads.delete(key);
-      throw error;
-    },
-  );
-  reads.set(key, entry);
-  return leaveWith(entry.promise, options.signal).then(copyOf);
+  return shareRead(keyFor(url, options), url, maxAge, signal => send(url, { ...shared, signal }), options.signal);
+}
+
+// Whoever asks within `maxAgeMs` of the last good answer, or while it is in flight, gets that answer.
+export function sharedRead(name, maxAgeMs, load, signal) {
+  return shareRead(JSON.stringify([getEnvironmentCacheScope(), name]), name, maxAgeMs, load, signal);
 }

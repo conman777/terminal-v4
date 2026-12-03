@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { apiFetch } from '../utils/api';
+import { readBrowserApprovals } from '../utils/browserApprovalsRead';
 import { captureAuthScope, isAuthScopeCurrent, subscribeAuth } from '../utils/auth';
 import { getEnvironmentSignal, subscribeEnvironment } from '../utils/remoteEnvironments';
 
@@ -31,15 +32,17 @@ export function useSessionBrowserApprovals({ sessionId, enabled = false, canDeci
     if (!enabled || !sessionId) return undefined;
     const controller = new AbortController();
     scope.controller = controller; scope.active = true; scope.rows = []; scope.resolved.clear();
-    let timer; let reading = false;
+    let timer; let reading = false; let urgent = false;
+    let delay = live.current.busy ? BUSY_POLL_MS : IDLE_POLL_MS;
     const pollCurrent = () => current(scope) && !controller.signal.aborted;
     setView({ scope, requests: [], operation: null, error: '', errorKey: null, pollError: '' });
     async function poll() {
       if (!pollCurrent() || reading) return;
       reading = true; clearTimeout(timer);
+      const wasUrgent = urgent; urgent = false;
       try {
         if (document.visibilityState !== 'hidden') {
-          const response = await apiFetch('/api/workspace-browser/approvals', { home: true, cache: 'no-store', signal: controller.signal });
+          const response = await readBrowserApprovals({ signal: controller.signal, maxAgeMs: wasUrgent ? 0 : delay / 2 });
           const body = await response.json();
           if (!pollCurrent()) return;
           if (!response.ok) throw new Error(body?.error || `Browser approvals could not be loaded (${response.status}).`);
@@ -57,9 +60,10 @@ export function useSessionBrowserApprovals({ sessionId, enabled = false, canDeci
         }
       } catch (failure) { if (pollCurrent()) update(scope, { pollError: failure.message || 'Browser approvals could not be loaded.' }); }
       reading = false;
-      if (pollCurrent()) timer = setTimeout(poll, live.current.busy || scope.rows.length ? BUSY_POLL_MS : IDLE_POLL_MS);
+      delay = live.current.busy || scope.rows.length ? BUSY_POLL_MS : IDLE_POLL_MS;
+      if (pollCurrent()) timer = setTimeout(poll, delay);
     }
-    scope.wake = () => { void poll(); };
+    scope.wake = () => { urgent = true; void poll(); };
     void poll();
     return () => {
       controller.abort(); clearTimeout(timer); scope.active = false; scope.wake = null;
