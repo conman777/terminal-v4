@@ -46,7 +46,7 @@ beforeAll(async () => {
     bundle: true, write: false, format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' }, define: { 'import.meta.env': '{"DEV":false}' },
     plugins: [{ name: 'isolated-engine-api', setup(builder) {
       builder.onResolve({ filter: /(utils|^\.)\/api$/ }, () => ({ path: 'fixture-api', namespace: 'fixture' }));
-      builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `export async function apiFetch(path,options={}) {const value=await window.syntheticRequest(path,options.body);return {ok:true,status:200,json:async()=>value};}` }));
+      builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `export async function apiFetch(path,options={}) {const value=await window.syntheticRequest(path,options.body);return {ok:true,status:200,json:async()=>value};} export async function uploadScreenshot(){throw new Error('Not used in this flow');}` }));
     } }],
   });
   process.stdout.write(result.outputFiles[0].text);
