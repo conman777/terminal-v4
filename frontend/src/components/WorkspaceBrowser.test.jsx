@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import WorkspaceBrowser from './WorkspaceBrowser';
+import { requestBrowserOpen, subscribeSimplePreviewRequests, takeBrowserOpenRequest } from '../utils/browserOpenRequest';
 
 const apiFetch = vi.hoisted(() => vi.fn());
 vi.mock('../utils/api', () => ({ apiFetch }));
@@ -8,11 +9,12 @@ const ID = '11111111-1111-4111-8111-111111111111';
 const TAB = '22222222-2222-4222-8222-222222222222';
 const state = { activeTabId: TAB, tabs: [{ id: TAB, title: 'Fixture', url: 'https://fixture.test/' }], dialog: null };
 const response = value => ({ ok: true, status: 200, json: async () => value });
+const BASE_PATH = `/api/workspace-browser/sessions/${ID}`;
 
 beforeEach(() => {
   apiFetch.mockReset().mockImplementation(async path => response(path.endsWith('/sessions') ? { id: ID, state } : path.endsWith('/frame') ? { ...state, width: 1280, height: 800, image: 'synthetic-jpeg' } : state));
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); takeBrowserOpenRequest(); });
 
 describe('WorkspaceBrowser', () => {
   it('recovers the resized frame when a control change supersedes the resize response', async () => {
@@ -378,7 +380,7 @@ describe('WorkspaceBrowser', () => {
     expect(address).not.toHaveFocus();
   });
 
-  it('reveals auxiliary typing controls and preserves Reset in the actions menu', async () => {
+  it('reveals auxiliary typing controls and keeps Restart browser in the actions menu', async () => {
     render(<WorkspaceBrowser onClose={() => {}} />);
     await waitFor(() => expect(screen.getByLabelText('Browser address')).toHaveValue(state.tabs[0].url));
     expect(screen.getByLabelText('Type into browser page')).not.toBeVisible();
@@ -390,7 +392,7 @@ describe('WorkspaceBrowser', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Hide typing controls' }));
     expect(screen.getByLabelText('Type into browser page')).not.toBeVisible();
     fireEvent.click(screen.getByText('Browser actions'));
-    expect(screen.getByRole('button', { name: 'Reset', exact: true })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^Restart browser/ })).toBeEnabled();
   });
 
   it('opens typing controls by default for small screens or coarse pointers', async () => {
@@ -568,8 +570,111 @@ describe('WorkspaceBrowser', () => {
     });
     render(<WorkspaceBrowser onClose={() => {}} />);
     fireEvent.click(screen.getByText('Browser actions'));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Reset', exact: true })).toBeEnabled());
-    fireEvent.click(screen.getByRole('button', { name: 'Reset', exact: true }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Restart browser/ })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: /^Restart browser/ }));
     await waitFor(() => expect(apiFetch.mock.calls.filter(([path, options]) => path.endsWith('/sessions') && options.method === 'POST')).toHaveLength(2));
+  });
+
+  describe('local apps and browsing data', () => {
+    const BLANK = { activeTabId: TAB, tabs: [{ id: TAB, title: '', url: 'about:blank' }], dialog: null };
+    const LOCAL = { activeTabId: TAB, tabs: [{ id: TAB, title: 'App', url: 'http://localhost:5173/login', documentId: 'doc' }], dialog: null };
+    const bodies = () => apiFetch.mock.calls.map(([path, options]) => [path, options?.method || 'GET', options?.body]).filter(([path]) => !path.endsWith('/frame'));
+    function serve(current, extra = {}) {
+      apiFetch.mockImplementation(async (path, options = {}) => {
+        if (extra[path]) return response(extra[path](options));
+        if (path.endsWith('/sessions')) return response({ id: ID, state: current });
+        if (path.endsWith('/frame')) return response({ ...current, width: 1280, height: 800, image: null });
+        return response(current);
+      });
+    }
+    async function openMenu() {
+      const menu = screen.getByText('Browser actions').closest('details');
+      menu.open = true;
+      fireEvent(menu, new Event('toggle'));
+      return menu;
+    }
+
+    it('navigates a blank tab to an app requested before the panel opened', async () => {
+      serve(BLANK);
+      requestBrowserOpen('localhost:5173');
+      render(<WorkspaceBrowser onClose={() => {}} />);
+      await waitFor(() => expect(bodies()).toContainEqual([`${BASE_PATH}/command`, 'POST', { type: 'navigate', url: 'http://localhost:5173/' }]));
+      expect(takeBrowserOpenRequest()).toBeNull();
+    });
+
+    it('opens a requested app in a new tab, or switches to the tab already showing it', async () => {
+      serve(state);
+      render(<WorkspaceBrowser onClose={() => {}} />);
+      await waitFor(() => expect(screen.getByLabelText('Browser address')).toHaveValue(state.tabs[0].url));
+      act(() => requestBrowserOpen('http://127.0.0.1:3000/'));
+      await waitFor(() => expect(bodies()).toContainEqual([`${BASE_PATH}/command`, 'POST', { type: 'newTab', url: 'http://127.0.0.1:3000/' }]));
+      act(() => requestBrowserOpen('https://fixture.test/'));
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(bodies().filter(([, , body]) => body?.url === 'https://fixture.test/')).toEqual([]);
+    });
+
+    it('lists apps running on this computer on a blank tab, without Terminal V4 itself', async () => {
+      serve(BLANK, { '/api/preview/active-ports': () => ({ ports: [{ port: 5173, listening: true, cwd: '/work/shop' }, { port: 3030, listening: true }, { port: 8080, listening: true }, { port: 4000, listening: false }] }) });
+      render(<WorkspaceBrowser onClose={() => {}} />);
+      fireEvent.click(await screen.findByRole('button', { name: /^localhost:5173/ }));
+      expect(screen.queryByRole('button', { name: /localhost:3030|localhost:8080|localhost:4000/ })).toBeNull();
+      await waitFor(() => expect(bodies()).toContainEqual([`${BASE_PATH}/command`, 'POST', { type: 'navigate', url: 'http://localhost:5173/' }]));
+    });
+
+    it('lets agents use only the open local page, and shows when it is already allowed', async () => {
+      let config = { enabled: false, allowedOrigins: [] };
+      serve(LOCAL, {
+        '/api/workspace-browser/profile': () => ({ keepSignIns: true }),
+        '/api/agent/browser': () => config,
+        '/api/agent/browser/local-origins': options => { config = { enabled: true, allowedOrigins: ['http://localhost:5173', 'http://127.0.0.1:5173'] }; expect(options.body).toEqual({ origin: 'http://localhost:5173' }); return config; },
+      });
+      render(<WorkspaceBrowser onClose={() => {}} />);
+      await waitFor(() => expect(screen.getByLabelText('Browser address')).toHaveValue(LOCAL.tabs[0].url));
+      await openMenu();
+      const allow = await screen.findByRole('button', { name: /^Let agents use this page/ });
+      await waitFor(() => expect(allow).toBeEnabled());
+      fireEvent.click(allow);
+      expect(await screen.findByRole('button', { name: /^Agents can use this page/ })).toBeDisabled();
+    });
+
+    it('turns Keep sign-ins off, asks twice before clearing, and hands the page to Simple preview', async () => {
+      serve(LOCAL, {
+        '/api/workspace-browser/profile': options => ({ keepSignIns: options.method === 'PUT' ? options.body.keepSignIns : true }),
+        '/api/workspace-browser/profile/clear': () => ({ ...LOCAL, cleared: true }),
+        '/api/agent/browser': () => ({ enabled: false, allowedOrigins: [] }),
+      });
+      const simple = [];
+      const stop = subscribeSimplePreviewRequests(url => simple.push(url));
+      try {
+        render(<WorkspaceBrowser onClose={() => {}} />);
+        await waitFor(() => expect(screen.getByLabelText('Browser address')).toHaveValue(LOCAL.tabs[0].url));
+        await openMenu();
+        const keep = await screen.findByRole('button', { name: /^Keep sign-ins/ });
+        expect(keep).toHaveAttribute('aria-pressed', 'true');
+        fireEvent.click(keep);
+        await waitFor(() => expect(screen.getByRole('button', { name: /Keep sign-ins/ })).toHaveAttribute('aria-pressed', 'false'));
+        expect(screen.getByRole('button', { name: /^Restart browser/ })).toHaveAccessibleName(/Sign-ins are not kept/);
+        fireEvent.click(screen.getByRole('button', { name: /^Clear browsing data/ }));
+        expect(bodies().filter(([path]) => path.endsWith('/clear'))).toEqual([]);
+        fireEvent.click(screen.getByRole('button', { name: 'Tap again to sign out everywhere' }));
+        await waitFor(() => expect(bodies().filter(([path]) => path.endsWith('/clear'))).toEqual([['/api/workspace-browser/profile/clear', 'POST', undefined]]));
+        fireEvent.click(screen.getByRole('button', { name: /^Simple preview/ }));
+        expect(simple).toEqual(['http://localhost:5173/login']);
+        expect(bodies()).toContainEqual(['/api/workspace-browser/profile', 'PUT', { keepSignIns: false }]);
+      } finally { stop(); }
+    });
+
+    it('stops fetching frames while the page is in the background', async () => {
+      let visibility = 'hidden';
+      vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
+      serve(state);
+      render(<WorkspaceBrowser onClose={() => {}} />);
+      await waitFor(() => expect(screen.getByLabelText('Browser address')).toHaveValue(state.tabs[0].url));
+      await new Promise(resolve => setTimeout(resolve, 400));
+      expect(apiFetch.mock.calls.filter(([path]) => path.endsWith('/frame'))).toEqual([]);
+      visibility = 'visible';
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      await waitFor(() => expect(apiFetch.mock.calls.some(([path]) => path.endsWith('/frame'))).toBe(true));
+    });
   });
 });

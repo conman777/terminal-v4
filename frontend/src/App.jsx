@@ -83,6 +83,7 @@ import { resolveDesktopTerminalInputPreference } from './utils/desktopTypingPref
 
 import { WorkspaceBrowser, PreviewPanel, SettingsModal, BookmarkModal, ApiSettingsModal, BrowserSettingsModal, ProcessManagerModal, DeviceRelayPanel, RemoteDesktopPanel, RemoteHostPanel, RemoteTunnelsPanel, FolderBrowserModal, AddScanFolderModal, FileManager, ScreenshotGallery, CommandPalette, FindInThread, SystemResourcesView } from './appLazyPanels';
 import { isTextEntryElement } from './utils/isTextEntryElement';
+import { opensInBrowser, requestBrowserOpen, subscribeBrowserOpenRequests, subscribeSimplePreviewRequests } from './utils/browserOpenRequest';
 
 function AppContent({ serverControl }) {
   const [showWorkspaceStart, setShowWorkspaceStart] = useState(false);
@@ -292,6 +293,7 @@ function AppContent({ serverControl }) {
     });
   };
   const toggleWorkspacePreview = () => {
+    if (!showPreview && opensInBrowser(previewUrl)) { requestBrowserOpen(previewUrl); return; }
     setShowBrowser(false);
     setBrowserExpanded(false);
     togglePreview();
@@ -408,6 +410,19 @@ function AppContent({ serverControl }) {
     }
     setMobileView(normalizedView);
   }, [activeSessionId, activeSessions, keybarOpen]);
+
+  // Local apps open in the Browser; its menu can still switch to Simple preview.
+  const browserRoutes = useRef({});
+  browserRoutes.current = {
+    open: () => { if (!browserVisible) toggleBrowser(); },
+    simple: url => { if (url) handlePreviewUrlChange(url); closeBrowser(); if (isMobile) handleMobileViewChange('preview'); else setShowPreview(true); },
+  };
+  useEffect(() => {
+    const stopOpen = subscribeBrowserOpenRequests(() => browserRoutes.current.open());
+    const stopSimple = subscribeSimplePreviewRequests(url => browserRoutes.current.simple(url));
+    return () => { stopOpen(); stopSimple(); };
+  }, []);
+  const routeMobileView = view => (view === 'preview' && mobileView !== 'preview' && opensInBrowser(previewUrl) ? requestBrowserOpen(previewUrl) : handleMobileViewChange(view));
 
   const closeMobilePreview = () => {
     const previous = document.activeElement;
@@ -2135,7 +2150,7 @@ function AppContent({ serverControl }) {
             currentPath={navigationWorkspacePath || ''}
             onAddScanFolder={openAddScanFolderModal}
             mobileView={mobileView}
-            onViewChange={handleMobileViewChange}
+            onViewChange={routeMobileView}
             previewUrl={previewUrl}
             showFileManager={showFileManager}
             onToggleFileManager={toggleFileManager}
