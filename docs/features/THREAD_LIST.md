@@ -1,6 +1,6 @@
 # Thread list: the Shelf and swipe gestures
 
-Frontend only. Rows in the desktop thread list (`ThreadsSidebar` / `ThreadsSessionItem`) and in the phone drawer
+Rows in the desktop thread list (`ThreadsSidebar` / `ThreadsSessionItem`) and in the phone drawer
 (`MobileDrawer`, 768 px and below) can be swiped, and threads that are not part of today's work live on the **Shelf**.
 Every action is also available without a gesture (the row's "⋯" menu on desktop; the header menu and the Shelf's buttons on phones).
 
@@ -85,7 +85,7 @@ Back later, wrapped-up or button set changes (`resetKey`).
 
 Yes (checked by reading the code, not by running a Claude or Codex thread). `GET /api/structured/sessions?view=inventory` (what `loadSessions` loads for the sidebar, and what every snooze or settle refreshes from) returns `threadLifecycle`;
 the plain `/api/structured/sessions` list does not. `thread_lifecycle::project` sets `supported: true` for every `ss-` thread whatever its provider,
-and the `PATCH /api/structured/sessions/:id/thread` snooze path has no provider check (only settlement does; the server's snooze test uses a Claude session). Plain terminal sessions have no lifecycle,
+and the `PATCH /api/structured/sessions/:id/thread` snooze path has no provider check (the server's snooze test uses a Claude session). Plain terminal sessions have no lifecycle,
 so they never get Later.
 
 ## Settling (server rules)
