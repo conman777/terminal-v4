@@ -3478,6 +3478,72 @@ impl BrowserClient {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_kept_screenshot_reads_back_only_in_its_own_conversation_whoever_stored_it() {
+        use base64::Engine;
+        const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQNI0GAAD8AKKX/vJMAAAAAElFTkSuQmCC";
+        let data = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let session = uuid::Uuid::new_v4().to_string();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(PNG)
+            .unwrap();
+        // V4 tool images and shots kept from Claude or Codex share one store.
+        let stored = super::super::artifacts::store_image(
+            data.path(),
+            "owner",
+            workspace.path(),
+            &session,
+            "image/png",
+            PNG,
+        )
+        .unwrap();
+        let kept = keep_shot(data.path(), "owner", workspace.path(), &session, PNG).unwrap();
+        assert_eq!(kept, stored);
+        assert_eq!(shot_reference("image/png", PNG), Some(stored.clone()));
+        let id = stored["artifactId"].as_str().unwrap();
+        assert_eq!(
+            read_shot(
+                data.path(),
+                "owner",
+                workspace.path(),
+                &session,
+                id,
+                "image/png"
+            )
+            .unwrap(),
+            bytes
+        );
+        let other = uuid::Uuid::new_v4().to_string();
+        assert!(read_shot(
+            data.path(),
+            "owner",
+            workspace.path(),
+            &other,
+            id,
+            "image/png"
+        )
+        .is_err());
+        assert!(read_shot(
+            data.path(),
+            "someone",
+            workspace.path(),
+            &session,
+            id,
+            "image/png"
+        )
+        .is_err());
+        assert!(read_shot(
+            data.path(),
+            "owner",
+            workspace.path(),
+            &session,
+            "../x",
+            "image/png"
+        )
+        .is_err());
+    }
+
     #[cfg(unix)]
     mod checked_cleanup_red {
         use super::*;

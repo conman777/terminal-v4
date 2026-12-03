@@ -6,7 +6,8 @@ import './V4ToolImages.css';
 const FORMATS = { 'image/png': 'png', 'image/jpeg': 'jpeg', 'image/gif': 'gif', 'image/webp': 'webp' };
 const IMAGE_BYTES = 8 * 1024 * 1024;
 
-function ToolImage({ sessionId, artifact, index, browser }) {
+/** Loads one kept image as an object URL; `browser` reads a Browser screenshot kept with the thread. */
+export function useToolImage(sessionId, artifact, browser = false) {
   const [image, setImage] = useState({ status: 'loading', url: '' });
   const imageUrl = useRef(null);
   const release = useCallback(() => {
@@ -39,9 +40,14 @@ function ToolImage({ sessionId, artifact, index, browser }) {
     })();
     return () => { disposed = true; environmentSignal.removeEventListener('abort', revoked); controller.abort(); release(); };
   }, [sessionId, artifact.artifactId, artifact.mimeType, browser, release]);
+  const fail = () => { release(); setImage({ status: 'unavailable', url: '' }); };
+  return { ...image, fail };
+}
 
+function ToolImage({ sessionId, artifact, index, browser }) {
+  const image = useToolImage(sessionId, artifact, browser);
   if (image.status !== 'ready') return <p className="v4-tool-image-state" role="status">{image.status === 'loading' ? 'Loading tool image…' : 'Tool image unavailable.'}</p>;
-  return <figure className="v4-tool-image"><img src={image.url} alt={`Tool image ${index + 1}`} onError={() => { release(); setImage({ status: 'unavailable', url: '' }); }} /></figure>;
+  return <figure className="v4-tool-image"><img src={image.url} alt={`Tool image ${index + 1}`} onError={image.fail} /></figure>;
 }
 
 // Browser screenshots from any runtime are kept with the thread and served by the Browser's route.

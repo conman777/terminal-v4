@@ -1354,7 +1354,7 @@ export function DesktopConversationView({
             if (!searchIndexes?.every(value => typeof value === 'number')) searchIndexes = undefined;
             if (msg.role === 'plan-actions') return <PlanActions key={`s-plan-${msg.key}`} plan={msg.plan} disabled={isStreaming}
               onImplement={onImplementPlan} onImplementInNewThread={onImplementPlanInNewThread} />;
-            if (msg.role === 'browser-check') return <BrowserCheckCard key={`s-check-${msg.key}`} sessionId={sessionId} shots={msg.shots} console={msg.console} />;
+            if (msg.role === 'browser-check') return <BrowserCheckCard key={`s-check-${msg.key}-${index}`} sessionId={sessionId} shots={msg.shots} console={msg.console} />;
             if (msg.role === 'turn-changes') return <TurnChangesCard key={`s-changes-${msg.turnId}`} changes={msg.changes} workspacePath={workspacePath} onComment={onDiffComment} />;
             if (msg.role === 'work') {
               const first = msg.items[0];

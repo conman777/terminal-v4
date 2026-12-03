@@ -1,41 +1,15 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { apiFetch } from '../utils/api';
-import { getEnvironmentSignal } from '../utils/remoteEnvironments';
+import { useToolImage } from './V4ToolImages';
 import './BrowserCheckCard.css';
-
-const IMAGE_BYTES = 8 * 1024 * 1024;
 
 function place(url) {
   try { const value = new URL(url); return `${value.host}${value.pathname === '/' ? '' : value.pathname}`; } catch { return ''; }
 }
 
-function useShot(sessionId, id) {
-  const [url, setUrl] = useState('');
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, getEnvironmentSignal()]);
-    let objectUrl = '';
-    setUrl(''); setFailed(false);
-    void (async () => {
-      try {
-        const response = await apiFetch(`/api/workspace-browser/shots/${encodeURIComponent(sessionId)}/${id}`, { signal });
-        if (!response.ok) throw new Error('unavailable');
-        const blob = await response.blob();
-        if (signal.aborted) return;
-        if (blob.size > IMAGE_BYTES || blob.type !== 'image/png') throw new Error('invalid');
-        objectUrl = URL.createObjectURL(blob);
-        setUrl(objectUrl);
-      } catch { if (!signal.aborted) setFailed(true); }
-    })();
-    return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [sessionId, id]);
-  return { url, failed };
-}
-
 function Shot({ sessionId, shot }) {
-  const { url, failed } = useShot(sessionId, shot.id);
+  const image = useToolImage(sessionId, { artifactId: shot.id, mimeType: 'image/png' }, true);
+  const url = image.status === 'ready' ? image.url : '';
   const [open, setOpen] = useState(false);
   const name = [shot.label, place(shot.url)].filter(Boolean).join(' · ') || 'Screenshot';
   useEffect(() => {
@@ -46,8 +20,8 @@ function Shot({ sessionId, shot }) {
   }, [open]);
   return <figure className="browser-check-shot">
     {url
-      ? <button type="button" className="browser-check-thumb" onClick={() => setOpen(true)} aria-label={`Enlarge ${name}`}><img src={url} alt={name} /></button>
-      : <span className="browser-check-thumb is-empty" role="status">{failed ? 'Screenshot unavailable' : 'Loading screenshot…'}</span>}
+      ? <button type="button" className="browser-check-thumb" onClick={() => setOpen(true)} aria-label={`Enlarge ${name}`}><img src={url} alt={name} onError={image.fail} /></button>
+      : <span className="browser-check-thumb is-empty" role="status">{image.status === 'loading' ? 'Loading screenshot…' : 'Screenshot unavailable'}</span>}
     <figcaption>{shot.label && <span className="browser-check-label">{shot.label}</span>}{place(shot.url)}</figcaption>
     {open && url && createPortal(<div className="browser-check-viewer" role="dialog" aria-modal="true" aria-label={name} onClick={() => setOpen(false)}>
       <img src={url} alt={name} />
