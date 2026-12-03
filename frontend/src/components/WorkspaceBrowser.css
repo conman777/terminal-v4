@@ -541,7 +541,7 @@
   border-top: 1px solid var(--border-subtle);
 }
 
-/* Floats over the page so turning Point on never resizes it. */
+/* Floats over the page so turning Point on never resizes it; taps on the text reach the page. */
 .workspace-browser-point-hint {
   position: absolute;
   top: 8px;
@@ -560,11 +560,12 @@
   color: var(--text-secondary);
   font-size: 12px;
   transform: translateX(-50%);
-  cursor: default;
+  pointer-events: none;
 }
 
 .workspace-browser .workspace-browser-point-hint button {
   flex-shrink: 0;
+  pointer-events: auto;
   color: var(--text-primary);
 }
 

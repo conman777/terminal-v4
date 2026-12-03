@@ -99,6 +99,18 @@ describe('Point, View as and Console at phone width', () => {
         };
       });
       expect(await header()).toEqual({ names: ['Point', 'View as: Fit to panel', 'Console', 'Browser actions', 'Expand browser pane', 'Close browser pane'], fit: true, targets: true, overflow: false });
+      const surface = page.getByRole('application', { name: 'Interactive browser page' });
+      const before = await surface.boundingBox();
+      await page.getByRole('button', { name: 'Point', exact: true }).click();
+      await page.locator('.workspace-browser-point-hint').waitFor();
+      expect(await surface.boundingBox()).toEqual(before);
+      expect(await page.evaluate(() => {
+        const text = document.querySelector('.workspace-browser-point-hint span').getBoundingClientRect();
+        const done = document.querySelector('.workspace-browser-point-hint button').getBoundingClientRect();
+        return [document.elementFromPoint(text.left + text.width / 2, text.top + text.height / 2)?.closest('.workspace-browser-point-hint') === null,
+          document.elementFromPoint(done.left + done.width / 2, done.top + done.height / 2)?.textContent];
+      })).toEqual([true, 'Done']);
+      await page.getByRole('button', { name: 'Done', exact: true }).click();
       await page.locator('.workspace-browser-view > summary').click();
       const menu = await page.locator('.workspace-browser-view-menu').boundingBox();
       expect(menu.x >= 0 && menu.x + menu.width <= 390).toBe(true);

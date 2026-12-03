@@ -65,17 +65,27 @@ export function buildBrowserPickContext(pick) {
   };
 }
 
+// The note sits in the user's own text, outside the fenced block, so it names the element
+// only by tag and source file, never by page text such as a button's name.
+export function browserPickReference(pick) {
+  const tag = /^[a-z][a-z0-9-]{0,40}$/.test(pick?.tag || '') ? pick.tag : 'element';
+  const file = String(pick?.source?.file || '').split(/[\\/]/).pop().replace(/[^\w.-]/g, '').slice(0, 80);
+  const line = Number.isInteger(pick?.source?.line) && pick.source.line > 0 ? `:${pick.source.line}` : '';
+  return file ? `${tag} · ${file}${line}` : tag;
+}
+
 /** Adds the pick (and the user's note) to the thread's draft, then reads it back. */
 export function addBrowserPickToDraft(threadId, pick, note = '') {
   const chip = buildBrowserPickContext(pick);
   if (!threadId || !chip) return false;
   const store = getComposerDraftStore(threadId);
   const said = flat(note, 2000);
+  const ref = browserPickReference(pick);
   store.setText(current => {
     const withChip = addContext(current, chip);
     if (!said) return withChip;
     const { chips, text } = splitContext(withChip);
-    return joinContext(chips, text.trim() ? `${text.replace(/\s+$/, '')}\n${chip.label}: ${said}` : `${chip.label}: ${said}`);
+    return joinContext(chips, text.trim() ? `${text.replace(/\s+$/, '')}\n${ref}: ${said}` : `${ref}: ${said}`);
   });
   return splitContext(store.getSnapshot().text).chips.some(existing => existing.kind === 'browser' && existing.id === chip.id);
 }
