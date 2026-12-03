@@ -828,6 +828,158 @@ mod tests {
         drop(connection);
     }
 
+    /// Real Chromium end to end: a page allowed through the one-tap route is screenshotted and
+    /// its console read with no prompt, while a click still waits for the user.
+    #[tokio::test]
+    async fn live_one_tap_page_is_looked_at_without_asking_and_a_click_still_asks() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tower::ServiceExt;
+        let page_server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site = format!("http://{}", page_server.local_addr().unwrap());
+        let serving = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = page_server.accept().await {
+                tokio::spawn(async move {
+                    let mut request = [0; 4096];
+                    let _ = stream.read(&mut request).await;
+                    let body = r#"<title>Look fixture</title><h1>Menu</h1><button onclick="console.log('clicked')">Order</button><script>console.error('fixture boom')</script>"#;
+                    let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = stream.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let config = terminal_v4_core::AppConfig {
+            data_dir: dir.path().into(),
+            ..Default::default()
+        };
+        let state = AppState::new(config.clone()).unwrap();
+        let user = state
+            .create_local_user_for_test("look-live-fixture", "Synthetic-Fixture-Password-1!")
+            .unwrap();
+        let token = crate::auth::issue_access_token(&config.jwt_secret, &user.id, &user.username);
+        let allowed = crate::app(state.clone())
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/agent/browser/local-origins")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        json!({ "origin": site }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), axum::http::StatusCode::OK);
+        let mut worker = Worker::launch().await.unwrap();
+        worker
+            .call(json!({"type":"navigate","url":site,"human":true}))
+            .await
+            .unwrap();
+        let entry = Entry {
+            id: Uuid::new_v4(),
+            last_state: Arc::new(StdMutex::new(worker.last_state.clone())),
+            worker: Arc::new(Mutex::new(worker)),
+            control: Arc::new(StdMutex::new(BrowserControl::Available)),
+            generation: Arc::new(AtomicU64::new(0)),
+            keyboard_inflight: Arc::new(AtomicBool::new(false)),
+            keyboard_lease: Arc::new(StdMutex::new(None)),
+        };
+        let key = (dir.path().to_path_buf(), user.id.clone());
+        SESSIONS.lock().await.insert(key.clone(), entry.clone());
+        let connection = agent_connection(&config, &user.id, "claude:live-fixture").unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {}", connection.token).parse().unwrap(),
+        );
+        let look = |name: &'static str, input: Value| {
+            let (key, cap) = capability(&state, &headers).unwrap();
+            let state = state.clone();
+            async move {
+                tokio::time::timeout(
+                    Duration::from_secs(30),
+                    call_tool(&state, &key, &cap, &json!(name), name, &input),
+                )
+                .await
+                .unwrap_or_else(|_| panic!("{name} waited for approval"))
+            }
+        };
+        let shot = look("browser_screenshot", json!({})).await;
+        assert_eq!(shot["isError"], false, "{shot}");
+        assert_eq!(shot["content"][0]["type"], "image");
+        assert_eq!(
+            serde_json::from_str::<Value>(shot["content"][1]["text"].as_str().unwrap()).unwrap()
+                ["url"],
+            format!("{site}/")
+        );
+        let console = look("browser_console", json!({"level":"error"})).await;
+        let console: Value =
+            serde_json::from_str(console["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            (
+                console["errors"].clone(),
+                console["entries"][0]["text"].clone()
+            ),
+            (json!(1), json!("fixture boom")),
+            "{console}"
+        );
+        let snapshot = look("browser_snapshot", json!({})).await;
+        let snapshot: Value =
+            serde_json::from_str(snapshot["content"][0]["text"].as_str().unwrap()).unwrap();
+        let order = snapshot["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "Order")
+            .unwrap()["ref"]
+            .clone();
+        let (_, cap) = capability(&state, &headers).unwrap();
+        assert!(pending_rows(&cap.owner).unwrap().is_empty());
+        assert!(matches!(
+            *entry.control.lock().unwrap(),
+            BrowserControl::Available
+        ));
+        let (call_key, call_cap) = capability(&state, &headers).unwrap();
+        let task_state = state.clone();
+        let clicking = tokio::spawn(async move {
+            call_tool(
+                &task_state,
+                &call_key,
+                &call_cap,
+                &json!(9),
+                "browser_click",
+                &json!({ "ref": order }),
+            )
+            .await
+        });
+        let id = pending_id(&cap.owner).await;
+        decide(
+            State(state.clone()),
+            Extension(AuthenticatedUser {
+                user_id: user.id.clone(),
+                username: user.username.clone(),
+            }),
+            Path(id),
+            Json(Decision { approved: true }),
+        )
+        .await
+        .unwrap();
+        let clicked = clicking.await.unwrap();
+        assert_eq!(clicked["isError"], false, "{clicked}");
+        let after = look("browser_console", json!({"since": console["next"]})).await;
+        assert!(after["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("clicked"));
+        drop(connection);
+        if let Some(entry) = SESSIONS.lock().await.remove(&key) {
+            let _ = entry.worker.lock().await.close().await;
+        }
+        serving.abort();
+    }
+
     #[tokio::test]
     async fn the_look_exemption_needs_a_one_tap_local_page_with_the_user_not_in_control() {
         let dir = tempfile::tempdir().unwrap();
