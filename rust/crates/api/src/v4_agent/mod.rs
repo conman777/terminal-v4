@@ -578,6 +578,13 @@ fn workspace_context(data: &Path, owner: &str, workspace: &Path) -> Result<Strin
             ));
         }
     }
+    if crate::workspace_browser::shared_available(data)
+        && browser::load_config(data, owner).is_ok_and(|config| !config.look_origins().is_empty())
+    {
+        context.push('\n');
+        context.push_str(crate::workspace_browser::UI_CHECK_INSTRUCTIONS);
+        context.push('\n');
+    }
     for name in ["AGENTS.md", "agents.md"] {
         if let Ok(instructions) = tools::file_tool(workspace, "read_file", &json!({"path":name})) {
             context.push_str("\nWorkspace instructions:\n");
@@ -1577,7 +1584,12 @@ async fn turn_with_interaction(
                         } else {
                             None
                         };
-                        let approved = if let Some(review) = &review {
+                        let approved = if review
+                            .as_ref()
+                            .is_some_and(integrations::Review::looks_without_asking)
+                        {
+                            true
+                        } else if let Some(review) = &review {
                             let request = ApprovalRequest {
                                 id: uuid::Uuid::new_v4().to_string(),
                                 scope: context.scope.clone(),

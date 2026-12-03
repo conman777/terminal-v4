@@ -261,6 +261,7 @@ fn shared_browser_keeps_native_permissions_and_adds_only_its_named_mcp_server() 
         "browser_navigate",
         "browser_snapshot",
         "browser_get_images",
+        "browser_console",
         "browser_click",
         "browser_type",
         "browser_select",

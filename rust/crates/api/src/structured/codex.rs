@@ -693,7 +693,8 @@ impl Connection {
                             "default_tools_approval_mode": "approve"
                         });
                         params["approvalsReviewer"] = json!("user");
-                        params["developerInstructions"] = json!(SHARED_BROWSER_INSTRUCTIONS);
+                        params["developerInstructions"] =
+                            json!(browser.instructions(SHARED_BROWSER_INSTRUCTIONS));
                     }
                     if self.options.plan {
                         let instructions = params["developerInstructions"]
@@ -1254,6 +1255,17 @@ fn map_notification(packet: &Value, turn_id: &str) -> Vec<StructuredSessionEvent
                 ),
                 _ => return vec![],
             };
+            let (output, content) = if completed {
+                match crate::structured::browser_screenshot_refs(
+                    &name,
+                    Some(&item["result"]["content"]),
+                ) {
+                    Some((text, content)) => (text, Some(content)),
+                    None => (output, None),
+                }
+            } else {
+                (output, None)
+            };
             vec![if completed {
                 StructuredSessionEvent::ToolCompleted {
                     ts,
@@ -1265,7 +1277,7 @@ fn map_notification(packet: &Value, turn_id: &str) -> Vec<StructuredSessionEvent
                     is_error: item["status"] == "failed"
                         || item["status"] == "declined"
                         || item["exitCode"].as_i64().is_some_and(|c| c != 0),
-                    content: None,
+                    content,
                 }
             } else {
                 StructuredSessionEvent::ToolStarted {

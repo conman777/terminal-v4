@@ -8710,6 +8710,45 @@ fn retain_event(
     pending.push_back(event);
     Ok(())
 }
+/// For the shared browser's tools, swaps image blocks (Claude or MCP shape) for references
+/// to the copy kept when the screenshot was taken. Returns the text and the content blocks.
+pub(crate) fn browser_screenshot_refs(
+    tool: &str,
+    content: Option<&Value>,
+) -> Option<(String, Value)> {
+    if !(tool.starts_with("mcp__terminal_v4_browser__") || tool.starts_with("terminal_v4_browser."))
+    {
+        return None;
+    }
+    let blocks = content?.as_array()?;
+    let mut text = Vec::new();
+    let mut output = Vec::new();
+    let mut images = 0;
+    for block in blocks {
+        match block["type"].as_str() {
+            Some("text") => {
+                let value = block["text"].as_str().unwrap_or_default();
+                text.push(value.to_owned());
+                output.push(serde_json::json!({"type":"text","text":value}));
+            }
+            Some("image") => {
+                let (mime, data) = match block.get("source") {
+                    Some(source) => (source["media_type"].as_str(), source["data"].as_str()),
+                    None => (block["mimeType"].as_str(), block["data"].as_str()),
+                };
+                images += 1;
+                if let Some(reference) = mime
+                    .zip(data)
+                    .and_then(|(mime, data)| crate::v4_agent::browser::shot_reference(mime, data))
+                {
+                    output.push(reference);
+                }
+            }
+            _ => {}
+        }
+    }
+    (images > 0).then(|| (text.join("\n"), Value::Array(output)))
+}
 fn event_identity(event: &StructuredSessionEvent) -> Option<(&'static str, &str, Option<&str>)> {
     match event {
         StructuredSessionEvent::MessageStarted {
@@ -9379,6 +9418,7 @@ impl ClaudeStructuredProvider {
                     "browser_navigate",
                     "browser_snapshot",
                     "browser_get_images",
+                    "browser_console",
                     "browser_click",
                     "browser_type",
                     "browser_select",
@@ -9406,7 +9446,7 @@ impl ClaudeStructuredProvider {
                 .to_string(),
             );
             args.push("--append-system-prompt".to_owned());
-            args.push(SHARED_BROWSER_INSTRUCTIONS.to_owned());
+            args.push(browser.instructions(SHARED_BROWSER_INSTRUCTIONS));
         }
         // `--` ends option parsing, so a prompt starting with `-` stays a prompt.
         args.push("--".to_owned());
@@ -9987,9 +10027,16 @@ pub(crate) fn map_claude_message(
                     other => other.to_string(),
                 })
                 .unwrap_or_default();
+            // Browser screenshots are kept once in the thread's image store when taken;
+            // the event keeps a reference, not the bytes.
+            let (result, content) = match browser_screenshot_refs(&tool_name, block.get("content"))
+            {
+                Some((text, content)) => (text, Some(content)),
+                None => (result, None),
+            };
             events.push(StructuredSessionEvent::ToolCompleted {
                 turn_id: None,
-                content: None,
+                content,
                 ts: timestamp,
                 seq: next_seq(seq),
                 tool_name,
@@ -10301,6 +10348,53 @@ mod tests {
             other => panic!("Expected ToolStarted, got {:?}", other),
         }
         assert_eq!(tool.get("call-1").map(String::as_str), Some("read_file"));
+    }
+
+    #[test]
+    fn browser_screenshots_in_tool_results_become_references_not_bytes() {
+        use base64::Engine;
+        let png = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG fixture");
+        let seq = AtomicUsize::new(0);
+        let mut text = String::new();
+        let mut tool = HashMap::from([(
+            "call-1".to_string(),
+            "mcp__terminal_v4_browser__browser_screenshot".to_string(),
+        )]);
+        let msg = json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call-1","content":[
+            {"type":"image","source":{"type":"base64","media_type":"image/png","data":png}},
+            {"type":"text","text":"{\"url\":\"http://localhost:5173/\"}"}
+        ]}]}});
+        let events = map_claude_message(&msg, &seq, &mut text, &mut tool);
+        let expected = crate::v4_agent::browser::shot_reference("image/png", &png).unwrap();
+        match &events[..] {
+            [StructuredSessionEvent::ToolCompleted {
+                result,
+                content: Some(content),
+                ..
+            }] => {
+                assert_eq!(result, "{\"url\":\"http://localhost:5173/\"}");
+                assert_eq!(
+                    content,
+                    &json!([expected, {"type":"text","text":"{\"url\":\"http://localhost:5173/\"}"}])
+                );
+                assert!(!serde_json::to_string(&events[0]).unwrap().contains(&png));
+            }
+            other => panic!("Expected one ToolCompleted, got {other:?}"),
+        }
+        assert_eq!(
+            browser_screenshot_refs(
+                "Read",
+                Some(&json!([{"type":"image","source":{"media_type":"image/png","data":png}}]))
+            ),
+            None
+        );
+        assert_eq!(
+            browser_screenshot_refs(
+                "terminal_v4_browser.browser_screenshot",
+                Some(&json!([{"type":"image","mimeType":"image/png","data":png}]))
+            ),
+            Some((String::new(), json!([expected])))
+        );
     }
 
     #[test]

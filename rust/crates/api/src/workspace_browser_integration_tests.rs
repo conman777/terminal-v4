@@ -135,6 +135,7 @@ async fn revoked_approved_action_waiting_for_worker_has_no_effect() {
     let caller = Caller::Agent {
         label: "queued-fixture".into(),
         read: false,
+        look: false,
         generation: 0,
         permit: ActionPermit {
             active: vec![active.clone()],
@@ -166,6 +167,7 @@ async fn abandoned_v4_action_waiting_for_worker_has_no_effect() {
     let caller = Caller::Agent {
         label: "abandoned-fixture".into(),
         read: false,
+        look: false,
         generation: 0,
         permit: ActionPermit::default(),
         configuration: None,
@@ -197,6 +199,7 @@ async fn cancelled_key_action_waiting_for_worker_cannot_claim_control_or_send() 
     let caller = Caller::Agent {
         label: "key-fixture".into(),
         read: false,
+        look: false,
         generation: 0,
         permit: ActionPermit::default(),
         configuration: None,
@@ -237,6 +240,7 @@ async fn abandoned_key_action_waiting_for_worker_cannot_claim_control_or_send() 
     let caller = Caller::Agent {
         label: "key-fixture".into(),
         read: false,
+        look: false,
         generation: 0,
         permit: ActionPermit::default(),
         configuration: None,
@@ -276,6 +280,7 @@ async fn human_takeover_before_keyboard_admission_prevents_input() {
     let caller = Caller::Agent {
         label: "key-fixture".into(),
         read: false,
+        look: false,
         generation: 0,
         permit: ActionPermit::default(),
         configuration: None,
@@ -314,6 +319,7 @@ async fn human_takeover_waits_for_admitted_keyboard_exchange_without_modal() {
     let caller = Caller::Agent {
         label: "key-fixture".into(),
         read: false,
+        look: false,
         generation: 0,
         permit: ActionPermit::default(),
         configuration: None,
@@ -423,6 +429,7 @@ async fn settings_changed_while_approved_action_is_queued_prevent_execution() {
     let caller = Caller::Agent {
         label: "settings-fixture".into(),
         read: false,
+        look: false,
         generation: 0,
         permit: ActionPermit::default(),
         configuration: Some((owner.clone(), serde_json::to_vec(&config).unwrap())),
@@ -464,6 +471,7 @@ async fn pending_keyboard_release_keeps_reviewed_settings_locked_until_settled()
     let caller = Caller::Agent {
         label: "key-fixture".into(),
         read: false,
+        look: false,
         generation: 0,
         permit: ActionPermit::default(),
         configuration: Some((owner.clone(), serde_json::to_vec(&config).unwrap())),
@@ -501,6 +509,7 @@ async fn cancelled_keyboard_caller_keeps_settings_locked_until_release() {
     let caller = Caller::Agent {
         label: "key-fixture".into(),
         read: false,
+        look: false,
         generation: 0,
         permit: ActionPermit::default(),
         configuration: Some((owner.clone(), serde_json::to_vec(&config).unwrap())),
@@ -552,6 +561,7 @@ async fn missing_keyboard_state_keeps_settings_locked_until_browser_close() {
     let caller = Caller::Agent {
         label: "key-fixture".into(),
         read: false,
+        look: false,
         generation: 0,
         permit: ActionPermit::default(),
         configuration: Some((owner.clone(), serde_json::to_vec(&config).unwrap())),
@@ -585,6 +595,7 @@ async fn reviewed_keyboard_rejects_settings_changed_before_admission() {
     let caller = Caller::Agent {
         label: "key-settings".into(),
         read: false,
+        look: false,
         generation: 0,
         permit: ActionPermit::default(),
         configuration: Some((owner, serde_json::to_vec(&original).unwrap())),
@@ -646,6 +657,7 @@ async fn control_change_between_review_check_and_claim_cannot_rebind_approval() 
                 &[],
                 &reviewed,
                 ActionPermit::default(),
+                false,
             )
             .await
         })
@@ -692,6 +704,7 @@ async fn cancelled_shared_dispatch_waiting_for_worker_does_not_claim_control() {
                 &[],
                 &reviewed,
                 ActionPermit::default(),
+                false,
             )
             .await
         })
@@ -748,6 +761,7 @@ async fn native_lease_deadline_is_checked_after_waiting_for_worker() {
                 &[],
                 &reviewed,
                 permit,
+                false,
             )
             .await
         })

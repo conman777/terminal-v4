@@ -591,9 +591,33 @@ async function createBrowser(options = {}) {
     return `(()=>{const e=globalThis.__v4refs?.byRef.get(${JSON.stringify(input.ref)});if(!e?.isConnected)throw Error('Stale element ref; take another snapshot');return e;})()`;
   }
   function permitted(url, origins) { return url === 'about:blank' || /^https?:/.test(url) && origins.includes(new URL(url).origin); }
+  // History and redirects can leave the allowed sites; the agent learns only that it happened.
+  function landed(page, tabId, origins) {
+    if (!permitted(page.url(), origins)) throw new Error('The page moved outside the allowed sites. Ask the user before continuing there.');
+    return { tabId, url: page.url() };
+  }
+  // The tab's console, page errors and failed requests for an agent, newest last and bounded.
+  function consoleFor(page, tabId, input) {
+    const book = logBooks.get(page) || { entries: [], dropped: 0 };
+    const since = Number.isSafeInteger(input.since) && input.since >= 0 ? input.since : 0;
+    const limit = Number.isSafeInteger(input.limit) ? Math.min(100, Math.max(1, input.limit)) : 50;
+    const levels = { error: ['error'], warning: ['warning'], info: ['info'], log: ['info'], debug: ['debug'] }[input.level || 'all'];
+    const fresh = book.entries.filter(entry => entry.seq > since);
+    const matching = fresh.filter(entry => !levels || levels.includes(entry.level));
+    let entries = matching.slice(-limit).map(entry => ({ seq: entry.seq, kind: entry.kind, level: entry.level, text: logText(entry.text, 500), ...(entry.location ? { location: entry.location } : {}) }));
+    while (entries.length && Buffer.byteLength(JSON.stringify(entries)) > 32768) entries = entries.slice(1);
+    return {
+      tabId, url: safeUrl(page.url()), entries,
+      errors: fresh.filter(entry => entry.level === 'error').length,
+      warnings: fresh.filter(entry => entry.level === 'warning').length,
+      omitted: matching.length - entries.length,
+      next: book.entries.at(-1)?.seq ?? since,
+      ...(book.dropped && !since ? { droppedBeforeStart: book.dropped } : {}),
+    };
+  }
   async function agentCommand({ name, input = {}, allowedOrigins, label, target: binding, humanReading = false }, operation) {
     if (!Array.isArray(allowedOrigins) || !allowedOrigins.every(value => typeof value === 'string') || typeof label !== 'string') throw new Error('Invalid agent browser scope.');
-    const read = ['browser_tabs', 'browser_snapshot', 'browser_get_images', 'browser_screenshot', 'browser_wait'].includes(name);
+    const read = ['browser_tabs', 'browser_snapshot', 'browser_get_images', 'browser_screenshot', 'browser_wait', 'browser_console'].includes(name);
     if (humanReading && !read) throw new Error('Human-owned browser access is read only.');
     if (name === 'browser_tabs' && !input.tabId) {
       const current = await state();
@@ -630,10 +654,11 @@ async function createBrowser(options = {}) {
       case 'browser_navigate': {
         if (!permitted(input.url, allowedOrigins)) throw new Error('Browser origin is not allowed.');
         const url = input.url === 'about:blank' ? input.url : browserUrl(input.url);
-        await page.goto(url, { waitUntil: 'domcontentloaded' }); return { tabId: id, url: page.url() };
+        await page.goto(url, { waitUntil: 'domcontentloaded' }); return landed(page, id, allowedOrigins);
       }
-      case 'browser_back': await page.goBack({ waitUntil: 'domcontentloaded' }); return { tabId: id, url: page.url() };
-      case 'browser_forward': await page.goForward({ waitUntil: 'domcontentloaded' }); return { tabId: id, url: page.url() };
+      case 'browser_back': await page.goBack({ waitUntil: 'domcontentloaded' }); return landed(page, id, allowedOrigins);
+      case 'browser_forward': await page.goForward({ waitUntil: 'domcontentloaded' }); return landed(page, id, allowedOrigins);
+      case 'browser_console': return consoleFor(page, id, input);
       case 'browser_screenshot': {
         const verifyImageTarget = () => {
           verifyTarget();
@@ -641,7 +666,7 @@ async function createBrowser(options = {}) {
         };
         const image = await captureImage(page, { type: 'png' }, verifyImageTarget);
         verifyImageTarget();
-        return { mimeType: 'image/png', format: 'base64', data: image.toString('base64') };
+        return { mimeType: 'image/png', format: 'base64', data: image.toString('base64'), url: safeUrl(page.url()) };
       }
       case 'browser_get_images': return inspect(imageInventorySource(), true);
       case 'browser_snapshot': {

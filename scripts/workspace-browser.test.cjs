@@ -1045,3 +1045,34 @@ test('View as switches to real phone emulation and back, keeping sign-ins and CS
   state = await session.command({ type: 'reload', human: true });
   assert.equal(titleOf(state), 'in 900 1 false false', 'leaving a phone preset drops the phone user agent and touch');
 });
+
+test('agents read a tab console with level, since and limit filters, and looks never select the tab', async t => {
+  const server = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html');
+    if (req.url === '/away') { res.statusCode = 302; res.setHeader('Location', 'http://localhost:9/elsewhere'); res.end(); return; }
+    res.end(`<title>App</title><script>console.log('ready'); console.warn('slow'); console.error('broken widget'); console.error('broken again');</script>`);
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const session = await createBrowser(); t.after(() => session.close());
+  await session.command({ type: 'navigate', url: base + '/', human: true });
+  await session.command({ type: 'newTab' });
+  const tabs = (await session.command({ type: 'state' })).tabs;
+  const appTab = tabs.find(tab => tab.url.startsWith(base)).id;
+  for (let attempt = 0; attempt < 40 && !(await session.command({ type: 'logs', tabId: appTab })).entries.length; attempt++) await new Promise(resolve => setTimeout(resolve, 100));
+  const target = await session.command({ type: 'target', tabId: appTab });
+  const agent = input => session.command({ type: 'agent', name: 'browser_console', input, target, allowedOrigins: [base], label: 'console-agent', humanReading: true });
+  const all = await agent({});
+  assert.deepEqual(all.entries.map(entry => [entry.level, entry.text]), [['info', 'ready'], ['warning', 'slow'], ['error', 'broken widget'], ['error', 'broken again']]);
+  assert.deepEqual([all.errors, all.warnings, all.omitted, all.url], [2, 1, 0, base + '/']);
+  const errors = await agent({ level: 'error', limit: 1 });
+  assert.deepEqual([errors.entries.map(entry => entry.text), errors.omitted, errors.next], [['broken again'], 1, all.next]);
+  assert.deepEqual(await agent({ since: all.next }), { tabId: appTab, url: base + '/', entries: [], errors: 0, warnings: 0, omitted: 0, next: all.next });
+  assert.equal((await agent({ level: 'log' })).entries.length, 1);
+  assert.notEqual((await session.command({ type: 'state' })).activeTabId, appTab, 'a look does not switch the user to the tab');
+  await assert.rejects(session.command({ type: 'agent', name: 'browser_console', input: {}, target, allowedOrigins: ['http://localhost:1'], label: 'console-agent', humanReading: true }), /outside the agent allowed origins/);
+  const shot = await session.command({ type: 'agent', name: 'browser_screenshot', input: {}, target, allowedOrigins: [base], label: 'console-agent', humanReading: true });
+  assert.equal(shot.url, base + '/');
+  await assert.rejects(session.command({ type: 'agent', name: 'browser_navigate', input: { url: base + '/away' }, target, allowedOrigins: [base], label: 'console-agent' }), /allowed sites|not allowed|ERR_/);
+});

@@ -538,3 +538,77 @@ async fn shared_actions_preserve_exact_approval_configuration_and_enablement_gat
     assert!(result.err().unwrap().contains("unavailable"));
     assert!(integrations.browser.is_none() && integrations.shared_browser.is_none());
 }
+
+#[tokio::test]
+async fn looks_at_a_one_tap_local_page_skip_approval_and_other_actions_still_ask() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let local = "http://localhost:5173";
+    browser::save_config(
+        data.path(),
+        OWNER,
+        &browser::BrowserConfig {
+            enabled: true,
+            allowed_origins: vec![local.into(), "https://example.test".into()],
+            local_origins: vec![local.into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let _registration = crate::workspace_browser::register_shared_test_host(data.path());
+    let page =
+        |url: &str| json!({"tabs":[{"id":"tab","documentId":"doc","url":url}],"activeTabId":"tab"});
+    let fixture =
+        crate::workspace_browser::register_shared_test_session(data.path(), OWNER, page(local))
+            .await;
+    assert!(
+        super::super::workspace_context(data.path(), OWNER, workspace.path())
+            .unwrap()
+            .contains(crate::workspace_browser::UI_CHECK_INSTRUCTIONS)
+    );
+    let snapshot = fixture_review(data.path(), OWNER, "browser_snapshot", &json!({}))
+        .await
+        .unwrap();
+    assert!(snapshot.looks_without_asking());
+    let reference = format!("e{}_1", uuid::Uuid::new_v4().simple());
+    for (name, input) in [
+        ("browser_click", json!({"ref":reference})),
+        ("browser_evaluate", json!({"script":"1"})),
+    ] {
+        let review = fixture_review(data.path(), OWNER, name, &input)
+            .await
+            .unwrap();
+        assert!(!review.looks_without_asking(), "{name}");
+    }
+    let mut integrations = Integrations::default();
+    fixture_dispatch(
+        &mut integrations,
+        data.path(),
+        workspace.path(),
+        "browser_snapshot",
+        &json!({}),
+        Some(&snapshot),
+    )
+    .await
+    .unwrap();
+    fixture.set_state(page("https://example.test/"));
+    let elsewhere = fixture_review(data.path(), OWNER, "browser_snapshot", &json!({}))
+        .await
+        .unwrap();
+    assert!(!elsewhere.looks_without_asking());
+    let error = fixture_dispatch(
+        &mut integrations,
+        data.path(),
+        workspace.path(),
+        "browser_snapshot",
+        &json!({}),
+        Some(&snapshot),
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(
+        error.contains("changed") || error.contains("approval"),
+        "{error}"
+    );
+}

@@ -71,6 +71,20 @@ pub(crate) fn reserved_local_url(value: &str) -> bool {
     reserved_local_url_with(&url, &ports)
 }
 
+/// A page on this computer with an explicit port that is not Terminal V4 itself:
+/// the only kind of origin agents may look at without asking.
+pub(crate) fn local_dev_origin(value: &str) -> bool {
+    let Ok(url) = url::Url::parse(value) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https")
+        && url.host().is_some_and(loopback_host)
+        && url.port().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && !reserved_local_url(value)
+}
+
 pub(crate) const RESERVED_LOCAL_MESSAGE: &str =
     "This address is Terminal V4 itself, so agents can't open it.";
 
@@ -133,7 +147,10 @@ async fn allow_local_origin(
     config.enabled = true;
     for origin in spellings {
         if !config.allowed_origins.contains(&origin) {
-            config.allowed_origins.push(origin);
+            config.allowed_origins.push(origin.clone());
+        }
+        if !config.local_origins.contains(&origin) {
+            config.local_origins.push(origin);
         }
     }
     let config = config.normalized().map_err(ApiError::bad_request)?;
@@ -161,11 +178,13 @@ async fn get(
 async fn put(
     State(state): State<AppState>,
     Extension(user): Extension<AuthenticatedUser>,
-    Json(config): Json<BrowserConfig>,
+    Json(mut config): Json<BrowserConfig>,
 ) -> Result<axum::response::Response, ApiError> {
-    let config = config.normalized().map_err(ApiError::bad_request)?;
     let previous = browser::load_config(&state.config().data_dir, &user.user_id)
         .map_err(ApiError::internal)?;
+    // Only the one-tap route marks a page as local; a Settings save can only keep or drop it.
+    config.local_origins = previous.local_origins.clone();
+    let config = config.normalized().map_err(ApiError::bad_request)?;
     let changed = previous.enabled != config.enabled
         || previous.executable != config.executable
         || previous.headless != config.headless
@@ -291,7 +310,7 @@ mod tests {
         let executable = directory.path().join("synthetic-browser");
         std::fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let config = json!({"enabled":false,"executable":executable,"headless":true,"timeoutSeconds":15,"allowedOrigins":[]});
+        let config = json!({"enabled":false,"executable":executable,"headless":true,"timeoutSeconds":15,"allowedOrigins":[],"localOrigins":[],"checkUiChanges":true});
         assert_eq!(
             app.clone()
                 .oneshot(request("PUT", Some("owner"), config.clone()))
@@ -314,7 +333,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
-        let cleared = json!({"enabled":false,"executable":null,"headless":true,"timeoutSeconds":15,"allowedOrigins":[]});
+        let cleared = json!({"enabled":false,"executable":null,"headless":true,"timeoutSeconds":15,"allowedOrigins":[],"localOrigins":[],"checkUiChanges":true});
         let saved = app
             .clone()
             .oneshot(request("PUT", Some("owner"), cleared.clone()))
@@ -422,7 +441,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             value(response).await,
-            json!({"enabled":true,"executable":null,"headless":true,"timeoutSeconds":15,"allowedOrigins":["http://localhost:5173","http://127.0.0.1:5173"]})
+            json!({"enabled":true,"executable":null,"headless":true,"timeoutSeconds":15,"allowedOrigins":["http://localhost:5173","http://127.0.0.1:5173"],"localOrigins":["http://localhost:5173","http://127.0.0.1:5173"],"checkUiChanges":true})
         );
         let again = app
             .clone()
@@ -477,6 +496,56 @@ mod tests {
         );
     }
     #[tokio::test]
+    async fn only_the_one_tap_marks_a_page_local_and_settings_can_only_keep_or_drop_it() {
+        let (directory, app) = setup();
+        let saved = |app: Router, body: Value| async move {
+            let response = app
+                .oneshot(request("PUT", Some("owner"), body))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            value(response).await
+        };
+        let forged = saved(
+            app.clone(),
+            json!({"enabled":true,"allowedOrigins":["http://localhost:5174"],"localOrigins":["http://localhost:5174"]}),
+        )
+        .await;
+        assert_eq!(forged["localOrigins"], json!([]));
+        assert!(browser::load_config(directory.path(), "owner")
+            .unwrap()
+            .look_origins()
+            .is_empty());
+        let mut tap = request(
+            "POST",
+            Some("owner"),
+            json!({"origin":"http://localhost:5173"}),
+        );
+        *tap.uri_mut() = "/api/agent/browser/local-origins".parse().unwrap();
+        let tapped = value(app.clone().oneshot(tap).await.unwrap()).await;
+        assert_eq!(
+            tapped["localOrigins"],
+            json!(["http://localhost:5173", "http://127.0.0.1:5173"])
+        );
+        let kept = saved(
+            app.clone(),
+            json!({"enabled":true,"checkUiChanges":false,"allowedOrigins":["http://localhost:5174","http://localhost:5173"],"localOrigins":[]}),
+        )
+        .await;
+        assert_eq!(kept["localOrigins"], json!(["http://localhost:5173"]));
+        assert_eq!(kept["checkUiChanges"], false);
+        let config = browser::load_config(directory.path(), "owner").unwrap();
+        assert!(config.look_origins().is_empty());
+        assert_eq!(
+            browser::BrowserConfig {
+                check_ui_changes: true,
+                ..config
+            }
+            .look_origins(),
+            vec!["http://localhost:5173".to_owned()]
+        );
+    }
+    #[tokio::test]
     async fn browser_configuration_requires_authentication_and_stays_account_scoped() {
         let (_directory, app) = setup();
         for method in ["GET", "PUT"] {
@@ -502,7 +571,7 @@ mod tests {
         );
         assert_eq!(
             value(response).await,
-            json!({"enabled":true,"executable":null,"headless":true,"timeoutSeconds":20,"allowedOrigins":["https://example.com","http://localhost:3000"]})
+            json!({"enabled":true,"executable":null,"headless":true,"timeoutSeconds":20,"allowedOrigins":["https://example.com","http://localhost:3000"],"localOrigins":[],"checkUiChanges":true})
         );
         let stored = value(
             app.clone()

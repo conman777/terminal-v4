@@ -125,6 +125,14 @@ pub(super) struct Review {
     shared_target: Option<crate::workspace_browser::ReviewTarget>,
     isolated_document: Option<browser::IsolatedDocumentReview>,
     isolated_revision: Option<Option<uuid::Uuid>>,
+    /// Set when this shared-browser action is a look at a one-tap local page, which runs
+    /// without asking. Holds the origins it is confined to.
+    look: Option<Vec<String>>,
+}
+impl Review {
+    pub(super) fn looks_without_asking(&self) -> bool {
+        self.look.is_some()
+    }
 }
 fn browser_review_config(
     data: &Path,
@@ -149,6 +157,7 @@ pub(super) fn approval_review(
     input: &Value,
 ) -> Result<Review, String> {
     let mut shared_target = None;
+    let mut look = None;
     let (scope, config) = if web_search::handles(name) {
         let (_, limit) = web_search::validate(input)?;
         (format!("Tavily web search, https://api.tavily.com/search, up to {limit} results (sends this query to Tavily and may incur charges)"), web_search::configuration(data, owner)?)
@@ -164,9 +173,9 @@ pub(super) fn approval_review(
         let shared = crate::workspace_browser::shared_available(data);
         let config = browser::load_config(data, owner)?;
         if shared {
-            shared_target = Some(crate::workspace_browser::review_target(
-                data, owner, name, input,
-            )?);
+            let target = crate::workspace_browser::review_target(data, owner, name, input)?;
+            look = crate::workspace_browser::look_scope(data, owner, name, input, &config, &target);
+            shared_target = Some(target);
         }
         let mut scope = if shared {
             "the in-app browser shared with the human user".to_owned()
@@ -213,6 +222,7 @@ pub(super) fn approval_review(
         shared_target,
         isolated_document: None,
         isolated_revision: None,
+        look,
     })
 }
 fn check_review(
@@ -744,7 +754,19 @@ impl Integrations {
                     label: session.to_owned(),
                     fingerprint,
                 });
-                let result = if name == "browser_press" {
+                let look = review.and_then(|review| review.look.as_deref());
+                let result = if let Some(origins) = look {
+                    crate::workspace_browser::shared_agent_look(
+                        data,
+                        owner,
+                        session,
+                        name,
+                        input,
+                        origins,
+                        reviewed_target,
+                    )
+                    .await?
+                } else if name == "browser_press" {
                     crate::workspace_browser::shared_agent_press_reviewed(
                         data,
                         owner,
