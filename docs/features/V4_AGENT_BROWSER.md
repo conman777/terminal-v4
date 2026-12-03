@@ -80,6 +80,21 @@ query strings, fragments and wildcards are rejected. Add required resource origi
 as well as the page origin. HTTP localhost and LAN development origins work.
 `about:blank` is also supported by agent tools.
 
+Terminal V4's own ports are never allowed on this machine: the running server's
+`PORT`, 3020, 3030, 3040 and 8080 on `localhost`, `*.localhost`, `127.0.0.0/8`,
+`::1`, `0.0.0.0` and IPv4-mapped forms. Saving them returns 400, copies already in
+a stored file are ignored when it loads, and agent URL checks refuse them. The
+check covers loopback names only; the same ports reached through a LAN, Tailscale
+or nip.io address are not matched.
+
+**Let agents use this page** (Browser menu, shown on a local page with a port)
+calls `POST /api/agent/browser/local-origins` with `{"origin": "http://localhost:5173"}`.
+It adds the `localhost` and `127.0.0.1` spellings (plus `[::1]` when given), turns
+agent browsing on and returns the saved settings. Because it only widens access it
+does not stop running conversations. It returns 409 when agent browsing is off and
+other sites are already saved, so those are reviewed in Settings first. Agents
+still ask before each action.
+
 Changed settings stop this account's active structured conversations, including
 native and V4 integrations, and hold queued work; an unchanged save retries
 unconfirmed cleanup. HTTP 503 with
@@ -287,8 +302,33 @@ Commands are limited to 100 KB, helper responses to 8 MB and helper exchanges to
 provider deadlines. Upload/download, persistent auth-state import/export and
 personal-profile attachment are unavailable. Some sites reject automated Chromium.
 
-Tabs and sign-ins survive hiding the pane. Reset, logout, server shutdown or
-30 minutes without browser requests closes the owned helper/process tree. Failed
+Tabs and sign-ins survive hiding the pane. Restart browser, logout, server
+shutdown or idle time closes the owned helper/process tree: three minutes without
+browser requests when nobody is watching, ten while an agent holds control. The
+pane stops requesting frames while the page is in the background and slows to a
+check per second while it is covered. When a viewer comes back to a closed
+browser, the pane starts a new one on the page that was open.
+
+**Keep sign-ins** (on by default) saves cookies, localStorage and IndexedDB for
+the account in `$TERMINAL_DATA_DIR/workspace-browser/profiles/<sha256 of account>/state.json`
+(folder 0700, file 0600, written atomically). Only the helper reads or writes it;
+the state never appears in helper output, API responses, agent tools or logs. The
+helper loads it when it starts, saves a few seconds after navigations,
+cookie-setting responses and human input (skipping unchanged state), and the
+server asks for a final save before stopping the helper. An unreadable file is
+discarded. `GET`/`PUT /api/workspace-browser/profile` reads and sets
+`{"keepSignIns": bool}`; turning it off deletes the file.
+`POST /api/workspace-browser/profile/clear` (**Clear browsing data**) deletes the
+file and, while a browser is running, rebuilds its context with no saved state and
+reopens the same pages. It is refused while an agent has control and changes tab
+and document identities, so pending agent approvals are cancelled. The same
+context rebuild keeps sign-ins when it is used for other device settings.
+
+Local apps open here by default: the Preview button, the phone Preview tab, the
+empty Preview's **Open Active Port** and links to `localhost` in messages open the
+Browser at the app's address, and a blank tab lists apps running on this computer.
+Empty, file and remote-environment previews keep the iframe preview, which stays
+available as **Simple preview** in the Browser menu. Failed
 cleanup retains ownership for retry; remote environment selection does not move
 the browser from the home API. Closing the shared session affects the human and
 all conversations using it. Releasing agent control or ending a V4 integration

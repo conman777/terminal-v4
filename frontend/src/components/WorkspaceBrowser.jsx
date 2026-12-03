@@ -69,6 +69,7 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
   const [apps, setApps] = useState([]);
   const [openSignal, setOpenSignal] = useState(0);
   const menuRef = useRef(null);
+  const resumeAddress = useRef(null);
   const lifecycle = useRef(null), sessionRef = useRef(null), addressRef = useRef(null), surfaceRef = useRef(null), closeRef = useRef(null);
   const queue = useRef(Promise.resolve()), queued = useRef(0), dragging = useRef(false), lastMove = useRef(0);
   const touch = useRef(null), lastPoint = useRef(null);
@@ -83,6 +84,8 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
   const stateRevision = useRef(0), mutationPending = useRef(false);
   const displayedDocument = useRef('');
   const active = state.tabs.find(tab => tab.id === state.activeTabId);
+  const activeUrl = useRef('');
+  activeUrl.current = active?.url || '';
   const frameBinding = useRef(null);
   frameBinding.current = active?.documentId ? { tabId: state.activeTabId, documentId: active.documentId, width: size.width, height: size.height, ...(Number.isSafeInteger(size.revision) ? { revision: size.revision } : {}) } : null;
   const agentHasControl = state.control?.owner === 'agent';
@@ -125,6 +128,10 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
     request(BASE, { method: 'POST', signal: controller.signal }).then(value => {
       if (controller.signal.aborted) return;
       sessionRef.current = value.id; setSession(value.id); apply(value.state);
+      // After an idle shutdown the browser comes back on the page that was open.
+      const resume = resumeAddress.current; resumeAddress.current = null;
+      const opened = value.state.tabs.find(tab => tab.id === value.state.activeTabId);
+      if (resume && (!opened || opened.url === 'about:blank')) send({ type: 'navigate', url: resume }, true);
     }).catch(error => { if (!controller.signal.aborted) setError(error.message); })
       .finally(() => { if (!controller.signal.aborted) setBusy(false); });
     return () => {
@@ -167,6 +174,13 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
             setStreamError('');
           }
         } catch (error) {
+          if (!controller.signal.aborted && error.status === 404 && sessionRef.current === session) {
+            // The server closed an idle browser (sign-ins were saved first); start a new one quietly.
+            const last = activeUrl.current;
+            resumeAddress.current = /^https?:/.test(last || '') ? last : null;
+            setGeneration(value => value + 1);
+            return;
+          }
           if (!controller.signal.aborted && readable && revision === stateRevision.current && !mutationPending.current) { delay = 1000; setStreamError(error.message); }
         }
       }
@@ -513,7 +527,7 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
       <div className="workspace-browser-menu">
         {pageOrigin && <button type="button" className="workspace-browser-menu-item" disabled={agentsAllowed || menuBusy === 'agents' || !agentAccess} onClick={letAgentsUsePage}>
           <span>{agentsAllowed ? 'Agents can use this page' : 'Let agents use this page'}</span>
-          <small>{agentsAllowed ? `${pageOrigin.replace(/^https?:\/\//, '')} is allowed. Clicks and typing still ask first.` : `Allows ${pageOrigin.replace(/^https?:\/\//, '')} only. Clicks and typing still ask first.`}</small>
+          <small>{agentsAllowed ? `${pageOrigin.replace(/^https?:\/\//, '')} is allowed. Agents still ask before each action.` : `Allows ${pageOrigin.replace(/^https?:\/\//, '')} only. Agents still ask before each action.`}</small>
         </button>}
         <button type="button" className="workspace-browser-menu-item" aria-pressed={keepSignIns} disabled={menuBusy === 'keep'} onClick={toggleSignIns}>
           <span><span className="workspace-browser-check" aria-hidden="true">{keepSignIns ? '✓' : ''}</span>Keep sign-ins</span>

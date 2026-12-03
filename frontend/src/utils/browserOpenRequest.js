@@ -10,11 +10,26 @@ let pendingOpen = null;
 const openListeners = new Set();
 const simplePreviewListeners = new Set();
 
+// Simple preview stores proxied forms (preview-PORT.host or /preview/PORT/); map them back.
+function fromPreviewForm(url) {
+  const subdomain = url.hostname.match(/^preview-(\d{1,5})\./i);
+  const path = url.pathname.match(/^\/preview\/(\d{1,5})(\/.*)?$/);
+  const port = subdomain?.[1] || path?.[1];
+  if (!port || Number(port) < 1 || Number(port) > 65535) return url;
+  const local = new URL(`http://localhost:${port}`);
+  local.pathname = subdomain ? url.pathname : path[2] || '/';
+  local.search = url.search;
+  local.searchParams.delete('previewToken');
+  local.searchParams.delete('_cb');
+  local.hash = url.hash;
+  return local;
+}
+
 function parseLocal(value) {
   if (typeof value !== 'string' || !value.trim() || value.length > 8192) return null;
   const text = value.trim();
   let url;
-  try { url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `http://${text}`); } catch { return null; }
+  try { url = fromPreviewForm(new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `http://${text}`)); } catch { return null; }
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || !url.port) return null;
   return LOOPBACK_HOSTS.has(url.hostname.toLowerCase()) || url.hostname.toLowerCase().endsWith('.localhost') ? url : null;
 }

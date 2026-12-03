@@ -664,6 +664,21 @@ describe('WorkspaceBrowser', () => {
       } finally { stop(); }
     });
 
+    it('quietly starts a new browser on the same page after the server closed an idle one', async () => {
+      const SECOND = '33333333-3333-4333-8333-333333333333';
+      let started = 0;
+      apiFetch.mockImplementation(async (path, options = {}) => {
+        if (path.endsWith('/sessions')) return response({ id: started++ ? SECOND : ID, state: started > 1 ? BLANK : LOCAL });
+        if (path === `${BASE_PATH}/frame`) return { ok: false, status: 404, json: async () => ({ error: 'Browser session not found.' }) };
+        if (path.endsWith('/frame')) return response({ ...BLANK, width: 1280, height: 800, image: null });
+        return response(BLANK);
+      });
+      render(<WorkspaceBrowser onClose={() => {}} />);
+      await waitFor(() => expect(apiFetch.mock.calls.filter(([path, options]) => path.endsWith('/sessions') && options.method === 'POST')).toHaveLength(2));
+      await waitFor(() => expect(bodies()).toContainEqual([`/api/workspace-browser/sessions/${SECOND}/command`, 'POST', { type: 'navigate', url: 'http://localhost:5173/login' }]));
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
     it('stops fetching frames while the page is in the background', async () => {
       let visibility = 'hidden';
       vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);

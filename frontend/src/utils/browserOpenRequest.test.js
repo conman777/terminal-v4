@@ -11,6 +11,8 @@ describe('localAppAddress', () => {
     ['https://[::1]:8443/', 'https://[::1]:8443/'],
     ['http://0.0.0.0:4321', 'http://localhost:4321/'],
     ['http://app.localhost:5173/', 'http://app.localhost:5173/'],
+    ['http://preview-5173.192.168.1.5.nip.io:3030/cart?previewToken=secret&x=1#top', 'http://localhost:5173/cart?x=1#top'],
+    ['http://127.0.0.1:3030/preview/8787/docs/?_cb=1', 'http://localhost:8787/docs/'],
   ])('accepts %s', (input, expected) => expect(localAppAddress(input)).toBe(expected));
   it.each(['https://example.com:5173', 'http://localhost', 'file:///tmp/index.html', '/Users/me/site/index.html', 'http://user:pw@localhost:5173', '', null])('refuses %s', input => {
     expect(localAppAddress(input)).toBeNull();
