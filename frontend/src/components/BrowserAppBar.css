@@ -110,7 +110,8 @@
   }
 }
 
-@media (pointer: coarse) {
+/* Phone-width windows get full tap targets even with a mouse; the buttons stay borderless. */
+@media (max-width: 600px), (pointer: coarse) {
   .browser-app-bar-row {
     min-height: 44px;
   }

@@ -14,9 +14,9 @@ function compileFixture() {
         window.mount=()=>root.render(<DevServerBar folder="/work/a-project-folder-with-a-long-name"/>);`,
       resolveDir: process.argv[1], loader: 'jsx'
     },
-    bundle: true, write: false, format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
+    bundle: true, write: false, format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' }, define: { 'import.meta.env': '{"DEV":false}' },
     plugins: [{ name: 'fixture-api', setup(builder) {
-      builder.onResolve({ filter: /^\.\.\/utils\/api$/ }, () => ({ path: 'fixture-api', namespace: 'fixture' }));
+      builder.onResolve({ filter: /^(\.\.\/utils|\.)\/api$/ }, () => ({ path: 'fixture-api', namespace: 'fixture' }));
       builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `export async function apiFetch(path){
         const run={status:'running',command:'pnpm run dev',relativeCwd:'apps/web',sessionId:'t',startedAt:1,port:5173,url:'http://localhost:5173/',lastLines:[]};
         const body=path.startsWith('/api/tailnet-shares')?[{id:'s',targetPort:5173,url:'http://100.77.116.11:51234/',expiresAt:Date.now()+1800000}]
@@ -38,8 +38,9 @@ afterAll(async () => { await browser?.close(); });
 describe('BrowserAppBar layout', () => {
   it.each([
     { width: 390, hasTouch: true, minTarget: 44, maxRow: 48 },
+    { width: 390, hasTouch: false, minTarget: 44, maxRow: 48 },
     { width: 1024, hasTouch: false, minTarget: 32, maxRow: 40 },
-  ])('keeps the running and shared line on one row at $width px', async ({ width, hasTouch, minTarget, maxRow }) => {
+  ])('keeps the running and shared line on one row at $width px with touch=$hasTouch', async ({ width, hasTouch, minTarget, maxRow }) => {
     const context = await browser.newContext({ viewport: { width, height: 400 }, hasTouch, isMobile: hasTouch });
     try {
       const page = await context.newPage();
@@ -60,7 +61,7 @@ describe('BrowserAppBar layout', () => {
       });
       expect({ ...geometry, rowHeight: geometry.rowHeight <= maxRow, smallestTarget: geometry.smallestTarget >= minTarget, text: geometry.text > 60 })
         .toEqual({ overflow: 0, rowHeight: true, buttonsInside: true, smallestTarget: true, text: true });
-      if (process.env.BROWSER_APP_BAR_SHOT) await page.locator('.browser-app-bar').screenshot({ path: `${process.env.BROWSER_APP_BAR_SHOT}-${width}.png` });
+      if (process.env.BROWSER_APP_BAR_SHOT) await page.locator('.browser-app-bar').screenshot({ path: `${process.env.BROWSER_APP_BAR_SHOT}-${width}-${hasTouch}.png` });
     } finally { await context.close(); }
   }, 30000);
 });
