@@ -313,7 +313,7 @@ async function createBrowser(options = {}) {
   await openContext(keepSignIns ? readSavedState(stateFile) : undefined);
   await newPage();
   function metadata() {
-    return { activeTabId: active || null, tabs: [...tabs].map(([id, page]) => ({ id, documentId: documents.get(page), viewRevision: viewRevisions.get(page), url: page.url().slice(0, 8192) })), keyboardRelease: keyboardRelease?.status || null };
+    return { activeTabId: active || null, tabs: [...tabs].map(([id, page]) => ({ id, documentId: documents.get(page), viewRevision: viewRevisions.get(page), url: page.url().slice(0, 8192) })), keyboardRelease: keyboardRelease?.status || null, keepsSignIns: keepSignIns };
   }
   function target(tabId = active) {
     const page = tabs.get(tabId);
@@ -540,6 +540,7 @@ async function createBrowser(options = {}) {
       for (const owned of tabs.values()) policies.set(owned, null);
       if (input.type !== 'wheel' && !(input.type === 'pointer' && input.action === 'down')) scheduleSave();
     }
+    if (input.type === 'saveSignIns') { await saveSignIns(true).catch(() => {}); return { saved: keepSignIns }; }
     if (input.type === 'persistence') {
       if (typeof input.keep !== 'boolean') throw new Error('Choose whether to keep sign-ins.');
       if (input.keep && !stateFile) throw new Error('Sign-ins cannot be kept for this browser.');
@@ -665,9 +666,9 @@ async function createBrowser(options = {}) {
     return state();
   }
   async function command(input) {
-    if (keyboardRelease && !['state', 'target', 'frame', 'dialog', 'control', 'releaseAgent', 'closeTab', 'persistence'].includes(input?.type)
+    if (keyboardRelease && !['state', 'target', 'frame', 'dialog', 'control', 'releaseAgent', 'closeTab', 'persistence', 'saveSignIns'].includes(input?.type)
       && !(input?.type === 'agent' && input.name === 'browser_close')) throw new Error('Keyboard release is pending or unconfirmed. Dismiss the dialog or close the browser before further input.');
-    if (dialogs.size && !['state', 'target', 'frame', 'dialog', 'releaseAgent', 'control', 'persistence'].includes(input?.type)) throw new Error('Dismiss the browser dialog before continuing.');
+    if (dialogs.size && !['state', 'target', 'frame', 'dialog', 'releaseAgent', 'control', 'persistence', 'saveSignIns'].includes(input?.type)) throw new Error('Dismiss the browser dialog before continuing.');
     if (input?.type === 'dialog') return dispatch(input);
     let interrupt;
     const operation = { active: true };

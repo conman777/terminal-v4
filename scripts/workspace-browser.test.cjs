@@ -870,3 +870,19 @@ test('unreadable saved state starts a fresh browser and is discarded', async t =
   assert.equal((await session.command({ type: 'state' })).tabs.length, 1);
   assert.equal(fs.existsSync(path.join(profileDir, 'state.json')), false);
 });
+
+test('an explicit save request writes sign-ins even while a dialog is open', async t => {
+  const server = http.createServer((req, res) => { res.setHeader('Content-Type', 'text/html'); res.setHeader('Set-Cookie', 'sid=dialog-session; Path=/'); res.end('<title>dialog</title><button onclick="alert(1)" style="position:absolute;left:0;top:0;width:200px;height:60px">Alert</button>'); });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const profileDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'v4-browser-profile-'));
+  t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+  const session = await createBrowser({ profileDir });
+  t.after(() => session.close().catch(() => {}));
+  await session.command({ type: 'navigate', url: `http://127.0.0.1:${server.address().port}/`, human: true });
+  await session.command({ type: 'pointer', action: 'down', x: 20, y: 20, human: true });
+  const opened = await session.command({ type: 'pointer', action: 'up', x: 20, y: 20, human: true });
+  assert.ok(opened.dialog, 'fixture alert is pending');
+  assert.deepEqual(await session.command({ type: 'saveSignIns' }), { saved: true });
+  assert.ok(JSON.parse(fs.readFileSync(path.join(profileDir, 'state.json'), 'utf8')).cookies.some(cookie => cookie.name === 'sid'));
+});

@@ -760,6 +760,15 @@ impl Worker {
         self.read(id).await
     }
     async fn close(&mut self) -> Result<(), ApiError> {
+        // Shutting down a tokio pipe does not deliver end-of-input, so the worker
+        // is asked to save sign-ins before its process tree is stopped.
+        if !self.closed && self.last_state["keepsSignIns"] == true {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(3),
+                self.call(json!({"type":"saveSignIns"})),
+            )
+            .await;
+        }
         self.closed = true;
         let _ = self.input.shutdown().await;
         let _ = tokio::time::timeout(Duration::from_secs(3), self.child.wait()).await;
