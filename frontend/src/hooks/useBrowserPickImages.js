@@ -26,12 +26,15 @@ async function pictureFile(chipId, path) {
 /**
  * Keeps a V4 thread's attached pictures in step with the Browser chips in its draft: a chip's
  * picture is attached when the chip is there (after a reload or a new thread too) and removed
- * with the chip.
+ * with the chip. `enabled` must be false while a send is pending.
  */
 export function useBrowserPickImages({ sessionId, text, items, enabled, addFiles, removeImage }) {
   const actions = useRef({ addFiles, removeImage });
   actions.current = { addFiles, removeImage };
   const busy = useRef(false);
+  // Only a chip this composer saw and then lost takes its picture with it, so a draft that is
+  // still loading (or briefly empty) never strips pictures.
+  const seen = useRef(new Set());
   const [round, setRound] = useState(0);
   const pictures = browserPickPictures(text);
   const wantedKey = pictures.map(picture => `${picture.chipId}:${picture.path}`).join('\n');
@@ -41,10 +44,11 @@ export function useBrowserPickImages({ sessionId, text, items, enabled, addFiles
   });
   const attachedKey = attached.map(item => `${item.localId}:${item.chipId}`).join('\n');
   useEffect(() => {
-    if (!sessionId || !enabled || busy.current) return undefined;
     const wanted = new Map(wantedKey ? wantedKey.split('\n').map(line => line.split(/:(.*)/s).slice(0, 2)) : []);
+    wanted.forEach((_, chipId) => seen.current.add(`${sessionId}:${chipId}`));
+    if (!sessionId || !enabled || busy.current) return undefined;
     const have = attachedKey ? attachedKey.split('\n').map(line => { const [localId, chipId] = line.split(/:(.*)/s); return { localId, chipId }; }) : [];
-    const stale = have.filter(item => !wanted.has(item.chipId) && !removed.has(`${sessionId}:${item.localId}`));
+    const stale = have.filter(item => !wanted.has(item.chipId) && seen.current.has(`${sessionId}:${item.chipId}`) && !removed.has(`${sessionId}:${item.localId}`));
     const missing = [...wanted].filter(([chipId]) => !have.some(item => item.chipId === chipId) && !tried.has(`${sessionId}:${chipId}`));
     if (!stale.length && !missing.length) return undefined;
     missing.forEach(([chipId]) => tried.add(`${sessionId}:${chipId}`));

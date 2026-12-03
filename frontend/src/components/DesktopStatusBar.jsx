@@ -565,7 +565,8 @@ export function DesktopStatusBar({
   }
 
   // Pictures from the Browser's "Add to message" follow their chips in this thread's draft.
-  useBrowserPickImages({ sessionId, text: composerValue, items: imageItems, enabled: canAddUserImages,
+  useBrowserPickImages({ sessionId, text: composerValue, items: imageItems,
+    enabled: canAddUserImages && !userImages?.pendingPreviousSend && imageItems.every(item => item.status === 'ready'),
     addFiles: files => addOwnedFiles(files, 'browser'), removeImage: localId => imageAction('removeImage', localId) });
 
   const selectedAiOption = aiOptions.find((option) => option.id === aiType)

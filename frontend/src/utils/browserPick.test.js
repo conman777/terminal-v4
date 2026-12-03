@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { joinContext, splitContext } from '../components/composer-context/composerContext';
+import { joinContext, redactContextBlocks, splitContext } from '../components/composer-context/composerContext';
 import { getComposerDraftStore } from './composerDraftStore';
 import {
   addBrowserPickToDraft, browserPickImageFile, browserPickReference, browserPickSource, browserPickTitle, buildBrowserPickContext,
@@ -95,6 +95,12 @@ describe('browser pick pictures', () => {
     const { chips, text } = splitContext(store.getSnapshot().text);
     store.setText(joinContext(chips.filter(chip => chip.id !== withPicture), text));
     expect([browserPickPictures(store.getSnapshot().text), splitContext(store.getSnapshot().text).chips.map(chip => chip.id)]).toEqual([[], [without]]);
+  });
+
+  it('keeps the picture line in the text that is sent', () => {
+    const thread = `browser-pick-sent-${Date.now()}`;
+    const chipId = addBrowserPickToDraft(thread, pick, 'Make it bigger', picture);
+    expect(browserPickPictures(redactContextBlocks(getComposerDraftStore(thread).getSnapshot().text))).toEqual([{ chipId, path: picture }]);
   });
 
   it('only names pictures Terminal V4 saved, never other paths or page text', () => {

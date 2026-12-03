@@ -73,20 +73,20 @@ describe('owned image controller presentation in the real shared StatusBar', () 
     const chip = () => buildBrowserPickContext({ label: 'button · Hero.jsx:42', tag: 'button', url: 'http://localhost:5173/' }, picture);
     const draft = (...chips) => joinContext(chips, 'Make it bigger');
 
-    it('attaches a chip\'s picture from its saved copy in a thread that opened later (new thread, reload, id change)', async () => {
+    it('attaches a chip\'s picture from its saved copy on the start screen and in a thread opened later (reload, id change)', async () => {
       const added = chip();
       apiFetch.mockResolvedValue({ ok: true, arrayBuffer: async () => PNG.slice().buffer });
-      const scopeKey = JSON.stringify(['gui-fixture-owner', window.location.origin + '/', 'home', 'ss-new-thread']);
+      const scopeKey = JSON.stringify(['gui-fixture-owner', window.location.origin + '/', 'home', 'workspace-start']);
       const blocked = controller({ scopeKey, items: [], canAdd: false });
-      const view = render(<DesktopStatusBar {...props({ sessionId: 'ss-new-thread', userImages: blocked, composerValue: draft(added) })} />);
+      const view = render(<DesktopStatusBar {...props({ sessionId: 'workspace-start', userImages: blocked, composerValue: draft(added) })} />);
       expect(apiFetch).not.toHaveBeenCalled();
       const ready = controller({ scopeKey, items: [] });
-      view.rerender(<DesktopStatusBar {...props({ sessionId: 'ss-new-thread', userImages: ready, composerValue: draft(added) })} />);
+      view.rerender(<DesktopStatusBar {...props({ sessionId: 'workspace-start', userImages: ready, composerValue: draft(added) })} />);
       await waitFor(() => expect(ready.addFiles).toHaveBeenCalledTimes(1));
       expect(apiFetch).toHaveBeenCalledExactlyOnceWith(`/api/files/download?path=${encodeURIComponent(picture)}`);
       const [[files, options]] = ready.addFiles.mock.calls;
       expect([files.map(file => [file.name, file.type, file.size]), options]).toEqual([[[browserPickImageName(added.id), 'image/png', PNG.length]], { source: 'browser' }]);
-      view.rerender(<DesktopStatusBar {...props({ sessionId: 'ss-new-thread', userImages: controller({ scopeKey, items: [] }), composerValue: draft(added) })} />);
+      view.rerender(<DesktopStatusBar {...props({ sessionId: 'workspace-start', userImages: controller({ scopeKey, items: [] }), composerValue: draft(added) })} />);
       await act(async () => {});
       expect(apiFetch).toHaveBeenCalledTimes(1);
     });
@@ -108,9 +108,28 @@ describe('owned image controller presentation in the real shared StatusBar', () 
       const keptImage = { ...A, localId: '33333333-3333-4333-8333-333333333333', name: browserPickImageName(kept.id) };
       const removedImage = { ...A, localId: '44444444-4444-4444-8444-444444444444', name: browserPickImageName(removed.id) };
       const userImages = controller({ items: [A, keptImage, removedImage] });
-      render(<DesktopStatusBar {...props({ userImages, composerValue: draft(kept) })} />);
+      const view = render(<DesktopStatusBar {...props({ userImages, composerValue: draft(kept, removed) })} />);
+      await act(async () => {});
+      expect(userImages.removeImage).not.toHaveBeenCalled();
+      view.rerender(<DesktopStatusBar {...props({ userImages, composerValue: draft(kept) })} />);
       await waitFor(() => expect(userImages.removeImage).toHaveBeenCalledExactlyOnceWith(removedImage.localId));
       expect(userImages.addFiles).not.toHaveBeenCalled(); expect(apiFetch).not.toHaveBeenCalled();
+    });
+
+    it('never strips a picture while the draft is still loading or a send is pending', async () => {
+      const sent = chip();
+      const image = { ...A, localId: '55555555-5555-4555-8555-555555555555', name: browserPickImageName(sent.id) };
+      const loading = controller({ items: [image] });
+      const first = render(<DesktopStatusBar {...props({ userImages: loading, composerValue: '' })} />);
+      await act(async () => {});
+      expect(loading.removeImage).not.toHaveBeenCalled();
+      first.unmount();
+      const sending = controller({ items: [image] });
+      const view = render(<DesktopStatusBar {...props({ userImages: sending, composerValue: draft(sent) })} />);
+      await act(async () => {});
+      view.rerender(<DesktopStatusBar {...props({ userImages: { ...sending, pendingPreviousSend: { requestId: '66666666-6666-4666-8666-666666666666', status: 'sending' } }, composerValue: '' })} />);
+      await act(async () => {});
+      expect(sending.removeImage).not.toHaveBeenCalled();
     });
   });
 
