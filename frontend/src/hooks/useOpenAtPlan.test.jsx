@@ -44,8 +44,13 @@ describe('useOpenAtPlan', () => {
   });
 
   it('does not move a thread that is streaming, or whose plan arrives after the reader has been there a while', () => {
-    const streaming = start({ isStreaming: true });
+    const streaming = start({ isStreaming: true, awaitingPlan: false });
     expect(streaming.container.scrollTop).toBe(1400);
+    const pinned = start();
+    pinned.container.scrollTop = 1400;
+    pinned.hook.rerender({ ...pinned.props, isStreaming: true, awaitingPlan: false, content: 2 });
+    pinned.hook.rerender({ ...pinned.props, content: 3 });
+    expect(pinned.container.scrollTop).toBe(1400);
     const late = start({ awaitingPlan: false });
     vi.setSystemTime(new Date('2026-01-01T00:00:10Z'));
     late.hook.rerender({ ...late.props, awaitingPlan: true, content: 2 });
@@ -116,5 +121,11 @@ describe('useOpenAtPlan', () => {
     } finally {
       globalThis.ResizeObserver = Original;
     }
+  });
+  it('still opens at the plan when the thread looks busy for a moment while it loads', () => {
+    const { container, hook, props } = start({ isStreaming: true, awaitingPlan: false });
+    expect(container.scrollTop).toBe(1400);
+    hook.rerender({ ...props, isStreaming: false, awaitingPlan: true, content: 2 });
+    expect(container.scrollTop).toBe(888);
   });
 });

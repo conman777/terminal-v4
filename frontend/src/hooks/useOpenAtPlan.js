@@ -29,7 +29,9 @@ export function useOpenAtPlan({ containerRef, autoScrollRef, sessionKey, hasCont
     const pin = state.current;
     if (pin.key !== sessionKey) Object.assign(pin, { key: sessionKey, phase: 'opening', openedAt: 0, top: 0 });
     if (pin.phase === 'released') return;
-    if (isStreaming) { pin.phase = 'released'; return; }
+    // A thread can report itself busy for a moment while it loads; only a stream that starts after the plan
+    // was put in view lets go of it.
+    if (isStreaming) { if (pin.phase === 'pinned') pin.phase = 'released'; return; }
     if (!hasContent) return;
     if (!pin.openedAt) pin.openedAt = Date.now();
     if (pin.phase === 'opening') {
