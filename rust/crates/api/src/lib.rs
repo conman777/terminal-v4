@@ -47,6 +47,7 @@ mod remote_tunnels;
 pub mod screenshots;
 pub mod server_secrets;
 mod system_doctor;
+mod tailnet_share;
 mod telegram_gateway;
 mod workspace_files;
 mod workspace_ideas;
@@ -174,6 +175,7 @@ pub async fn shutdown_services(state: &AppState) {
     state.stats_collector().shutdown().await;
     device_relay::shutdown(state).await;
     remote_tunnels::shutdown(state);
+    tailnet_share::shutdown(state);
     state.provider_connections().request_drain();
     let (_, structured, _, _, _, _, _) = tokio::join!(
         workspace_tasks::shutdown_workers(),
@@ -327,6 +329,7 @@ pub fn app(state: AppState) -> Router {
         .merge(workspace_ideas::routes())
         .merge(workspace_scripts::routes())
         .merge(dev_servers::routes())
+        .merge(tailnet_share::routes())
         .merge(telegram_gateway::routes())
         .merge(web_push::routes())
         .merge(file_transfers::routes())
