@@ -308,7 +308,7 @@ test('managed tab history reports real back and forward availability independent
   const initial = await session.command({ type: 'state' }), first = initial.activeTabId;
   const row = (id, pathname, canGoBack, canGoForward) => ({ id, url: pathname === 'about:blank' ? pathname : allowed.origin + pathname, canGoBack, canGoForward });
   assert.deepEqual(availability(initial), [row(first, 'about:blank', false, false)]);
-  assert.deepEqual(Object.keys(initial.tabs[0]).sort(), ['canGoBack', 'canGoForward', 'documentId', 'id', 'title', 'url', 'viewRevision']);
+  assert.deepEqual(Object.keys(initial.tabs[0]).sort(), ['canGoBack', 'canGoForward', 'consoleErrors', 'documentId', 'id', 'logSequence', 'title', 'url', 'viewRevision']);
   assert.equal(initial.tabs[0].viewRevision, 0);
   assert.deepEqual(availability(await session.command({ type: 'frame' })), [row(first, 'about:blank', false, false)]);
   for (const pathname of ['/one', '/two', '/three']) {
@@ -918,4 +918,130 @@ test('sign-ins for sites without an open tab are saved without opening tabs, eve
   const restarted = await createBrowser({ profileDir });
   t.after(() => restarted.close().catch(() => {}));
   assert.equal(titleOf(await restarted.command({ type: 'navigate', url: a + '/', human: true })), 'cookie:yes storage:offscreen');
+});
+
+test('device views and log addresses are validated and redacted', () => {
+  const { deviceView, presetSettings, safeUrl } = require('../rust/crates/api/src/workspace_browser.cjs');
+  assert.deepEqual(deviceView(undefined), { name: 'fit', rotated: false });
+  assert.deepEqual(deviceView({ name: 'fit', rotated: true }), { name: 'fit', rotated: false });
+  for (const value of [{ name: 'watch' }, { name: '__proto__' }, { name: 'ipad', rotated: 'yes' }]) assert.throws(() => deviceView(value));
+  assert.deepEqual(presetSettings({ name: 'iphone-se', rotated: true }).width, 667);
+  assert.equal(presetSettings({ name: 'iphone-15', rotated: false }).deviceScaleFactor, 2);
+  assert.equal(presetSettings({ name: 'fit', rotated: false }), null);
+  assert.equal(safeUrl('https://user:pw@example.test/a?token=abc&page=2'), 'https://example.test/a?token=redacted&page=2');
+});
+
+test('point mode reads the element under a spot, its source and a cropped picture without clicking it', async t => {
+  const server = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html');
+    res.end(`<title>Point fixture</title><body style="margin:0">
+      <button id="order" style="position:absolute;left:20px;top:20px;width:120px;height:40px" onclick="document.title='clicked'">Order now</button>
+      <div data-source="src/Card.jsx:12:3" style="position:absolute;left:20px;top:100px;width:200px;height:60px"><span id="inner">Fresh bread</span></div>
+      <a id="react" href="#" style="position:absolute;left:20px;top:200px">Menu</a>
+      <input type="password" value="synthetic-secret" aria-label="Password" style="position:absolute;left:20px;top:260px;width:200px">
+      <script>
+        function Hero() {}
+        const host = { type: 'a', return: { type: Hero, return: null }, _debugSource: { fileName: '/repo/src/Hero.jsx', lineNumber: 42, columnNumber: 7 } };
+        document.getElementById('react')['__reactFiber$test'] = host;
+      </script></body>`);
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const session = await createBrowser(); t.after(() => session.close());
+  await session.command({ type: 'navigate', url: `http://127.0.0.1:${server.address().port}/`, human: true });
+  const button = await session.command({ type: 'pick', x: 60, y: 40, human: true });
+  assert.equal(button.label, 'button "Order now"');
+  assert.equal(button.selector, '#order');
+  assert.deepEqual(button.rect, { x: 20, y: 20, width: 120, height: 40 });
+  assert.equal(button.source, null);
+  assert.equal(Buffer.from(button.image.data, 'base64').subarray(1, 4).toString(), 'PNG');
+  assert.deepEqual([button.image.width, button.image.height], [136, 56]);
+  assert.equal((await session.command({ type: 'state' })).tabs[0].title, 'Point fixture', 'picking never clicks the page');
+  const attributed = await session.command({ type: 'pick', x: 40, y: 110, human: true });
+  assert.deepEqual(attributed.source, { file: 'src/Card.jsx', line: 12, column: 3 });
+  assert.equal(attributed.label, 'span · Card.jsx:12');
+  const react = await session.command({ type: 'pick', x: 25, y: 205, human: true });
+  assert.equal(react.component, 'Hero');
+  assert.equal(react.label, 'link · Hero.jsx:42');
+  const secret = await session.command({ type: 'pick', x: 40, y: 265, human: true });
+  assert.ok(!JSON.stringify({ ...secret, image: null }).includes('synthetic-secret'), 'password values are never read');
+  await assert.rejects(session.command({ type: 'pick', x: -1, y: 10, human: true }), /Invalid point/);
+});
+
+test('console messages, page errors and failed requests are kept per tab in a bounded buffer', async t => {
+  const server = http.createServer((req, res) => {
+    if (req.url.startsWith('/missing')) { res.statusCode = 404; res.end('no'); return; }
+    if (req.url === '/broken') { res.statusCode = 500; res.end('no'); return; }
+    res.setHeader('Content-Type', 'text/html');
+    if (req.url === '/many') { res.end('<script>for (let i = 0; i < 320; i++) console.log("line " + i)</script>'); return; }
+    res.end(`<title>Logs</title><script>
+      console.log('hello', 1); console.warn('careful'); console.error('Bearer abcdefghijklmnop failed');
+      fetch('/missing?token=synthetic-token', { headers: { Authorization: 'Bearer synthetic-header' } });
+      fetch('/broken');
+      setTimeout(() => { throw new Error('boom'); });
+    </script>`);
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const session = await createBrowser(); t.after(() => session.close());
+  await session.command({ type: 'navigate', url: base + '/', human: true });
+  let logs;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    logs = await session.command({ type: 'logs' });
+    if (logs.entries.length >= 6) break;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  const summary = logs.entries.map(entry => [entry.kind, entry.level]);
+  assert.deepEqual(summary.filter(([kind]) => kind === 'console'), [['console', 'info'], ['console', 'warning'], ['console', 'error']]);
+  assert.ok(summary.some(([kind]) => kind === 'error'), 'uncaught errors are kept');
+  const network = logs.entries.filter(entry => entry.kind === 'network').map(entry => entry.network.status).sort();
+  assert.deepEqual(network, [404, 500]);
+  const text = JSON.stringify(logs);
+  assert.ok(!text.includes('synthetic-token') && !text.includes('synthetic-header') && !text.includes('abcdefghijklmnop'), 'secrets never reach the log');
+  assert.equal(logs.entries[0].location.line > 0, true);
+  const state = await session.command({ type: 'state' });
+  assert.equal(state.tabs[0].consoleErrors, logs.errors);
+  assert.equal(state.tabs[0].logSequence, logs.next);
+  assert.deepEqual((await session.command({ type: 'logs', since: logs.next })).entries, []);
+  await session.command({ type: 'navigate', url: base + '/many', human: true });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const many = await session.command({ type: 'logs' });
+  assert.equal(many.entries.length, 300);
+  assert.equal(many.entries.at(-1).text, 'line 319');
+  assert.ok(many.dropped > 0);
+  assert.deepEqual((await session.command({ type: 'clearLogs' })).entries, []);
+  assert.equal((await session.command({ type: 'state' })).tabs[0].consoleErrors, 0);
+  await assert.rejects(session.command({ type: 'logs', since: -1 }), /log position/);
+});
+
+test('View as switches to real phone emulation and back, keeping sign-ins and CSS-sized frames', async t => {
+  const server = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html');
+    if (req.url === '/login') res.setHeader('Set-Cookie', 'sid=device; Path=/');
+    const signedIn = /sid=device/.test(req.headers.cookie || '') || req.url === '/login';
+    res.end(`<meta name="viewport" content="width=device-width"><title>${signedIn ? 'in' : 'out'}</title><script>document.title += ' ' + innerWidth + ' ' + devicePixelRatio + ' ' + ('ontouchstart' in window) + ' ' + /iPhone/.test(navigator.userAgent)</script>`);
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const session = await createBrowser(); t.after(() => session.close());
+  const titleOf = value => value.tabs.find(tab => tab.id === value.activeTabId).title;
+  await session.command({ type: 'navigate', url: base + '/login', human: true });
+  await assert.rejects(session.command({ type: 'device', name: 'iphone-se' }), /human control/);
+  let state = await session.command({ type: 'device', name: 'iphone-se', human: true });
+  assert.deepEqual(state.view, { name: 'iphone-se', rotated: false });
+  state = await session.command({ type: 'reload', human: true });
+  assert.equal(titleOf(state), 'in 375 2 true true');
+  const frame = await session.command({ type: 'frame' });
+  assert.deepEqual([frame.width, frame.height], [375, 667]);
+  assert.equal(frame.image.length > 0, true);
+  state = await session.command({ type: 'resize', width: 1000, height: 700 });
+  assert.deepEqual((await session.command({ type: 'frame' })).width, 375, 'a chosen device keeps its size');
+  state = await session.command({ type: 'device', name: 'iphone-se', rotated: true, human: true });
+  assert.deepEqual([(await session.command({ type: 'frame' })).width, (await session.command({ type: 'frame' })).height], [667, 375]);
+  state = await session.command({ type: 'device', name: 'fit', human: true });
+  state = await session.command({ type: 'resize', width: 900, height: 600 });
+  state = await session.command({ type: 'reload', human: true });
+  assert.equal(titleOf(state), 'in 900 1 false false', 'leaving a phone preset drops the phone user agent and touch');
 });

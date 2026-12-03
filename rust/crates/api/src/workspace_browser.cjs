@@ -9,6 +9,134 @@ const MAX_RESPONSE_BYTES = 8_000_000;
 const MAX_SAVED_STATE_BYTES = 16_000_000;
 const SAVE_DELAY_MS = 4000;
 const CONTEXT_OPTION_KEYS = ['width', 'height', 'deviceScaleFactor', 'isMobile', 'hasTouch', 'userAgent'];
+const EMULATION_KEYS = ['deviceScaleFactor', 'isMobile', 'hasTouch', 'userAgent'];
+const MAX_LOG_ENTRIES = 300;
+const RELOAD_BUDGET_MS = 12000;
+const IOS_AGENT = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
+const IPAD_AGENT = 'Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
+// Device scale is capped at 2; frames are captured at CSS size, so this only changes how pages render.
+const DEVICE_PRESETS = {
+  'iphone-15': { width: 393, height: 852, deviceScaleFactor: 2, isMobile: true, hasTouch: true, userAgent: IOS_AGENT },
+  'iphone-se': { width: 375, height: 667, deviceScaleFactor: 2, isMobile: true, hasTouch: true, userAgent: IOS_AGENT },
+  ipad: { width: 820, height: 1180, deviceScaleFactor: 2, isMobile: true, hasTouch: true, userAgent: IPAD_AGENT },
+  desktop: { width: 1280, height: 800 },
+};
+
+/** `fit` follows the panel size; any other name is a fixed device preset. */
+function deviceView(value) {
+  const name = value?.name ?? 'fit';
+  if (name !== 'fit' && !Object.hasOwn(DEVICE_PRESETS, name)) throw new Error('Choose a supported device.');
+  if (value?.rotated !== undefined && typeof value.rotated !== 'boolean') throw new Error('Choose a supported device.');
+  return { name, rotated: name !== 'fit' && value?.rotated === true };
+}
+
+function presetSettings(view) {
+  const preset = DEVICE_PRESETS[view.name];
+  if (!preset) return null;
+  return view.rotated ? { ...preset, width: preset.height, height: preset.width } : { ...preset };
+}
+
+function sameEmulation(a = {}, b = {}) {
+  return EMULATION_KEYS.every(key => (a[key] ?? null) === (b[key] ?? null));
+}
+
+const SECRET_QUERY = /(token|key|secret|pass|auth|session|code|sig|credential)/i;
+function safeUrl(value) {
+  try {
+    const url = new URL(String(value));
+    url.username = ''; url.password = '';
+    for (const name of [...url.searchParams.keys()]) if (SECRET_QUERY.test(name)) url.searchParams.set(name, 'redacted');
+    return url.href.slice(0, 2048);
+  } catch { return String(value ?? '').slice(0, 2048); }
+}
+
+function logText(value, limit = 2000) {
+  return String(value ?? '')
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [redacted]')
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[redacted]')
+    .slice(0, limit);
+}
+
+// Runs in the isolated world with `this` as the node under the tap. Page scripts cannot change it.
+const PICK_FACTS = `function () {
+  let e = this.nodeType === 1 ? this : this.parentElement;
+  if (!e) return null;
+  if (e === document.documentElement && document.body) e = document.body;
+  const clean = (s, n) => String(s || '').replace(/\\s+/g, ' ').trim().slice(0, n);
+  const unique = s => { try { return document.querySelectorAll(s).length === 1; } catch { return false; } };
+  const quote = v => '"' + v.replace(/["\\\\]/g, '\\\\$&') + '"';
+  let selector = '';
+  if (e.id && unique('#' + CSS.escape(e.id))) selector = '#' + CSS.escape(e.id);
+  for (const name of ['data-testid', 'data-test', 'data-cy', 'name', 'aria-label']) {
+    if (selector) break;
+    const value = e.getAttribute(name);
+    if (value && value.length <= 80 && unique(e.localName + '[' + name + '=' + quote(value) + ']')) selector = e.localName + '[' + name + '=' + quote(value) + ']';
+  }
+  if (!selector) {
+    const parts = [];
+    for (let node = e; node && node.nodeType === 1 && parts.length < 8; node = node.parentElement) {
+      if (node !== e && node.id && unique('#' + CSS.escape(node.id))) { parts.unshift('#' + CSS.escape(node.id)); break; }
+      let part = node.localName;
+      const parent = node.parentElement;
+      if (parent) {
+        const same = Array.from(parent.children).filter(child => child.localName === node.localName);
+        if (same.length > 1) part += ':nth-of-type(' + (same.indexOf(node) + 1) + ')';
+      }
+      parts.unshift(part);
+      if (unique(parts.join(' > '))) break;
+    }
+    selector = parts.join(' > ');
+  }
+  const tag = e.localName;
+  const role = e.getAttribute('role') || ({ a: e.hasAttribute('href') ? 'link' : '', button: 'button', select: 'combobox', textarea: 'textbox', img: 'img', h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading', nav: 'navigation', main: 'main', header: 'banner', footer: 'contentinfo', form: 'form', ul: 'list', ol: 'list', li: 'listitem', dialog: 'dialog' })[tag]
+    || (tag === 'input' ? ({ checkbox: 'checkbox', radio: 'radio', button: 'button', submit: 'button', reset: 'button', range: 'slider', search: 'searchbox' })[e.type] || 'textbox' : '') || 'generic';
+  const labelled = (e.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean).map(id => document.getElementById(id)?.textContent || '').join(' ');
+  const secret = tag === 'input' && e.type === 'password';
+  const name = clean(e.getAttribute('aria-label') || labelled || Array.from(e.labels || []).map(l => l.textContent).join(' ') || e.getAttribute('alt') || e.getAttribute('title') || e.getAttribute('placeholder') || (secret ? '' : e.innerText), 120);
+  const text = secret ? '' : clean(e.innerText || e.textContent, 300);
+  const r = e.getBoundingClientRect();
+  let attributeSource = null;
+  for (let node = e, depth = 0; node && node.nodeType === 1 && depth < 20 && !attributeSource; node = node.parentElement, depth++) {
+    const value = node.getAttribute('data-source') || node.getAttribute('data-loc');
+    const match = value && /^(.{1,300}?):(\\d{1,7})(?::(\\d{1,7}))?$/.exec(value);
+    if (match) attributeSource = { file: match[1], line: Number(match[2]), column: match[3] ? Number(match[3]) : null };
+    const path = node.getAttribute('data-inspector-relative-path') || node.getAttribute('data-inspector-path');
+    if (!attributeSource && path) attributeSource = { file: path.slice(0, 300), line: Number(node.getAttribute('data-inspector-line')) || null, column: Number(node.getAttribute('data-inspector-column')) || null };
+  }
+  return { tag, role, name, text, selector: selector.slice(0, 500), attributeSource,
+    rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) } };
+}`;
+// Runs in the page's main world to read React's development data. Its answer is treated as untrusted text.
+const PICK_SOURCE = `function () {
+  const start = this.nodeType === 1 ? this : this.parentElement;
+  let fiber = null;
+  for (let node = start, depth = 0; node && !fiber && depth < 30; node = node.parentElement, depth++) {
+    const key = Object.keys(node).find(k => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
+    if (key) fiber = node[key];
+  }
+  if (!fiber) return null;
+  const nameOf = (type, depth = 0) => typeof type === 'function' ? type.displayName || type.name || ''
+    : type && typeof type === 'object' && depth < 3 ? type.displayName || nameOf(type.render, depth + 1) || nameOf(type.type, depth + 1) : '';
+  const fromStack = stack => {
+    const lines = String(stack || '').split('\\n').slice(1, 12);
+    for (const line of lines) {
+      if (/node_modules|react-stack-top-frame|jsxDEV|react_jsx|react-dom|\\.vite\\/deps|chunk-/.test(line)) continue;
+      const match = /((?:https?|file):\\/\\/[^\\s()]+?):(\\d+):(\\d+)\\)?\\s*$/.exec(line);
+      if (!match) continue;
+      let file = match[1];
+      try { const url = new URL(file); file = url.protocol === 'file:' ? url.pathname : url.pathname.replace(/^\\/@fs\\//, '/'); } catch {}
+      return { file, line: Number(match[2]), column: Number(match[3]) };
+    }
+    return null;
+  };
+  const out = { component: null, file: null, line: null, column: null };
+  for (let f = fiber, n = 0; f && n < 60 && !(out.component && out.file); f = f.return, n++) {
+    if (!out.component && typeof f.type !== 'string') out.component = nameOf(f.type) || null;
+    if (!out.file && f._debugSource && f._debugSource.fileName) Object.assign(out, { file: String(f._debugSource.fileName), line: Number(f._debugSource.lineNumber) || null, column: Number(f._debugSource.columnNumber) || null });
+    if (!out.file && f._debugStack) { const found = fromStack(f._debugStack.stack); if (found) Object.assign(out, found); }
+  }
+  return { component: out.component ? String(out.component).slice(0, 80) : null, file: out.file ? out.file.slice(0, 300) : null, line: out.line, column: out.column };
+}`;
 
 function browserUrl(value) {
   if (typeof value !== 'string' || value.length > 8192) throw new Error('Enter an HTTP or HTTPS address.');
@@ -126,7 +254,47 @@ async function createBrowser(options = {}) {
   const stateFile = options.profileDir ? path.join(options.profileDir, 'state.json') : null;
   const serialize = typeof options.serialize === 'function' ? options.serialize : run => run();
   let keepSignIns = Boolean(stateFile && options.keepSignIns !== false);
-  let settings = contextSettings({ width: options.width, height: options.height });
+  let view = { name: 'fit', rotated: false };
+  try { view = deviceView(options.view); } catch {}
+  let settings = contextSettings(presetSettings(view) || { width: options.width, height: options.height });
+  const logBooks = new WeakMap();
+  let logSequence = 0;
+  function record(page, entry) {
+    const book = logBooks.get(page);
+    if (!book) return;
+    book.entries.push({ ...entry, seq: ++logSequence, at: Date.now() });
+    if (entry.level === 'error') book.errors++;
+    if (book.entries.length > MAX_LOG_ENTRIES) {
+      const removed = book.entries.shift();
+      book.dropped++;
+      if (removed.level === 'error') book.errors--;
+    }
+  }
+  function watchLogs(page) {
+    logBooks.set(page, { entries: [], errors: 0, dropped: 0 });
+    page.on('console', message => {
+      const type = message.type();
+      // Chromium also reports failed loads to the console; the network entry already covers them.
+      if (type === 'error' && message.text().startsWith('Failed to load resource:')) return;
+      const level = type === 'error' || type === 'assert' ? 'error' : type === 'warning' ? 'warning' : type === 'debug' ? 'debug' : 'info';
+      let location = null;
+      try { const value = message.location(); if (value?.url) location = { url: safeUrl(value.url), line: value.lineNumber + 1, column: value.columnNumber + 1 }; } catch {}
+      record(page, { kind: 'console', level, text: logText(message.text()), location });
+    });
+    page.on('pageerror', error => record(page, { kind: 'error', level: 'error', text: logText(error?.stack || error?.message || error, 4000) }));
+    // Only the method, address, status and failure are kept: never headers or bodies.
+    page.on('response', response => {
+      const status = response.status();
+      if (status < 400) return;
+      const request = response.request();
+      record(page, { kind: 'network', level: status >= 500 ? 'error' : 'warning', text: `${request.method()} ${safeUrl(request.url())} ${status}`, network: { method: request.method(), url: safeUrl(request.url()), status, resourceType: request.resourceType() } });
+    });
+    page.on('requestfailed', request => {
+      const failure = request.failure()?.errorText || 'Request failed';
+      if (failure === 'net::ERR_ABORTED' && request.resourceType() !== 'document') return;
+      record(page, { kind: 'network', level: 'error', text: `${request.method()} ${safeUrl(request.url())} ${failure}`, network: { method: request.method(), url: safeUrl(request.url()), failure: logText(failure, 200), resourceType: request.resourceType() } });
+    });
+  }
   let context, contextGeneration = 0, saveTimer = null, saving = Promise.resolve(), stateEpoch = 0, lastSaved = null;
   const modalListeners = new Set();
   async function policyFor(page) {
@@ -169,6 +337,7 @@ async function createBrowser(options = {}) {
     tabs.set(id, page); active = id;
     documents.set(page, randomUUID());
     viewRevisions.set(page, 0);
+    watchLogs(page);
     let inheritance = Promise.resolve();
     if (!policies.has(page)) {
       // Hold a conservative scope immediately, including about:blank popups. The
@@ -262,6 +431,14 @@ async function createBrowser(options = {}) {
     contextGeneration++;
   }
   async function newPage() { const page = await context.newPage(); await ready.get(page); return page; }
+  async function fitPreset() {
+    const target = presetSettings(view), page = tabs.get(active);
+    if (!target || !page || page.isClosed()) return;
+    const size = page.viewportSize();
+    if (size?.width === target.width && size?.height === target.height) return;
+    viewRevisions.set(page, (viewRevisions.get(page) || 0) + 1);
+    await page.setViewportSize({ width: target.width, height: target.height });
+  }
   function scheduleSave() {
     if (!keepSignIns || closing || saveTimer) return;
     saveTimer = setTimeout(() => { saveTimer = null; void serialize(() => saveSignIns()).catch(() => {}); }, SAVE_DELAY_MS);
@@ -289,9 +466,9 @@ async function createBrowser(options = {}) {
   }
   // Re-creating the context keeps sign-ins (unless storageState is null) and reopens
   // the current tabs. Device emulation needs this because it is fixed per context.
-  async function recreateContext(next = {}, { storageState } = {}) {
+  async function recreateContext(next = {}, { storageState, replace = false } = {}) {
     await cancelPointer();
-    const nextSettings = contextSettings({ ...settings, ...next });
+    const nextSettings = contextSettings(replace ? next : { ...settings, ...next });
     clearTimeout(saveTimer); saveTimer = null;
     await saving;
     const urls = [...tabs.values()].map(page => page.url()).filter(url => /^https?:/.test(url));
@@ -307,9 +484,13 @@ async function createBrowser(options = {}) {
     tabs.clear(); dialogs.clear(); active = undefined;
     settings = nextSettings;
     await openContext(carried);
+    // The server gives each command 30 seconds, so reloading tabs shares one budget.
+    const deadline = Date.now() + RELOAD_BUDGET_MS;
     for (const url of urls.slice(0, 8)) {
       const page = await newPage();
-      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 10000 }).catch(() => {});
+      const loading = page.goto(url, { waitUntil: 'domcontentloaded', timeout: 10000 }).catch(() => {});
+      const remaining = deadline - Date.now();
+      if (remaining > 0) await timed(loading, remaining).catch(() => {});
     }
     if (!tabs.size) await newPage();
     active = [...tabs.keys()][Math.min(activeIndex, tabs.size - 1)];
@@ -333,10 +514,12 @@ async function createBrowser(options = {}) {
         timed(Promise.resolve().then(() => worlds.get(page)?.cdp.send('Page.getNavigationHistory')), 250).catch(() => null),
       ]);
       const validHistory = Array.isArray(history?.entries) && Number.isInteger(history.currentIndex) && history.currentIndex >= 0 && history.currentIndex < history.entries.length;
-      return { ...row, title: title.slice(0, 512), canGoBack: validHistory && history.currentIndex > 0, canGoForward: validHistory && history.currentIndex < history.entries.length - 1 };
+      const book = logBooks.get(page);
+      return { ...row, title: title.slice(0, 512), canGoBack: validHistory && history.currentIndex > 0, canGoForward: validHistory && history.currentIndex < history.entries.length - 1,
+        consoleErrors: book?.errors || 0, logSequence: book?.entries.at(-1)?.seq || 0 };
     }));
     const dialog = pendingDialog();
-    return { activeTabId: active || null, tabs: values, engine: { name: 'Chromium', version: browser.version(), managed: true }, keyboardRelease: keyboardRelease?.status || null, dialog: dialog ? { id: dialog.id, tabId: dialog.tabId, type: dialog.value.type(), message: dialog.value.message().slice(0, 4096), defaultValue: dialog.value.defaultValue().slice(0, 4096) } : null };
+    return { activeTabId: active || null, tabs: values, view: { ...view }, engine: { name: 'Chromium', version: browser.version(), managed: true }, keyboardRelease: keyboardRelease?.status || null, dialog: dialog ? { id: dialog.id, tabId: dialog.tabId, type: dialog.value.type(), message: dialog.value.message().slice(0, 4096), defaultValue: dialog.value.defaultValue().slice(0, 4096) } : null };
   }
   async function evaluate(page, expression, contextId, documentId) {
     if (!contextId || documents.get(page) !== documentId) throw new Error('Browser target document changed; resolve the target and approve again.');
@@ -356,6 +539,52 @@ async function createBrowser(options = {}) {
     }
     if (!world?.id) throw new Error('Stale element ref; take another snapshot.');
     return evaluate(page, expression, world.id, documentId);
+  }
+  // Point mode: read what is under a spot on the page without sending it any input.
+  async function pickElement(page, x, y) {
+    await ready.get(page);
+    const world = worlds.get(page), cdp = world.cdp, documentId = documents.get(page);
+    const changed = () => { if (page.isClosed() || documents.get(page) !== documentId) throw new Error('The page changed. Tap the element again.'); };
+    const hit = await timed(cdp.send('DOM.getNodeForLocation', { x: Math.round(x), y: Math.round(y), includeUserAgentShadowDOM: false, ignorePointerEventsNone: true }), 3000);
+    changed();
+    if (!world.id) {
+      const tree = await cdp.send('Page.getFrameTree');
+      world.id = (await cdp.send('Page.createIsolatedWorld', { frameId: tree.frameTree.frame.id, worldName: 'terminal-v4-shared-browser', grantUniveralAccess: false })).executionContextId;
+    }
+    const call = async (contextId, source) => {
+      const node = await timed(cdp.send('DOM.resolveNode', { backendNodeId: hit.backendNodeId, executionContextId: contextId }), 2000);
+      const result = await timed(cdp.send('Runtime.callFunctionOn', { objectId: node.object.objectId, functionDeclaration: source, returnByValue: true }), 2000);
+      void cdp.send('Runtime.releaseObject', { objectId: node.object.objectId }).catch(() => {});
+      if (result.exceptionDetails) throw new Error('Could not read that element.');
+      return result.result.value;
+    };
+    const facts = await call(world.id, PICK_FACTS);
+    if (!facts?.rect) throw new Error('Nothing to point at there.');
+    changed();
+    // React keeps its debug data on the page's own objects, which only its main world can see.
+    let source = null;
+    try { source = world.mainId ? await call(world.mainId, PICK_SOURCE) : null; } catch {}
+    if (!source?.file && facts.attributeSource) source = { ...source, ...facts.attributeSource };
+    changed();
+    const size = page.viewportSize(), pad = 8;
+    const left = Math.max(0, Math.floor(facts.rect.x - pad)), top = Math.max(0, Math.floor(facts.rect.y - pad));
+    const right = Math.min(size.width, Math.ceil(facts.rect.x + facts.rect.width + pad)), bottom = Math.min(size.height, Math.ceil(facts.rect.y + facts.rect.height + pad));
+    let image = null;
+    if (right - left >= 1 && bottom - top >= 1) {
+      const clip = { x: left, y: top, width: right - left, height: bottom - top };
+      image = { data: (await captureImage(page, { type: 'png', clip, scale: 'css' }, changed)).toString('base64'), mimeType: 'image/png', width: clip.width, height: clip.height };
+    }
+    const kind = facts.role && facts.role !== 'generic' ? facts.role : facts.tag;
+    const file = typeof source?.file === 'string' ? source.file.slice(0, 300) : null;
+    const line = Number.isSafeInteger(source?.line) && source.line > 0 ? source.line : null;
+    const component = typeof source?.component === 'string' ? source.component.slice(0, 80) : null;
+    const where = file ? `${file.split(/[\\/]/).pop()}${line ? `:${line}` : ''}` : null;
+    const label = where ? `${kind} · ${where}` : facts.name ? `${kind} "${facts.name.slice(0, 40)}"` : kind;
+    return {
+      tabId: [...tabs].find(([, value]) => value === page)?.[0] || null, documentId, url: safeUrl(page.url()),
+      label: label.slice(0, 120), tag: facts.tag, role: facts.role, name: facts.name, text: facts.text, selector: facts.selector,
+      rect: facts.rect, component, source: file ? { file, line, column: Number.isSafeInteger(source?.column) ? source.column : null } : null, image,
+    };
   }
   function element(input) {
     if (typeof input.ref !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(input.ref)) throw new Error('Invalid browser element ref.');
@@ -510,7 +739,7 @@ async function createBrowser(options = {}) {
     const typing = input.type === 'text' || input.type === 'key' && !scrollKey;
     if (scrolling && input.scrollId !== undefined && (typeof input.scrollId !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(input.scrollId))) throw new Error('Invalid browser scroll identity.');
     if (typing && input.inputId !== undefined && (typeof input.inputId !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(input.inputId))) throw new Error('Invalid browser input identity.');
-    if (['pointer', 'wheel', 'key', 'text'].includes(input.type) && input.action !== 'cancel' && input.frame !== undefined) {
+    if (['pointer', 'wheel', 'key', 'text', 'pick'].includes(input.type) && input.action !== 'cancel' && input.frame !== undefined) {
       const frame = input.frame, size = page?.viewportSize();
       if (!frame || typeof frame !== 'object' || typeof frame.tabId !== 'string'
         || typeof frame.documentId !== 'string' || !Number.isInteger(frame.width) || !Number.isInteger(frame.height)
@@ -553,6 +782,27 @@ async function createBrowser(options = {}) {
       else { keepSignIns = true; scheduleSave(); }
       return state();
     }
+    if (input.type === 'logs' || input.type === 'clearLogs') {
+      const id = input.tabId ?? active, owned = tabs.get(id);
+      if (typeof id !== 'string' || !owned) throw new Error('Browser tab is no longer available.');
+      const book = logBooks.get(owned);
+      if (input.type === 'clearLogs') { book.entries = []; book.errors = 0; book.dropped = 0; return { tabId: id, entries: [], next: logSequence, dropped: 0, errors: 0 }; }
+      const since = input.since ?? 0;
+      if (!Number.isSafeInteger(since) || since < 0) throw new Error('Invalid log position.');
+      const entries = book.entries.filter(entry => entry.seq > since);
+      return { tabId: id, entries, next: entries.at(-1)?.seq ?? since, dropped: book.dropped, errors: book.errors };
+    }
+    if (input.type === 'device') {
+      if (input.human !== true) throw new Error('Explicit human control is required to change the device.');
+      const next = deviceView(input), target = presetSettings(next);
+      if (!sameEmulation(target || {}, settings)) {
+        const size = page?.viewportSize() || { width: settings.width, height: settings.height };
+        await recreateContext(target || { width: size.width, height: size.height }, { replace: true });
+      } else if (target) settings = contextSettings({ ...settings, width: target.width, height: target.height });
+      view = next;
+      await fitPreset();
+      return state();
+    }
     if (input.type === 'clearData') {
       if (input.human !== true) throw new Error('Explicit human control is required to clear browsing data.');
       await forgetSavedSignIns();
@@ -562,10 +812,12 @@ async function createBrowser(options = {}) {
     if (input.type === 'newTab') {
       if (tabs.size >= 8) throw new Error('Close a tab before opening another (maximum eight).');
       page = await newPage();
+      await fitPreset();
       if (input.url) await page.goto(browserUrl(input.url), { waitUntil: 'domcontentloaded' });
     } else if (input.type === 'switchTab') {
       if (!tabs.has(input.id)) throw new Error('Browser tab is no longer available.');
       active = input.id;
+      await fitPreset();
     } else if (input.type === 'closeTab') {
       if (!tabs.has(input.id)) throw new Error('Browser tab is no longer available.');
       await tabs.get(input.id).close();
@@ -579,6 +831,8 @@ async function createBrowser(options = {}) {
         case 'forward': await page.goForward({ waitUntil: 'domcontentloaded' }); break;
         case 'reload': await page.reload({ waitUntil: 'domcontentloaded' }); break;
         case 'resize': {
+          // A chosen device keeps its own size; the panel scales the picture instead.
+          if (view.name !== 'fit') { await fitPreset(); break; }
           const next = viewport(input.width, input.height), previous = page.viewportSize();
           if (previous?.width !== next.width || previous?.height !== next.height) viewRevisions.set(page, (viewRevisions.get(page) || 0) + 1);
           await page.setViewportSize(next);
@@ -655,10 +909,16 @@ async function createBrowser(options = {}) {
           await cancelPointer();
           break;
         }
+        case 'pick': {
+          const size = page.viewportSize();
+          if (![input.x, input.y].every(Number.isFinite) || input.x < 0 || input.x > size.width || input.y < 0 || input.y > size.height) throw new Error('Invalid point.');
+          if (page.url() === 'about:blank') throw new Error('Open a page first.');
+          return pickElement(page, input.x, input.y);
+        }
         case 'frame': {
           const tabId = active, documentId = documents.get(page), viewRevision = viewRevisions.get(page), size = page.viewportSize();
           if (dialogs.size || page.url() === 'about:blank') return { ...(await state()), ...size, viewRevision, image: null };
-          const image = await captureImage(page, { type: 'jpeg', quality: 72 });
+          const image = await captureImage(page, { type: 'jpeg', quality: 72, scale: 'css' });
           const current = await state(), actual = tabs.get(active);
           if (active !== tabId || documents.get(page) !== documentId || viewRevisions.get(page) !== viewRevision || dialogs.size) {
             return { ...current, ...(actual?.viewportSize() || size), viewRevision: actual ? viewRevisions.get(actual) : viewRevision, image: null };
@@ -671,9 +931,9 @@ async function createBrowser(options = {}) {
     return state();
   }
   async function command(input) {
-    if (keyboardRelease && !['state', 'target', 'frame', 'dialog', 'control', 'releaseAgent', 'closeTab', 'persistence', 'saveSignIns'].includes(input?.type)
+    if (keyboardRelease && !['state', 'target', 'frame', 'dialog', 'control', 'releaseAgent', 'closeTab', 'persistence', 'saveSignIns', 'logs', 'clearLogs'].includes(input?.type)
       && !(input?.type === 'agent' && input.name === 'browser_close')) throw new Error('Keyboard release is pending or unconfirmed. Dismiss the dialog or close the browser before further input.');
-    if (dialogs.size && !['state', 'target', 'frame', 'dialog', 'releaseAgent', 'control', 'persistence', 'saveSignIns'].includes(input?.type)) throw new Error('Dismiss the browser dialog before continuing.');
+    if (dialogs.size && !['state', 'target', 'frame', 'dialog', 'releaseAgent', 'control', 'persistence', 'saveSignIns', 'logs', 'clearLogs'].includes(input?.type)) throw new Error('Dismiss the browser dialog before continuing.');
     if (input?.type === 'dialog') return dispatch(input);
     let interrupt;
     const operation = { active: true };
@@ -813,7 +1073,9 @@ async function runMain() {
   let pending = Promise.resolve();
   const serialize = run => { const result = pending.then(run, run); pending = result.catch(() => {}); return result; };
   const profileDir = process.env.TERMINAL_V4_BROWSER_PROFILE_DIR || null;
-  const session = await createBrowser({ profileDir, keepSignIns: process.env.TERMINAL_V4_BROWSER_KEEP_SIGNINS !== '0', serialize });
+  let view;
+  try { view = JSON.parse(process.env.TERMINAL_V4_BROWSER_VIEW || 'null') || undefined; } catch {}
+  const session = await createBrowser({ profileDir, keepSignIns: process.env.TERMINAL_V4_BROWSER_KEEP_SIGNINS !== '0', serialize, view });
   const initial = await session.command({ type: 'state' });
   writeResponse({ id: 0, ok: true, value: initial, state: initial });
   const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -833,5 +1095,5 @@ async function runMain() {
   const stop = async () => { await session.close().catch(() => {}); process.exit(0); };
   input.on('close', stop); process.once('SIGTERM', stop); process.once('SIGINT', stop);
 }
-module.exports = { browserUrl, viewport, browserKey, createBrowser };
+module.exports = { browserUrl, viewport, browserKey, createBrowser, deviceView, presetSettings, safeUrl };
 if (require.main === module) main().catch(() => { process.stderr.write('Unable to launch the bundled Chromium runtime. Repair or reinstall Terminal v4.\n'); process.exit(1); });
