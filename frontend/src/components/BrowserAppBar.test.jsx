@@ -130,7 +130,7 @@ describe('DevServerBar', () => {
 
   it('asks the app to show the terminal, and shows the output itself when nothing does', async () => {
     serve({
-      'GET /api/dev-servers': (url) => ok(view({ remembered: true, run: runAt('exited', { lastLines: String(url).includes('logs=1') ? ['> vite', 'Error: EADDRINUSE'] : ['Error: EADDRINUSE'] }) })),
+      'GET /api/dev-servers': (url) => ok(view({ remembered: true, run: runAt('exited', { lastLines: String(url).includes('logs=true') ? ['> vite', 'Error: EADDRINUSE'] : ['Error: EADDRINUSE'] }) })),
     });
     const handled = vi.fn(event => event.preventDefault());
     window.addEventListener(OPEN_TERMINAL_EVENT, handled);

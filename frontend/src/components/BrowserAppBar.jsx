@@ -148,7 +148,7 @@ export function DevServerBar({ folder }) {
     if (!window.dispatchEvent(event)) return;
     if (logs) { setLogs(null); return; }
     try {
-      const value = await call(`${query}&logs=1`);
+      const value = await call(`${query}&logs=true`);
       accept(value, folder);
       setLogs(value?.run?.lastLines || []);
     } catch (logError) { setError(logError.message); }

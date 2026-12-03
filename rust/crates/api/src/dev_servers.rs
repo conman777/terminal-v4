@@ -1191,6 +1191,14 @@ mod tests {
             ),
             (StatusCode::BAD_REQUEST, true)
         );
+        let (status, _) = call(
+            &app,
+            "GET",
+            &format!("/api/dev-servers?path={}&logs=true", encoded(&root)),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
         let (status, _) = call(&app, "GET", "/api/dev-servers?path=relative", Value::Null).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
