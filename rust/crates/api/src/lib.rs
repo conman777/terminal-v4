@@ -12,6 +12,7 @@ mod browser_runtime;
 mod collaboration;
 mod composer_drafts;
 mod cors;
+mod dev_servers;
 mod device_relay;
 mod download_tickets;
 mod external_auth;
@@ -325,6 +326,7 @@ pub fn app(state: AppState) -> Router {
         .merge(workspace_files::routes())
         .merge(workspace_ideas::routes())
         .merge(workspace_scripts::routes())
+        .merge(dev_servers::routes())
         .merge(telegram_gateway::routes())
         .merge(web_push::routes())
         .merge(file_transfers::routes())

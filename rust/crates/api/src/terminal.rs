@@ -1333,6 +1333,48 @@ impl TerminalManager {
             .is_some_and(|session| !session.closed.load(Ordering::SeqCst))
     }
 
+    /// The shell a live terminal types its commands into: the tmux pane's shell under tmux.
+    pub(crate) async fn shell_pid(&self, user_id: &str, session_id: &str) -> Option<u32> {
+        let session = self.inner.sessions.lock().await.get(session_id).cloned()?;
+        let uses_tmux = {
+            let state = session.state.lock().await;
+            if state.user_id != user_id {
+                return None;
+            }
+            state.uses_tmux
+        };
+        if session.closed.load(Ordering::SeqCst) {
+            return None;
+        }
+        if uses_tmux {
+            let output = tokio::time::timeout(
+                Duration::from_millis(500),
+                tokio::process::Command::new("tmux")
+                    .args([
+                        "display-message",
+                        "-p",
+                        "-t",
+                        &crate::tmux::exact_pane_target(session_id),
+                        "#{pane_pid}",
+                    ])
+                    .kill_on_drop(true)
+                    .output(),
+            )
+            .await
+            .ok()?
+            .ok()?;
+            return String::from_utf8(output.stdout).ok()?.trim().parse().ok();
+        }
+        #[cfg(not(windows))]
+        {
+            Some(session.io.shell_pid)
+        }
+        #[cfg(windows)]
+        {
+            None
+        }
+    }
+
     pub async fn subscribe(
         &self,
         user_id: &str,
