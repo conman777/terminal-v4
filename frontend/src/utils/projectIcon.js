@@ -16,14 +16,36 @@ export function parseProjectAppearance(body) {
   return { kind, iconUrl: valid ? `data:${icon.mime};base64,${icon.data}` : '' };
 }
 
+// Folders V4 keeps in its own data directory (task and Orchestra checkouts) are outside the folders the server
+// may read an icon from, so asking is always refused.
+const MANAGED_CHECKOUT = /[\\/]workspace-git[\\/](?:[^\\/]+[\\/])*checkouts[\\/]/;
+
+// A folder the server answered 403 or 404 for stays unasked for the rest of the browser session, not just the page load.
+const MISSES_KEY = 'terminal-v4:project-appearance-misses';
+const MISS_LIMIT = 300;
+const readMisses = () => {
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(MISSES_KEY) || '[]');
+    return new Set(Array.isArray(stored) ? stored : []);
+  } catch { return new Set(); }
+};
+const rememberMiss = key => {
+  try {
+    const misses = [...readMisses(), key].slice(-MISS_LIMIT);
+    sessionStorage.setItem(MISSES_KEY, JSON.stringify(misses));
+  } catch { /* the miss is remembered for this page load only */ }
+};
+
 // One request per project and environment; a failure is remembered so a missing endpoint is not retried.
 export function loadProjectAppearance(path) {
-  if (!path || !/^([/~]|[a-z]:[\\/])/i.test(path)) return Promise.resolve(null);
+  if (!path || !/^([/~]|[a-z]:[\\/])/i.test(path) || MANAGED_CHECKOUT.test(path)) return Promise.resolve(null);
   const key = `${JSON.stringify(getEnvironmentCacheScope())}\n${path}`;
+  if (!requests.has(key) && readMisses().has(key)) requests.set(key, Promise.resolve(null));
   if (!requests.has(key)) {
     requests.set(key, (async () => {
       try {
         const response = await apiFetch(`/api/workspace/project-appearance?path=${encodeURIComponent(path)}`);
+        if (response?.status === 403 || response?.status === 404) rememberMiss(key);
         return response?.ok ? parseProjectAppearance(await response.json()) : null;
       } catch { return null; }
     })());

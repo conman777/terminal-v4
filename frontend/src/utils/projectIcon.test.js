@@ -40,3 +40,51 @@ describe('loadProjectAppearance', () => {
     expect([results, apiFetch.mock.calls.length]).toEqual([[null, null, null, null], 1]);
   });
 });
+
+describe('loadProjectAppearance across reloads', () => {
+  const urls = () => apiFetch.mock.calls.map(([url]) => url);
+  beforeEach(() => sessionStorage.clear());
+
+  it.each([403, 404])('does not ask again after a %i, even after the page reloads', async status => {
+    apiFetch.mockResolvedValue({ ok: false, status });
+    await loadProjectAppearance('/data/outside');
+    resetProjectAppearanceCache();
+    expect([await loadProjectAppearance('/data/outside'), urls().length]).toEqual([null, 1]);
+  });
+
+  it.each([500, 502])('asks again after a %i on the next page load, since the server may have been busy', async status => {
+    apiFetch.mockResolvedValue({ ok: false, status });
+    await loadProjectAppearance('/data/busy');
+    resetProjectAppearanceCache();
+    await loadProjectAppearance('/data/busy');
+    expect(urls().length).toBe(2);
+  });
+
+  it('asks again after a network failure on the next page load', async () => {
+    apiFetch.mockRejectedValue(new TypeError('Failed to fetch'));
+    await loadProjectAppearance('/data/offline');
+    resetProjectAppearanceCache();
+    await loadProjectAppearance('/data/offline');
+    expect(urls().length).toBe(2);
+  });
+
+  it('remembers a miss for that folder only', async () => {
+    apiFetch.mockResolvedValueOnce({ ok: false, status: 403 }).mockResolvedValue({ ok: true, json: async () => ({ kind: 'web', icon: null }) });
+    await loadProjectAppearance('/data/outside');
+    resetProjectAppearanceCache();
+    expect([await loadProjectAppearance('/dev/app'), urls().length]).toEqual([{ kind: 'web', iconUrl: '' }, 2]);
+  });
+
+  it.each([
+    '/Users/me/Library/Application Support/terminal-v4/data/workspace-git/owner-1/abc123/checkouts/8f6f641a-d852-49ef-909b-7c1f',
+    'C:\\Users\\me\\AppData\\terminal-v4\\data\\workspace-git\\owner-1\\abc123\\checkouts\\8f6f641a',
+  ])('does not ask about a managed checkout: %s', async path => {
+    expect([await loadProjectAppearance(path), urls()]).toEqual([null, []]);
+  });
+
+  it('still asks about an ordinary folder whose name only looks similar', async () => {
+    apiFetch.mockResolvedValue({ ok: true, json: async () => ({ kind: 'library', icon: null }) });
+    await loadProjectAppearance('/dev/checkouts/workspace-git-notes');
+    expect(urls().length).toBe(1);
+  });
+});
