@@ -12,7 +12,8 @@ export function ThemeProvider({ children }) {
     }
   });
 
-  const setTheme = useCallback((newTheme) => {
+  // `persist: false` applies a theme the server already holds, so it is not saved back.
+  const setTheme = useCallback((newTheme, { persist = true } = {}) => {
     setThemeState(newTheme);
 
     // Add transition class, apply theme, then remove transition class
@@ -24,12 +25,14 @@ export function ThemeProvider({ children }) {
     } catch { /* ignore */ }
 
     // Persist to server
-    apiFetch('/api/settings', {
-      home: true,
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ theme: newTheme })
-    }).catch(e => console.error('Failed to save theme to server', e));
+    if (persist) {
+      apiFetch('/api/settings', {
+        home: true,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ theme: newTheme })
+      }).catch(e => console.error('Failed to save theme to server', e));
+    }
 
     // Remove transition class after animation completes
     setTimeout(() => {

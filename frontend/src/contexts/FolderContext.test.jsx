@@ -145,6 +145,27 @@ describe('FolderContext', () => {
 });
 
 
+describe('FolderContext recent folders', () => {
+  beforeEach(() => { setActiveEnvironment(null); localStorage.clear(); apiFetch.mockReset(); });
+
+  it('saves the recent folders only when opening a folder changes them', async () => {
+    localStorage.setItem('recentFolders', JSON.stringify(['/open', '/older']));
+    let folders;
+    function Consumer() { folders = useFolders(); return <TestConsumer />; }
+    apiFetch.mockImplementation(async (url, options = {}) => {
+      if (url === '/api/settings' && !options.method) return { ok: true, json: async () => ({ recentFolders: ['/open', '/older'], pinnedFolders: [], sidebarProjects: [] }) };
+      return { ok: true, json: async () => ({ projects: [] }) };
+    });
+    render(<FolderProvider><Consumer /></FolderProvider>);
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith('/api/settings'));
+    await act(async () => folders.addRecentFolder('/open'));
+    const saves = () => apiFetch.mock.calls.filter(([url, options]) => url === '/api/settings' && options?.method === 'PATCH').map(([, options]) => options.body);
+    expect(saves()).toEqual([]);
+    await act(async () => folders.addRecentFolder('/older'));
+    expect(saves()).toEqual([{ recentFolders: ['/older', '/open'] }]);
+  });
+});
+
 describe('FolderContext pending hydration', () => {
   beforeEach(() => { setActiveEnvironment(null); localStorage.clear(); apiFetch.mockReset(); });
 

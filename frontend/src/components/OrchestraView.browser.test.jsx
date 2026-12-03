@@ -824,4 +824,47 @@ describe('Orchestra results wall in a real browser', () => {
       } finally { await context.close(); }
     }
   }, 120000);
+
+  describe('where a thread opens', () => {
+    const positions = page => page.evaluate(() => {
+      const view = document.querySelector('.orchestra-view');
+      const box = selector => { const node = document.querySelector(selector); return node ? node.getBoundingClientRect() : null; };
+      const buttons = [...document.querySelectorAll('.orc-plan-actions button')].map(node => ({ label: node.textContent, top: node.getBoundingClientRect().top, bottom: node.getBoundingClientRect().bottom }));
+      const frame = view.getBoundingClientRect();
+      return { frameTop: frame.top, frameBottom: frame.bottom, scrollTop: view.scrollTop, maxScroll: view.scrollHeight - view.clientHeight, plan: box('.orc-build'), buttons };
+    });
+
+    it.each([[390, true, 480], [1100, false, 300]])('opens a plan that waits for Start with the plan, Start and Change plan in view at %ipx', async (width, touch, height) => {
+      const { context, page } = await open('proposed', width, { touch, height });
+      try {
+        await page.waitForTimeout(400);
+        const seen = await positions(page);
+        expect(seen.maxScroll).toBeGreaterThan(40);
+        expect(seen.buttons.map(button => button.label).slice(0, 2)).toEqual(['Start', 'Change plan']);
+        expect(seen.buttons.slice(0, 2).every(button => button.top >= seen.frameTop && button.bottom <= seen.frameBottom)).toBe(true);
+        expect(seen.plan.top - seen.frameTop).toBeLessThan(40);
+      } finally { await context.close(); }
+    }, 60000);
+
+    it('lets the reader scroll away from the plan without pulling them back', async () => {
+      const { context, page } = await open('proposed', 390, { touch: true, height: 480 });
+      try {
+        await page.waitForTimeout(300);
+        await page.evaluate(() => { const view = document.querySelector('.orchestra-view'); view.scrollTop = view.scrollHeight; });
+        await page.waitForTimeout(600);
+        const seen = await positions(page);
+        expect(Math.round(seen.scrollTop)).toBe(Math.round(seen.maxScroll));
+      } finally { await context.close(); }
+    }, 60000);
+
+    it.each(['running', 'finished'])('still opens a %s thread at the bottom', async scenario => {
+      const { context, page } = await open(scenario, 390, { touch: true, height: 480 });
+      try {
+        await page.waitForTimeout(400);
+        const seen = await positions(page);
+        expect(seen.maxScroll).toBeGreaterThan(40);
+        expect(Math.round(seen.scrollTop)).toBe(Math.round(seen.maxScroll));
+      } finally { await context.close(); }
+    }, 60000);
+  });
 });

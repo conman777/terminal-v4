@@ -9,6 +9,7 @@ import { RUN_MODES, canvasDocks, progressSummary, runModeFlags, taskCounts, wave
 import { modelAppearance, taskSegments } from '../utils/orchestraAppearance';
 import { buildResultTiles, canRetryTask, mergedTotals } from '../utils/orchestraResults';
 import { useConversationScroll } from '../hooks/useConversationScroll';
+import { useOpenAtPlan } from '../hooks/useOpenAtPlan';
 import { useThreadLinkCopy } from '../hooks/useThreadLinkCopy';
 import { EIGHT_BUILDERS_API_LEVEL, LOOK_ONLY_API_LEVEL, useServerSupports } from '../utils/serverCapabilities';
 import { AgentQuestionCard } from './AgentQuestionCard';
@@ -1070,7 +1071,7 @@ function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, wo
       onReviewer={option => applyTeamMembers([...builders, ...(option ? [{ role: 'reviewer', agentId: option.agentId, model: option.model, label: option.label }] : [])])} />
     : null;
   return (
-    <div className="orc-build" role="group" aria-label="Proposed plan">
+    <div className="orc-build" role="group" aria-label="Proposed plan" data-plan-awaiting={active ? '' : undefined}>
       <LeadSay model={model} label={modelLabel}>
         {step.text
           ? <div className="orc-reply orc-say-text"><LightweightMarkdown content={step.text} workspacePath={workspacePath} onFileClick={onFileClick} /></div>
@@ -1141,7 +1142,10 @@ export const OrchestraView = memo(function OrchestraView({
     closeDetail();
   };
   const [expanded, setExpanded] = useState(() => new Set());
-  const { containerRef, handleScroll } = useConversationScroll({ deps: [steps, flow, isStreaming, expanded, selectedKey] });
+  const { containerRef, autoScrollRef, handleScroll } = useConversationScroll({ deps: [steps, flow, isStreaming, expanded, selectedKey] });
+  // A plan that waits for Start opens in view, with Start and Change plan on screen, instead of at the bottom.
+  const awaitingPlan = !isStreaming && Boolean(flow?.cardKey) && steps.some(step => step.key === flow.cardKey && step.card?.type === 'plan');
+  const noteScroll = useOpenAtPlan({ containerRef, autoScrollRef, sessionKey: sessionId, hasContent: steps.length > 0, awaitingPlan, isStreaming, content: steps });
   const toggleExpanded = key => setExpanded(current => {
     const next = new Set(current);
     if (next.has(key)) next.delete(key); else next.add(key);
@@ -1249,7 +1253,7 @@ export const OrchestraView = memo(function OrchestraView({
   return (
     <DetailContext.Provider value={dock}>
     <div className="orc-shell" ref={shellRef} onKeyDown={handleKeyDown}>
-    <section className="orchestra-view" aria-label="Orchestra canvas" ref={containerRef} onScroll={handleScroll}>
+    <section className="orchestra-view" aria-label="Orchestra canvas" ref={containerRef} onScroll={() => { noteScroll(); handleScroll(); }}>
       {sessionId && <CopyThreadLink sessionId={sessionId} />}
       <div className="orc-inner">
         {steps.length === 0 ? (

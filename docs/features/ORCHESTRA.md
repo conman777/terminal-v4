@@ -204,8 +204,11 @@ isolation); the canvas does not know that before the run starts, so it says noth
 
 ## How a run works
 
-1. When the canvas shows a started team plan that is not finished, it calls
-   `POST /api/orchestra/runs {leadId}`. The server reads the team, the tasks (edited
+1. When the user presses Start, the page that sent the start message calls
+   `POST /api/orchestra/runs {leadId}` once the message is on its way (`markStart` in
+   `useOrchestraTeam`, called from `sendOrchestraReply`). Opening or viewing a thread never
+   posts: it only reads `GET /api/orchestra/runs?leadId=` (one shared read per lead). A started plan
+   with no run at all shows "Couldn't start" with **Try again**, which posts. The server reads the team, the tasks (edited
    ones win), the request and the instructions block from the lead's **stored history**
    and starts a run keyed on the start message's position, so repeated calls from any
    device return the same run. A plan whose results already reached the lead (for

@@ -1,13 +1,13 @@
 import { apiFetch } from './api';
 import { captureAuthScope, isAuthScopeCurrent } from './auth';
 import { getActiveEnvironment, getEnvironmentCacheScope, getEnvironmentSignal } from './remoteEnvironments';
-import { createSupervisedRawInputApi, supervisedInputAvailability, supervisedInputWatermark, supervisedSessionInputCapability } from './supervisedRawInputApi';
+import { SUPERVISED_CAPABILITY_CHANGED, createSupervisedRawInputApi, supervisedInputAvailability, supervisedInputWatermark, supervisedSessionInputCapability } from './supervisedRawInputApi';
 import { createSupervisedRawInputStore } from './supervisedRawInputStore';
 import { sendSupervisedRawInput } from './supervisedRawInput';
 import { supervisedInputTransaction } from './supervisedInputTransaction';
 
 export const SUPERVISED_INPUT_CHANGED = 'supervised-raw-input-changed';
-export const SUPERVISED_CAPABILITY_CHANGED = 'supervised-raw-input-capability-changed';
+export { SUPERVISED_CAPABILITY_CHANGED };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const localLocks = new Map();
 const compactionAttempts = new WeakMap();

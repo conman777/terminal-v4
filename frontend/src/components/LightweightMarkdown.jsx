@@ -1,6 +1,5 @@
 import { Fragment, memo, useState } from 'react';
-import katex from 'katex';
-import 'katex/dist/katex.min.css';
+import { KatexMath } from './KatexMath';
 import { MermaidFlowchart, parseFlowchart } from './MermaidFlowchart';
 import { MermaidSequence, parseSequence } from './MermaidSequence';
 import { projectFileReference } from '../utils/projectFileReference';
@@ -16,13 +15,6 @@ const DETAILS_RE = /^<details(?:[ \t]+(open)(?:[ \t]*=[ \t]*(?:"[^"]*"|'[^']*'|[
 const INLINE_DETAILS_RE = /^<details(?:[ \t]+(open)(?:[ \t]*=[ \t]*(?:"[^"]*"|'[^']*'|[^\s>]+))?)?[ \t]*>[ \t]*<summary>(.*?)<\/summary>(.*?)<\/details>[ \t]*$/i;
 const SUMMARY_RE = /^<summary>(.*?)<\/summary>[ \t]*$/i;
 const safeUrl = href => SAFE_URL_RE.test(href) || /^\/(?![\\/])/.test(href);
-
-function mathMarkup(content, displayMode) {
-  if (!content || content.length > 4096) return null;
-  try {
-    return katex.renderToString(content, { displayMode, throwOnError: true, trust: false, maxSize: 10, maxExpand: 100 });
-  } catch { return null; }
-}
 
 function mathSpan(text, start) {
   if (/\s/.test(text[start + 1] || '') || !text[start + 1]) return null;
@@ -86,8 +78,7 @@ function renderInline(text, linkClassName, fileOptions) {
     let end = LINK_RE.lastIndex;
     if (match[0] === '$') {
       const span = mathSpan(text, match.index);
-      const markup = span && mathMarkup(span.content, false);
-      parts.push(markup ? <span key={match.index} className="md-math-inline" dangerouslySetInnerHTML={{ __html: markup }} /> : span ? text.slice(match.index, span.end) : '$');
+      parts.push(span ? <KatexMath key={match.index} content={span.content} fallback={text.slice(match.index, span.end)} /> : '$');
       if (span) end = span.end;
     } else if (match[1]) {
       const span = codeSpan(text, match.index);
@@ -369,9 +360,7 @@ function renderBlocks(blocks, options, tight = false) {
   const { linkClassName, codeClassName, renderCodeActions } = options;
   return blocks.map((block, index) => {
     if (block.type === 'math') {
-      const markup = mathMarkup(block.content, true);
-      return markup ? <div key={index} className="md-math-block" role="region" aria-label="Math expression" tabIndex={0} data-conversation-scroll-region dangerouslySetInnerHTML={{ __html: markup }} />
-        : <pre key={index} className="md-math-fallback">{`$$\n${block.content}\n$$`}</pre>;
+      return <KatexMath key={index} content={block.content} displayMode fallback={<pre className="md-math-fallback">{`$$\n${block.content}\n$$`}</pre>} />;
     }
     if (block.type === 'code') {
       const isFlowchart = block.closed && block.language.toLowerCase() === 'mermaid' && parseFlowchart(block.content);

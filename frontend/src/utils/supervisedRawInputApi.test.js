@@ -48,3 +48,39 @@ describe('supervised raw input HTTP contract', () => {
     }
   });
 });
+
+describe('asking whether the server takes supervised input', () => {
+  it('asks once per page load when the server answers legacy, however many composers ask, and again after a capability change', async () => {
+    const fetch = vi.fn(async () => response(404, {}));
+    const answers = [await supervisedInputAvailability(fetch), await supervisedInputAvailability(fetch), await supervisedInputAvailability(fetch, new AbortController().signal)];
+    expect([answers, fetch.mock.calls.length]).toEqual([['legacy', 'legacy', 'legacy'], 1]);
+    window.dispatchEvent(new Event('supervised-raw-input-capability-changed'));
+    await supervisedInputAvailability(fetch);
+    expect(fetch.mock.calls.length).toBe(2);
+  });
+
+  it('shares one request between callers that ask in the same moment, and one leaving does not cancel it for the other', async () => {
+    const fetch = vi.fn(async () => response(404, {}));
+    const leaving = new AbortController();
+    const first = supervisedInputAvailability(fetch, leaving.signal);
+    const second = supervisedInputAvailability(fetch);
+    leaving.abort();
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    expect([await second, fetch.mock.calls.length, fetch.mock.calls[0][1].signal]).toEqual(['legacy', 1, undefined]);
+  });
+
+  it.each([
+    ['supervised', response(200, { protocol: 1 })],
+    ['disabled', response(200, { protocol: 1, enabled: false })],
+  ])('asks again after a %s answer', async (expected, answer) => {
+    const fetch = vi.fn(async () => answer);
+    expect([await supervisedInputAvailability(fetch), await supervisedInputAvailability(fetch), fetch.mock.calls.length]).toEqual([expected, expected, 2]);
+  });
+
+  it('asks again after an error, and keeps a different server\'s answer apart', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(response(503, {})).mockResolvedValue(response(404, {}));
+    await expect(supervisedInputAvailability(fetch)).rejects.toThrow();
+    expect([await supervisedInputAvailability(fetch), fetch.mock.calls.length]).toEqual(['legacy', 2]);
+    expect(await supervisedInputAvailability(async () => response(200, { protocol: 1 }))).toBe('supervised');
+  });
+});

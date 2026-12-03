@@ -2,8 +2,13 @@ import { getAccessToken, clearTokens, refreshTokens, getAuthInitializing, captur
 import { resolveApiBase, resolveApiUrl, resolveHomeApiUrl } from './apiBase';
 import { getEnvironmentSignal, routeEnvironmentPath } from './remoteEnvironments';
 import { prepareTerminalInput } from './terminalCommandDelivery';
+import { sharedApiFetch } from './sharedReads';
 
-export async function apiFetch(url, options = {}) {
+export function apiFetch(url, options = {}) {
+  return sharedApiFetch(url, options, sendApiRequest);
+}
+
+async function sendApiRequest(url, options = {}) {
   const { home: homeRequest = false, terminalDelivery, ...fetchOptions } = options;
   const fullUrl = homeRequest ? resolveHomeApiUrl(url) : resolveApiUrl(url);
   const target = new URL(fullUrl, window.location.origin);

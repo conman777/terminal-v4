@@ -30,10 +30,10 @@ beforeAll(async () => {
     }
     res.setHeader('Content-Type', 'text/javascript');
     if (req.url === '/apiBase.js') return res.end('export const resolveHomeApiUrl=p=>(window.fixtureHome||location.origin)+p; export const resolveApiUrl=resolveHomeApiUrl; export const resolveApiBase=()=>window.fixtureHome||location.origin;');
-    if (req.url === '/remoteEnvironments.js') return res.end('export const routeEnvironmentPath=p=>p; export const getEnvironmentSignal=()=>null; export const getEnvironmentStorage=()=>localStorage;');
-    if (['/auth.js', '/api.js', '/terminalCommandDelivery.js'].includes(req.url)) {
+    if (req.url === '/remoteEnvironments.js') return res.end('export const routeEnvironmentPath=p=>p; export const getEnvironmentSignal=()=>null; export const getEnvironmentStorage=()=>localStorage; export const getEnvironmentCacheScope=()=>({identity:null,environment:\'home\'});');
+    if (['/auth.js', '/api.js', '/terminalCommandDelivery.js', '/sharedReads.js', '/catalogEvents.js'].includes(req.url)) {
       const source = await readFile(new URL('.' + req.url, import.meta.url), 'utf8');
-      return res.end(source.replace(/from '\.\/(auth|apiBase|remoteEnvironments|terminalCommandDelivery)'/g, "from '/$1.js'"));
+      return res.end(source.replace(/from '\.\/(auth|apiBase|remoteEnvironments|terminalCommandDelivery|sharedReads|catalogEvents)'/g, "from '/$1.js'"));
     }
     res.setHeader('Content-Type', 'text/html');
     res.end('<title>Synthetic auth fixture</title><script type="module">import * as auth from "/auth.js"; import {apiFetch} from "/api.js"; window.auth=auth; window.apiFetch=apiFetch;</script>');
