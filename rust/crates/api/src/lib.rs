@@ -11867,6 +11867,143 @@ exit 1
     }
 
     #[tokio::test]
+    async fn structured_settlement_routes_settle_claude_sessions_and_wake_on_new_work() {
+        let provider = Arc::new(FakeStructuredProvider::new(true));
+        let state = test_state_with_structured_provider(provider.clone());
+        let owner = "claude-settlement-owner";
+        let token = issue_access_token(&state.config().jwt_secret, owner, "owner");
+        let foreign = issue_access_token(&state.config().jwt_secret, "other-owner", "other");
+        let workspace = state.config().data_dir.join("claude-settlement-workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let session = state
+            .structured_session_manager()
+            .create_session(
+                owner,
+                workspace.to_str().unwrap(),
+                Some("claude"),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let app = app(state.clone());
+        let send = |token: &str, method: &str, uri: String, body: Value| {
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        let patch = |token: &str, value: bool| {
+            send(
+                token,
+                "PATCH",
+                format!("/api/structured/sessions/{}/thread", session.id),
+                json!({"settled": value}),
+            )
+        };
+        let lifecycle = |app: axum::Router| {
+            let token = token.clone();
+            async move {
+                let mut attempts = 0;
+                loop {
+                    let request = Request::builder()
+                        .uri("/api/structured/sessions?view=inventory")
+                        .header("Authorization", format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap();
+                    let response = app.clone().oneshot(request).await.unwrap();
+                    let inventory: Value = serde_json::from_slice(
+                        &response.into_body().collect().await.unwrap().to_bytes(),
+                    )
+                    .unwrap();
+                    let value = inventory[0]["threadLifecycle"].clone();
+                    attempts += 1;
+                    if value["settlementSupported"] == true || attempts >= 100 {
+                        return value;
+                    }
+                    sleep(Duration::from_millis(20)).await;
+                }
+            }
+        };
+
+        let idle = lifecycle(app.clone()).await;
+        assert_eq!(idle["settlementSupported"], true);
+        assert_eq!(idle["canSettle"], true);
+        assert_eq!(
+            app.clone()
+                .oneshot(patch(&foreign, true))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        let response = app.clone().oneshot(patch(&token, true)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(body["threadSettlementVersion"], 1);
+        assert_eq!(body["thread"]["settlement"]["queueFingerprint"], "non-v4");
+        let after_seq = body["thread"]["settlement"]["afterSeq"].as_i64().unwrap();
+        let settled = lifecycle(app.clone()).await;
+        assert_eq!(settled["settled"], true);
+        assert_eq!(settled["canSettle"], false);
+
+        let response = app
+            .clone()
+            .oneshot(send(
+                &token,
+                "POST",
+                format!("/api/structured/sessions/{}/input", session.id),
+                json!({"text": "keep going\n", "fallbackToMessage": true}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/structured/sessions/{}", session.id))
+                    .header("Authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let snapshot: Value =
+            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert!(snapshot["events"].as_array().unwrap().iter().any(|event| {
+            event["type"] == "message_completed"
+                && event["role"] == "user"
+                && event["seq"].as_i64().unwrap() > after_seq
+        }));
+        let woken = lifecycle(app.clone()).await;
+        assert_eq!(woken["settled"], false);
+        assert_eq!(woken["canSettle"], false);
+        assert_eq!(
+            app.clone()
+                .oneshot(patch(&token, true))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+
+        let response = app.oneshot(patch(&token, false)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert!(body["thread"].get("settlement").is_none());
+        state.structured_session_manager().shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn structured_input_route_can_start_a_message_when_idle() {
         let provider = Arc::new(FakeStructuredProvider::new(false));
         let state = test_state_with_structured_provider(provider.clone());

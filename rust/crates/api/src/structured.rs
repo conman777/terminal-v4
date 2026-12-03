@@ -1956,6 +1956,9 @@ impl StructuredSessionManager {
             };
             #[cfg(not(unix))]
             let queue_state = None;
+            #[cfg(unix)]
+            let queue_state = queue_state
+                .or_else(|| self.native_settlement_queue_state(&state, queue_guard.is_some()));
             let lifecycle = thread_lifecycle::project(
                 &state.events,
                 state
@@ -1980,6 +1983,14 @@ impl StructuredSessionManager {
                 state.process.is_some(),
                 state.thread.as_ref().is_some_and(|thread| thread.archived),
                 metadata.status.as_deref(),
+                &state.events,
+            )
+            .with_native_activity(
+                thread_lifecycle::is_native_provider(&state.provider),
+                state
+                    .thread
+                    .as_ref()
+                    .and_then(|thread| thread.settlement.as_ref()),
                 &state.events,
             );
             let item = StructuredSessionInventory {
@@ -2687,36 +2698,47 @@ impl StructuredSessionManager {
         }
         #[cfg(unix)]
         if let Some(settled) = updates.settled {
-            if !crate::v4_agent::supports(&state.provider) {
+            let native = thread_lifecycle::is_native_provider(&state.provider);
+            if !native && !crate::v4_agent::supports(&state.provider) {
                 return Err("Settlement is available only for V4 conversations".into());
             }
+            if native && expected_auto_settle.is_some() {
+                return Ok(None);
+            }
             if settled {
-                let incarnation = state
-                    .session_incarnation
-                    .ok_or("Settlement is unavailable on this server")?;
-                let supervisor = self
-                    .inner
-                    .delegation_supervisor
-                    .get()
-                    .ok_or("Settlement is unavailable on this server")?;
-                if supervisor
-                    .parent_has_outstanding(user_id, &state.id, incarnation.0)
-                    .map_err(|_| "Settlement is unavailable on this server")?
-                {
-                    return Err("Finish or resolve this thread's work before settling it".into());
-                }
-                if let Some(processes) = self.inner.background_processes.get() {
-                    if processes
-                        .session_has_outstanding(user_id, &state.id)
+                let queue_state = if native {
+                    self.native_settlement_queue_state(&state, true)
+                        .ok_or("Settlement is unavailable on this server")?
+                } else {
+                    let incarnation = state
+                        .session_incarnation
+                        .ok_or("Settlement is unavailable on this server")?;
+                    let supervisor = self
+                        .inner
+                        .delegation_supervisor
+                        .get()
+                        .ok_or("Settlement is unavailable on this server")?;
+                    if supervisor
+                        .parent_has_outstanding(user_id, &state.id, incarnation.0)
                         .map_err(|_| "Settlement is unavailable on this server")?
                     {
                         return Err(
-                            "Finish or review this thread's background commands before settling it"
-                                .into(),
+                            "Finish or resolve this thread's work before settling it".into()
                         );
                     }
-                }
-                let queue_state = queue::lifecycle_queue_state(self, &state)?;
+                    if let Some(processes) = self.inner.background_processes.get() {
+                        if processes
+                            .session_has_outstanding(user_id, &state.id)
+                            .map_err(|_| "Settlement is unavailable on this server")?
+                        {
+                            return Err(
+                                "Finish or review this thread's background commands before settling it"
+                                    .into(),
+                            );
+                        }
+                    }
+                    queue::lifecycle_queue_state(self, &state)?
+                };
                 let lifecycle = thread_lifecycle::project(
                     &state.events,
                     thread.snooze.as_ref(),
@@ -2735,6 +2757,11 @@ impl StructuredSessionManager {
                     state.process.is_some(),
                     thread.archived,
                     snapshot.status.as_deref(),
+                    &state.events,
+                )
+                .with_native_activity(
+                    native,
+                    thread.settlement.as_ref(),
                     &state.events,
                 );
                 if !lifecycle.can_settle {
