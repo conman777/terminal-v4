@@ -387,11 +387,19 @@ function MobileShellContent({
     failures: orchestraTeam.failures, notice: orchestraTeam.notice, onApproveWorker: orchestraTeam.approveWorker, onRetryWorker: orchestraTeam.retryWorker, onOpenWorker: selectSession,
   } : null), [orchestraTeam.team, orchestraTeam.workers, orchestraTeam.snapshots, orchestraTeam.states, orchestraTeam.failures, orchestraTeam.notice,
     orchestraTeam.approveWorker, orchestraTeam.retryWorker, selectSession]);
+  const markOrchestraStart = orchestraTeam.markStart;
   const sendOrchestraReply = useCallback(async (text) => {
-    const result = await structuredSendMessage(withOrchestraInstructions(text, { team: orchestraTeam.team || undefined }));
-    if (result?.completion) await result.completion;
-    if (result?.accepted !== true) throw new Error('Orchestra did not get that. Try again.');
-  }, [structuredSendMessage, orchestraTeam.team]);
+    // Pressing Start is what asks the server to run the plan; the mark goes back if the message is not sent.
+    const unmarkStart = markOrchestraStart(text);
+    try {
+      const result = await structuredSendMessage(withOrchestraInstructions(text, { team: orchestraTeam.team || undefined }));
+      if (result?.completion) await result.completion;
+      if (result?.accepted !== true) throw new Error('Orchestra did not get that. Try again.');
+    } catch (error) {
+      unmarkStart();
+      throw error;
+    }
+  }, [structuredSendMessage, orchestraTeam.team, markOrchestraStart]);
   const latestResponse = latestWorkspaceResponse(isStructuredSession ? structuredMessages : turns, isStructuredSession ? structuredIsStreaming : isTerminalBusy);
   useEffect(() => { onWorkspaceResponseChange?.(currentSession?.id, latestResponse); }, [currentSession?.id, latestResponse, onWorkspaceResponseChange]);
   const canReviewBrowser = sessionInputAllowed && agentExecutionAllowed && !structuredIsInterrupting

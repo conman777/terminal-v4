@@ -4,7 +4,9 @@ import { TEAM_REFRESH_MS, useOrchestraTeam } from './useOrchestraTeam';
 import { buildOrchestraGraph } from '../utils/orchestraGraph';
 import { withOrchestraInstructions } from '../utils/orchestraMode';
 import { apiFetch } from '../utils/api';
-import { TEAM_START_TEXT, normalizeTeam } from '../utils/orchestraTeam';
+import { TEAM_START_TEXT, normalizeTeam, teamResultsText } from '../utils/orchestraTeam';
+import { requestPlanStart, resetPlanStarts } from '../utils/orchestraStart';
+import { resetOrchestraRunsCache } from '../utils/orchestraRuns';
 
 const server = vi.hoisted(() => ({ runs: [], started: null, startStatus: 200, retried: [], refuse: '', startError: 'No' }));
 vi.mock('../utils/api', () => ({ apiFetch: vi.fn() }));
@@ -37,7 +39,9 @@ function serverRun(states, extra = {}) {
 
 const reply = (status, body) => ({ ok: status < 300, status, json: async () => body });
 
-function setup({ messageList = messages, sessions = [] } = {}) {
+// The page that sent the start message asks the server for the run, so a started plan is set up as the Start button leaves it.
+function setup({ messageList = messages, sessions = [], startedHere = true } = {}) {
+  if (startedHere) requestPlanStart('ss-lead');
   const props = () => ({ lead: { id: 'ss-lead' }, messages: messageList, steps: buildOrchestraGraph({ messages: messageList }).steps, sessions });
   const hook = renderHook(current => useOrchestraTeam(current), { initialProps: props() });
   return { hook, rerender: () => hook.rerender(props()) };
@@ -46,6 +50,8 @@ function setup({ messageList = messages, sessions = [] } = {}) {
 const calls = (method, path) => apiFetch.mock.calls.filter(([url, options]) => (options?.method || 'GET') === method && url.startsWith(path));
 
 beforeEach(() => {
+  resetPlanStarts();
+  resetOrchestraRunsCache();
   Object.assign(server, { runs: [], started: serverRun({}), startStatus: 200, retried: [], refuse: '', startError: 'No', unreachable: false });
   apiFetch.mockReset();
   apiFetch.mockImplementation(async (url, options = {}) => {
@@ -94,6 +100,72 @@ describe('useOrchestraTeam', () => {
     expect(hook.result.current.states).toEqual({ 0: 'working', 1: 'done' });
     act(() => hook.result.current.reportWorker('ss-w1', { state: 'needs', activity: 'Wants to run npm test', reply: '' }));
     expect(hook.result.current.states[0]).toBe('needs');
+  });
+
+  describe('opening a thread', () => {
+    const results = { role: 'user', content: teamResultsText(titles.map((title, index) => ({ title, member: team.members[index], reply: 'Done.' }))), messageId: 'u2' };
+    // A plan whose results reached the lead but that has no "done" card yet is still a started, unfinished build.
+    const reported = [...messages, results];
+
+    it('shows the reported run of a started plan without posting anything', async () => {
+      server.runs = [serverRun({ 0: 'done', 1: 'done', 2: 'done' }, { status: 'reported' })];
+      const { hook } = setup({ messageList: reported, startedHere: false });
+      await waitFor(() => expect(hook.result.current.run?.id).toBe('run-1'));
+      await act(async () => {});
+      expect(calls('POST', '/api/orchestra/runs')).toEqual([]);
+    });
+
+    it('does not post even with the start message in view when this page did not send it, and offers Try again', async () => {
+      const { hook } = setup({ startedHere: false });
+      await waitFor(() => expect(hook.result.current.control.startError).not.toBe(''));
+      expect(calls('POST', '/api/orchestra/runs')).toEqual([]);
+      server.startStatus = 200;
+      await act(async () => { await hook.result.current.control.retryStart(); });
+      expect([calls('POST', '/api/orchestra/runs').length, hook.result.current.run?.id]).toEqual([1, 'run-1']);
+    });
+
+    it('posts once for a start sent from this page, even when the build is rebuilt while the thread loads', async () => {
+      const first = setup({ startedHere: false });
+      await waitFor(() => expect(calls('GET', '/api/orchestra/runs')).toHaveLength(1));
+      const send = first.hook.result.current.markStart(TEAM_START_TEXT);
+      expect(typeof send).toBe('function');
+      await act(async () => { first.rerender(); });
+      first.hook.unmount();
+      const second = setup({ startedHere: false });
+      await waitFor(() => expect(second.hook.result.current.run?.id).toBe('run-1'));
+      expect(calls('POST', '/api/orchestra/runs')).toHaveLength(1);
+    });
+
+    it('does not mark a start for any other message, and a failed send takes the mark back', async () => {
+      const { hook } = setup({ startedHere: false });
+      hook.result.current.markStart('Looks good, thanks')();
+      const undo = hook.result.current.markStart(TEAM_START_TEXT);
+      undo();
+      await act(async () => { await hook.result.current.control.retryStart(); });
+      expect(calls('POST', '/api/orchestra/runs')).toHaveLength(1);
+      hook.unmount();
+      const again = setup({ startedHere: false });
+      await waitFor(() => expect(again.hook.result.current.control.startError).not.toBe(''));
+      expect(calls('POST', '/api/orchestra/runs')).toHaveLength(1);
+    });
+
+    it('asks for the lead\'s runs once when the same lead is opened twice at the same moment', async () => {
+      server.runs = [serverRun({ 0: 'working' })];
+      const first = setup({ startedHere: false });
+      const second = setup({ startedHere: false });
+      await waitFor(() => expect([first, second].map(item => item.hook.result.current.run?.id)).toEqual(['run-1', 'run-1']));
+      expect(calls('GET', '/api/orchestra/runs')).toHaveLength(1);
+    });
+
+    it('asks again for a fresh read after a control, instead of reusing the earlier read', async () => {
+      server.started = serverRun({ 0: 'failed', 1: 'done' });
+      server.runs = [server.started];
+      const { hook } = setup({ startedHere: false });
+      await waitFor(() => expect(hook.result.current.run).not.toBeNull());
+      const before = calls('GET', '/api/orchestra/runs').length;
+      await act(async () => { await hook.result.current.retryWorker(0); });
+      expect(calls('GET', '/api/orchestra/runs').length).toBe(before + 1);
+    });
   });
 
   it('shows start failures, skipped tasks and the run notice', async () => {
