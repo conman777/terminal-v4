@@ -32,8 +32,8 @@ export function useSessionBrowserApprovals({ sessionId, enabled = false, canDeci
     if (!enabled || !sessionId) return undefined;
     const controller = new AbortController();
     scope.controller = controller; scope.active = true; scope.rows = []; scope.resolved.clear();
-    let timer; let reading = false; let urgent = false;
-    let delay = live.current.busy ? BUSY_POLL_MS : IDLE_POLL_MS;
+    let timer; let reading = false; let urgent = true;
+    let delay = 0;
     const pollCurrent = () => current(scope) && !controller.signal.aborted;
     setView({ scope, requests: [], operation: null, error: '', errorKey: null, pollError: '' });
     async function poll() {

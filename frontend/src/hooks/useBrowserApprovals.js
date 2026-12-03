@@ -5,7 +5,7 @@ export function useBrowserApprovals(enabled = true, interval = 900, idleInterval
   const [requests, setRequests] = useState([]);
   useEffect(() => {
     if (!enabled) return;
-    const controller = new AbortController(); let timer; let delay = idleInterval;
+    const controller = new AbortController(); let timer; let delay = 0;
     async function poll() {
       let pending = false;
       try {

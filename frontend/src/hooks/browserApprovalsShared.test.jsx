@@ -26,9 +26,8 @@ describe('the app and the open thread watching the same browser approvals', () =
     await run(4000);
     renderHook(() => useSessionBrowserApprovals({ sessionId: 'ss-1', enabled: true, canDecide: true, busy: false }));
     await run(36000);
-    // Two watchers asking every 10 seconds for 40 seconds: five reads, where one each would be about nine.
-    expect(reads()).toBeLessThanOrEqual(5);
-    expect(reads()).toBeGreaterThanOrEqual(4);
+    // Two watchers asking every 10 seconds for 40 seconds: the first one's five reads and the second one's first, where one each would be nine.
+    expect(reads()).toBe(6);
   });
 
   it('gives both watchers the same pending request, and keeps asking fast while one is pending', async () => {
