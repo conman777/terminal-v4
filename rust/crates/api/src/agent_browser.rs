@@ -14,7 +14,128 @@ use axum::{
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/agent/browser", axum::routing::get(get).put(put))
+        .route(
+            "/api/agent/browser/local-origins",
+            axum::routing::post(allow_local_origin),
+        )
         .layer(DefaultBodyLimit::max(32_768))
+}
+
+/// Terminal V4's own servers. Agents may never open these on this machine, even
+/// when someone adds them to the allowed origins.
+const RESERVED_LOCAL_PORTS: [u16; 4] = [3020, 3030, 3040, 8080];
+static SERVER_PORTS: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeSet<u16>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::BTreeSet::new()));
+
+pub(crate) fn register_server_port(port: u16) {
+    if port != 0 {
+        if let Ok(mut ports) = SERVER_PORTS.lock() {
+            ports.insert(port);
+        }
+    }
+}
+
+fn loopback_host(host: url::Host<&str>) -> bool {
+    match host {
+        url::Host::Domain(name) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            name == "localhost" || name.ends_with(".localhost")
+        }
+        url::Host::Ipv4(ip) => ip.is_loopback() || ip.is_unspecified(),
+        url::Host::Ipv6(ip) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|ip| ip.is_loopback() || ip.is_unspecified())
+        }
+    }
+}
+
+fn reserved_local_url_with(url: &url::Url, server_ports: &[u16]) -> bool {
+    let (Some(host), Some(port)) = (url.host(), url.port_or_known_default()) else {
+        return false;
+    };
+    loopback_host(host) && (RESERVED_LOCAL_PORTS.contains(&port) || server_ports.contains(&port))
+}
+
+/// True when the URL or origin points at one of Terminal V4's own ports on this machine.
+pub(crate) fn reserved_local_url(value: &str) -> bool {
+    let Ok(url) = url::Url::parse(value) else {
+        return false;
+    };
+    let ports: Vec<u16> = SERVER_PORTS
+        .lock()
+        .map(|ports| ports.iter().copied().collect())
+        .unwrap_or_default();
+    reserved_local_url_with(&url, &ports)
+}
+
+pub(crate) const RESERVED_LOCAL_MESSAGE: &str =
+    "This address is Terminal V4 itself, so agents can't open it.";
+
+/// The local spellings added when someone lets agents use a page on this machine.
+fn local_origin_spellings(value: &str) -> Result<Vec<String>, String> {
+    let url = url::Url::parse(value).map_err(|_| "Choose a page on this computer.")?;
+    let host = url.host().ok_or("Choose a page on this computer.")?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !loopback_host(host.clone())
+        || url.port().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("Only pages on this computer with a port number can be added here.".into());
+    }
+    if reserved_local_url(value) {
+        return Err(RESERVED_LOCAL_MESSAGE.into());
+    }
+    let port = url.port().unwrap_or_default();
+    let mut spellings = vec![
+        format!("{}://localhost:{port}", url.scheme()),
+        format!("{}://127.0.0.1:{port}", url.scheme()),
+    ];
+    let given = url.origin().ascii_serialization();
+    if !spellings.contains(&given) {
+        spellings.push(given);
+    }
+    Ok(spellings)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalOriginRequest {
+    origin: String,
+}
+
+/// Adds one local app to the agent allowed origins and turns agent browsing on.
+/// It only widens access, so running agent threads keep going (a Settings save
+/// that changes origins restarts them).
+async fn allow_local_origin(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    Json(request): Json<LocalOriginRequest>,
+) -> Result<ConfigurationResponse, ApiError> {
+    let spellings = local_origin_spellings(&request.origin).map_err(ApiError::bad_request)?;
+    let mut config = browser::load_config(&state.config().data_dir, &user.user_id)
+        .map_err(ApiError::internal)?;
+    config.enabled = true;
+    for origin in spellings {
+        if !config.allowed_origins.contains(&origin) {
+            config.allowed_origins.push(origin);
+        }
+    }
+    let config = config.normalized().map_err(ApiError::bad_request)?;
+    browser::save_config(&state.config().data_dir, &user.user_id, &config).map_err(|error| {
+        if error == browser::SETTINGS_BUSY {
+            ApiError {
+                status: axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                message: error,
+            }
+        } else {
+            ApiError::internal(error)
+        }
+    })?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(config)))
 }
 type ConfigurationResponse = ([(header::HeaderName, &'static str); 1], Json<BrowserConfig>);
 async fn get(
@@ -194,6 +315,130 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(value(read).await, cleared);
+    }
+    #[test]
+    fn terminal_v4_ports_on_this_machine_are_reserved() {
+        let reserved =
+            |value: &str| reserved_local_url_with(&url::Url::parse(value).unwrap(), &[4111]);
+        for value in [
+            "http://localhost:3020",
+            "http://localhost:3030/",
+            "https://127.0.0.1:3040/api",
+            "http://[::1]:8080",
+            "http://0.0.0.0:3030",
+            "http://127.9.9.9:3020",
+            "http://app.localhost:3030",
+            "http://LOCALHOST.:3030",
+            "http://[::ffff:127.0.0.1]:3030",
+            "http://2130706433:3030",
+            "http://localhost:4111",
+        ] {
+            assert!(reserved(value), "{value}");
+        }
+        for value in [
+            "http://localhost:5173",
+            "http://127.0.0.1:3000",
+            "https://example.com:3030",
+            "http://192.168.1.5:3030",
+            "http://localhost",
+        ] {
+            assert!(!reserved(value), "{value}");
+        }
+        assert_eq!(
+            local_origin_spellings("http://[::1]:5173/app?x=1").unwrap(),
+            [
+                "http://localhost:5173",
+                "http://127.0.0.1:5173",
+                "http://[::1]:5173"
+            ]
+        );
+        for value in [
+            "https://example.com:5173",
+            "http://localhost",
+            "http://localhost:3030",
+            "file:///tmp",
+        ] {
+            assert!(local_origin_spellings(value).is_err(), "{value}");
+        }
+    }
+    #[tokio::test]
+    async fn reserved_local_origins_are_refused_on_save_and_ignored_when_stored() {
+        let (directory, app) = setup();
+        let response = app
+            .clone()
+            .oneshot(request(
+                "PUT",
+                Some("owner"),
+                json!({"enabled":true,"allowedOrigins":["http://localhost:5173","http://127.0.0.1:3030"]}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        // A file written before this rule existed still loads, without the reserved origin.
+        let stored = directory.path().join("v4-browser").join(hex::encode(
+            <sha2::Sha256 as sha2::Digest>::digest(b"owner"),
+        ));
+        std::fs::create_dir_all(&stored).unwrap();
+        std::fs::write(
+            stored.join("config.json"),
+            json!({"enabled":true,"allowedOrigins":["http://localhost:3020","http://localhost:5173"]}).to_string(),
+        )
+        .unwrap();
+        let config = browser::load_config(directory.path(), "owner").unwrap();
+        assert_eq!(config.allowed_origins, ["http://localhost:5173"]);
+        assert_eq!(
+            crate::workspace_browser::check_agent_url_for_test(
+                "http://localhost:3020/api/settings",
+                &["http://localhost:3020".into()]
+            ),
+            Err(RESERVED_LOCAL_MESSAGE.into())
+        );
+    }
+    #[tokio::test]
+    async fn letting_agents_use_a_local_page_adds_both_spellings_and_enables_browsing() {
+        let (_directory, app) = setup();
+        let allow = |origin: &str| {
+            let mut request = request("POST", Some("owner"), json!({"origin":origin}));
+            *request.uri_mut() = "/api/agent/browser/local-origins".parse().unwrap();
+            request
+        };
+        let response = app
+            .clone()
+            .oneshot(allow("http://localhost:5173/login"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            value(response).await,
+            json!({"enabled":true,"executable":null,"headless":true,"timeoutSeconds":15,"allowedOrigins":["http://localhost:5173","http://127.0.0.1:5173"]})
+        );
+        let again = app
+            .clone()
+            .oneshot(allow("http://127.0.0.1:5173"))
+            .await
+            .unwrap();
+        assert_eq!(
+            value(again).await["allowedOrigins"],
+            json!(["http://localhost:5173", "http://127.0.0.1:5173"])
+        );
+        for origin in [
+            "http://localhost:3030",
+            "http://127.0.0.1:8080",
+            "https://example.com:5173",
+            "http://localhost",
+        ] {
+            let response = app.clone().oneshot(allow(origin)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{origin}");
+        }
+        let unauthenticated = {
+            let mut request = request("POST", None, json!({"origin":"http://localhost:5173"}));
+            *request.uri_mut() = "/api/agent/browser/local-origins".parse().unwrap();
+            request
+        };
+        assert_eq!(
+            app.oneshot(unauthenticated).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
     }
     #[tokio::test]
     async fn browser_configuration_requires_authentication_and_stays_account_scoped() {

@@ -113,6 +113,13 @@ impl BrowserConfig {
     }
     pub(crate) fn validate(&self) -> Result<(), String> {
         self.validate_stored()?;
+        if self
+            .allowed_origins
+            .iter()
+            .any(|value| crate::agent_browser::reserved_local_url(value))
+        {
+            return Err(crate::agent_browser::RESERVED_LOCAL_MESSAGE.into());
+        }
         if let Some(executable) = &self.executable {
             check_executable(Path::new(executable))?;
         }
@@ -128,6 +135,9 @@ impl BrowserConfig {
         output.allowed_origins.clear();
         for value in &self.allowed_origins {
             let value = origin(value)?;
+            if crate::agent_browser::reserved_local_url(&value) {
+                continue;
+            }
             if !output.allowed_origins.contains(&value) {
                 output.allowed_origins.push(value);
             }
@@ -143,6 +153,7 @@ impl BrowserConfig {
         };
         value.len() <= 4096
             && !value.chars().any(char::is_control)
+            && !crate::agent_browser::reserved_local_url(value)
             && parsed.username().is_empty()
             && parsed.password().is_none()
             && matches!(parsed.scheme(), "http" | "https")

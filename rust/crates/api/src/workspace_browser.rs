@@ -135,6 +135,7 @@ pub(crate) fn agent_connection(
     })
 }
 pub(crate) fn register_host(state: &AppState) {
+    crate::agent_browser::register_server_port(state.config().port);
     if let Ok(mut hosts) = HOSTS.lock() {
         hosts.insert(state.config().data_dir.clone(), state.config().port);
     }
@@ -1160,11 +1161,18 @@ pub(crate) async fn release_shared_agent(
     Ok(())
 }
 
+#[cfg(test)]
+pub(crate) fn check_agent_url_for_test(value: &str, origins: &[String]) -> Result<(), String> {
+    check_agent_url(value, origins)
+}
 fn check_agent_url(value: &str, origins: &[String]) -> Result<(), String> {
     if value == "about:blank" {
         return Ok(());
     }
     let parsed = url::Url::parse(value).map_err(|_| "Invalid browser URL")?;
+    if crate::agent_browser::reserved_local_url(value) {
+        return Err(crate::agent_browser::RESERVED_LOCAL_MESSAGE.into());
+    }
     if !matches!(parsed.scheme(), "http" | "https")
         || !parsed.username().is_empty()
         || parsed.password().is_some()
