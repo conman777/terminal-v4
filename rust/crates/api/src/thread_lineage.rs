@@ -209,6 +209,20 @@ pub(crate) fn record_orchestra_worker(
         })
 }
 
+/// Each saved fork's thread and the thread it forked from, for one owner.
+pub(crate) fn fork_parents(data: &Path, owner: &str) -> Vec<(String, String)> {
+    load(data, owner)
+        .map(|stored| {
+            stored
+                .links
+                .into_iter()
+                .filter(|(_, link)| link.kind == "fork")
+                .map(|(child, link)| (child, link.parent_id))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn view(stored: &Stored) -> Value {
     let links: Vec<Value> = stored
         .links

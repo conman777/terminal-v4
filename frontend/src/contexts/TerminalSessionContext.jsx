@@ -10,6 +10,7 @@ import { sendRawInput } from '../utils/supervisedRawInputController';
 import { areEquivalentTerminalStates } from '../utils/terminalStateEquality';
 import { historyNoticeText } from '../utils/historyNotice';
 import { terminalNavigationCommand } from '../utils/terminalNavigation';
+import { projectNameFromPath } from '../utils/projectBadge';
 import {
   buildStructuredSession,
   isStructuredSessionId,
@@ -159,12 +160,7 @@ export function TerminalSessionProvider({ children }) {
     const groups = new Map();
 
     // Helper to get project name from path
-    const getProjectName = (path) => {
-      if (!path) return 'Unknown';
-      const normalizedPath = String(path).replace(/[\\/]+$/, '').replace(/\\/g, '/');
-      const parts = normalizedPath.split('/').filter(Boolean);
-      return parts[parts.length - 1] || 'Unknown';
-    };
+    const getProjectName = (path) => projectNameFromPath(path) || 'Unknown';
 
     // Process all sessions (both active and inactive)
     threadSessions.forEach((session) => {

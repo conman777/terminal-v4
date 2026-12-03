@@ -64,6 +64,7 @@ mod stream_coalescing_tests;
 mod thread_lifecycle;
 #[cfg(all(test, unix))]
 mod thread_patch_auth_tests;
+mod thread_project;
 #[cfg(all(test, unix))]
 mod title_patch_auth_tests;
 pub(crate) mod turn_changes;

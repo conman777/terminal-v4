@@ -1,4 +1,5 @@
 import { getPreferredSessionTopic } from './sessionTopic';
+import { isUuidFolderName, projectNameFromPath } from './projectBadge';
 
 function normalizePath(value) {
   return typeof value === 'string' ? value.replace(/[\\/]+$/, '') : '';
@@ -7,7 +8,7 @@ function normalizePath(value) {
 function getPathLeaf(value) {
   const normalized = normalizePath(value).replace(/\\/g, '/');
   if (!normalized) return '';
-  return normalized.split('/').filter(Boolean).pop() || normalized;
+  return projectNameFromPath(normalized) || normalized;
 }
 
 function looksLikePath(value) {
@@ -32,7 +33,8 @@ function getProjectPath(session) {
 }
 
 export function getSessionFallbackLabel(session, fallbackTitle = 'New session') {
-  const projectName = getPathLeaf(getProjectPath(session));
+  const leaf = getPathLeaf(getProjectPath(session));
+  const projectName = isUuidFolderName(leaf) ? '' : leaf;
   const title = typeof session?.title === 'string' ? session.title.trim() : '';
 
   if (projectName && (looksLikePath(title) || isGenericTerminalTitle(title) || !title)) {
@@ -46,7 +48,8 @@ export function getSessionDisplayInfo(session, fallbackTitle = 'New session') {
   const fallbackLabel = getSessionFallbackLabel(session, fallbackTitle);
   const primaryLabel = getPreferredSessionTopic(session?.thread?.topic, fallbackLabel);
   const projectPath = getProjectPath(session);
-  const projectName = getPathLeaf(projectPath);
+  const leaf = getPathLeaf(projectPath);
+  const projectName = isUuidFolderName(leaf) ? '' : leaf;
   const title = typeof session?.title === 'string' ? session.title.trim() : '';
 
   let secondaryLabel = '';
@@ -56,7 +59,7 @@ export function getSessionDisplayInfo(session, fallbackTitle = 'New session') {
     secondaryLabel = title;
   } else if (title && !isGenericTerminalTitle(title) && title !== primaryLabel) {
     secondaryLabel = title;
-  } else if (projectPath && projectPath !== primaryLabel) {
+  } else if (projectPath && projectName && projectPath !== primaryLabel) {
     secondaryLabel = projectPath;
   }
 
