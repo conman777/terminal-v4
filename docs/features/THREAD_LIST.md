@@ -47,6 +47,21 @@ reports no pressed button, so releasing outside the row cannot leave a stale ges
 The row offset is cleared on `pointercancel`, window blur, lost pointer capture, and when the row is re-rendered as a
 different thread or its archived, pinned or settled state changes.
 
+## Settling (server rules)
+
+The server decides whether a thread can be settled ("Wrapped up") and reports it as `threadLifecycle.settlementSupported`,
+`canSettle` and `settled`; the UI trusts those fields.
+
+- V4 threads settle when no turn is running, no approval or question is pending, nothing is queued, no delegated
+  or background work is outstanding, and the thread is idle, not archived and not snoozed.
+- Claude and Codex threads follow the same rules, minus the V4-only delegation and background checks: no provider
+  process (the turn signal; each turn runs its own process), status idle, completed or cancelled, no pending
+  approval, question or browser request, no waiting queued follow-up, not archived, not snoozed.
+- A settled thread comes back when a new user message, approval or question, error or failed turn arrives.
+  Unsettling always works.
+- Automatic settling (`TERMINAL_AUTO_SETTLE_IDLE_SECONDS`) applies to V4 threads only; Claude and Codex threads are
+  only settled by the user.
+
 ## Code
 
 `hooks/useSwipeRow.js` (gesture logic and pure helpers `lockAxis`, `rubberBand`, `resolveRelease`,

@@ -86,6 +86,45 @@ impl ThreadLifecycle {
     }
 }
 
+/// Claude and Codex conversations run one provider process per turn and keep no V4-only
+/// delegation or background-command state, so they settle on turn, request and queue state alone.
+pub(super) fn is_native_provider(provider: &str) -> bool {
+    matches!(provider, "claude" | "codex") && !crate::v4_agent::supports(provider)
+}
+
+pub(super) const NATIVE_QUEUE_FINGERPRINT: &str = "non-v4";
+
+impl ThreadLifecycle {
+    /// Claude records an accepted user message as a plain user `MessageCompleted`, which the
+    /// V4 acceptance events do not cover, so native threads also wake on it and on a new turn.
+    pub(super) fn with_native_activity(
+        mut self,
+        native: bool,
+        settlement: Option<&StructuredSettlement>,
+        events: &[StructuredSessionEvent],
+    ) -> Self {
+        if native
+            && self.settled
+            && settlement.is_some_and(|saved| native_activity_after(events, saved.after_seq))
+        {
+            self.settled = false;
+            self.can_settle = true;
+        }
+        self
+    }
+}
+
+fn native_activity_after(events: &[StructuredSessionEvent], after_seq: i64) -> bool {
+    events
+        .iter()
+        .filter(|event| event.seq() > after_seq)
+        .any(|event| match event {
+            StructuredSessionEvent::MessageCompleted { role, .. } => role == "user",
+            StructuredSessionEvent::TurnStarted { .. } => true,
+            _ => false,
+        })
+}
+
 pub(super) fn has_pending_request(events: &[StructuredSessionEvent]) -> bool {
     let mut approvals: HashMap<(String, String), bool> = HashMap::new();
     let mut legacy_input = false;
@@ -300,7 +339,8 @@ impl super::StructuredSessionManager {
             let Some(thread) = item.thread.as_ref() else {
                 continue;
             };
-            if !item.thread_lifecycle.can_settle
+            if !crate::v4_agent::supports(&item.provider)
+                || !item.thread_lifecycle.can_settle
                 || thread.pinned
                 || !auto_settle_due(&thread.last_activity_at, now_ms, idle_ms)
             {
@@ -311,6 +351,27 @@ impl super::StructuredSessionManager {
             }
         }
         Ok(settled)
+    }
+
+    /// Settlement queue state for Claude and Codex threads: a fixed fingerprint plus whether
+    /// native queued follow-ups are waiting. `None` when the queue cannot be read right now.
+    pub(super) fn native_settlement_queue_state(
+        &self,
+        state: &super::StructuredSessionState,
+        queue_gate_held: bool,
+    ) -> Option<(String, bool)> {
+        if !is_native_provider(&state.provider) {
+            return None;
+        }
+        let pending = if super::native_queue::enabled_for(state) {
+            if !queue_gate_held {
+                return None;
+            }
+            super::queue::lifecycle_queue_state(self, state).ok()?.1
+        } else {
+            false
+        };
+        Some((NATIVE_QUEUE_FINGERPRINT.to_owned(), pending))
     }
 
     pub(super) fn schedule_auto_settle(&self, owner: &str) {
@@ -1129,8 +1190,9 @@ mod tests {
         assert!(inventory
             .iter()
             .find(|item| item.id == native)
-            .is_some_and(|item| !item.thread_lifecycle.settlement_supported
-                && !item.thread_lifecycle.can_settle));
+            .is_some_and(|item| item.thread_lifecycle.settlement_supported
+                && item.thread_lifecycle.can_settle
+                && !item.thread_lifecycle.settled));
         assert!(manager
             .auto_settle_idle_at("owner", 1000, far_future)
             .await
@@ -1191,5 +1253,405 @@ mod tests {
                 .pinned
         );
         manager.shutdown().await.unwrap();
+    }
+
+    #[cfg(unix)]
+    async fn native_manager(provider: &str) -> (tempfile::TempDir, crate::state::AppState, String) {
+        let data = tempfile::tempdir().unwrap();
+        let state = crate::state::AppState::new_runtime(terminal_v4_core::AppConfig {
+            data_dir: data.path().into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let id = state
+            .structured_session_manager()
+            .create_session(
+                "owner",
+                data.path().to_str().unwrap(),
+                Some(provider),
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .id;
+        (data, state, id)
+    }
+
+    #[cfg(unix)]
+    async fn lifecycle_of(
+        manager: &super::super::StructuredSessionManager,
+        id: &str,
+    ) -> (ThreadLifecycle, i64) {
+        let mut attempts = 0;
+        loop {
+            let item = manager
+                .list_inventory("owner")
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|item| item.id == id)
+                .unwrap();
+            attempts += 1;
+            if item.thread_lifecycle.settlement_supported || attempts >= 100 {
+                return (item.thread_lifecycle, item.latest_seq);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    #[cfg(unix)]
+    struct LiveProcess;
+
+    #[cfg(unix)]
+    #[async_trait::async_trait]
+    impl super::super::StructuredProcessController for LiveProcess {
+        async fn send_input(&self, _text: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn send_approval(&self, _approved: bool) -> Result<(), String> {
+            Ok(())
+        }
+        async fn interrupt(&self) -> Result<(), String> {
+            Ok(())
+        }
+        async fn kill(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[cfg(unix)]
+    fn settle(value: bool) -> super::super::StructuredThreadUpdate {
+        super::super::StructuredThreadUpdate {
+            settled: Some(value),
+            ..Default::default()
+        }
+    }
+
+    #[cfg(unix)]
+    fn user_message(provider: &str, seq: i64) -> StructuredSessionEvent {
+        if provider == "codex" {
+            event(
+                json!({"type":"user_message_accepted","ts":seq,"seq":seq,"requestId":format!("r{seq}"),"turnId":format!("t{seq}"),"messageId":format!("m{seq}"),"content":"more"}),
+            )
+        } else {
+            event(
+                json!({"type":"message_completed","ts":seq,"seq":seq,"messageId":format!("m{seq}"),"role":"user","content":"more"}),
+            )
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn quiet_claude_and_codex_threads_settle_and_unsettle() {
+        for provider in ["claude", "codex"] {
+            let (_data, state, id) = native_manager(provider).await;
+            let manager = state.structured_session_manager();
+            let (lifecycle, _) = lifecycle_of(&manager, &id).await;
+            assert!(
+                lifecycle.settlement_supported && lifecycle.can_settle && !lifecycle.settled,
+                "{provider} should be settleable when idle and quiet"
+            );
+            let thread = manager
+                .update_thread("owner", &id, settle(true))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                thread.settlement.map(|saved| saved.queue_fingerprint),
+                Some("non-v4".to_string())
+            );
+            let (lifecycle, seq) = lifecycle_of(&manager, &id).await;
+            assert!(lifecycle.settled && !lifecycle.can_settle, "{provider}");
+            manager
+                .record_event("owner", &id, user_message(provider, seq + 1))
+                .await
+                .unwrap();
+            assert!(
+                !lifecycle_of(&manager, &id).await.0.settled,
+                "{provider} should wake on a new user message"
+            );
+            manager
+                .record_event(
+                    "owner",
+                    &id,
+                    event(json!({"type":"turn_completed","ts":seq+2,"seq":seq+2,"turnId":format!("t{}", seq+1),"status":"completed"})),
+                )
+                .await
+                .unwrap();
+            let (lifecycle, _) = lifecycle_of(&manager, &id).await;
+            assert!(
+                !lifecycle.settled && lifecycle.can_settle,
+                "{provider} should wake on a new user message"
+            );
+            manager
+                .update_thread("owner", &id, settle(true))
+                .await
+                .unwrap();
+            assert!(lifecycle_of(&manager, &id).await.0.settled);
+            let thread = manager
+                .update_thread("owner", &id, settle(false))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(thread.settlement.is_none());
+            assert!(!lifecycle_of(&manager, &id).await.0.settled);
+            manager.shutdown().await.unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn settled_claude_and_codex_threads_wake_for_requests_errors_and_failed_turns() {
+        let wakes = [
+            json!({"type":"approval_required","approvalId":"a","turnId":"turn","toolName":"run_command","toolInput":{},"description":"Review"}),
+            json!({"type":"input_required","prompt":"Answer"}),
+            json!({"type":"error","message":"Failed"}),
+            json!({"type":"turn_completed","turnId":"turn","status":"failed"}),
+        ];
+        for provider in ["claude", "codex"] {
+            for wake in &wakes {
+                let (_data, state, id) = native_manager(provider).await;
+                let manager = state.structured_session_manager();
+                manager
+                    .update_thread("owner", &id, settle(true))
+                    .await
+                    .unwrap();
+                let (lifecycle, seq) = lifecycle_of(&manager, &id).await;
+                assert!(lifecycle.settled);
+                let mut value = wake.clone();
+                value["ts"] = json!(seq + 1);
+                value["seq"] = json!(seq + 1);
+                manager
+                    .record_event("owner", &id, event(value))
+                    .await
+                    .unwrap();
+                assert!(
+                    !lifecycle_of(&manager, &id).await.0.settled,
+                    "{provider} stayed settled after {wake}"
+                );
+                manager.shutdown().await.unwrap();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claude_and_codex_threads_refuse_settlement_while_busy_pending_archived_or_snoozed() {
+        use super::super::StructuredThreadUpdate;
+        for provider in ["claude", "codex"] {
+            let (_data, state, id) = native_manager(provider).await;
+            let manager = state.structured_session_manager();
+            let (_, seq) = lifecycle_of(&manager, &id).await;
+            let session = manager.owned_session("owner", &id).await.unwrap().unwrap();
+            session.state.lock().await.process = Some(std::sync::Arc::new(LiveProcess));
+            let (lifecycle, _) = lifecycle_of(&manager, &id).await;
+            assert!(
+                lifecycle.settlement_supported && !lifecycle.can_settle,
+                "{provider} with a live provider process"
+            );
+            assert!(manager
+                .update_thread("owner", &id, settle(true))
+                .await
+                .is_err());
+            session.state.lock().await.process = None;
+            drop(session);
+            assert!(lifecycle_of(&manager, &id).await.0.can_settle);
+
+            manager
+                .record_event(
+                    "owner",
+                    &id,
+                    event(json!({"type":"turn_started","ts":seq+1,"seq":seq+1,"turnId":"turn"})),
+                )
+                .await
+                .unwrap();
+            let (lifecycle, _) = lifecycle_of(&manager, &id).await;
+            assert!(
+                lifecycle.settlement_supported && !lifecycle.can_settle,
+                "{provider} mid-turn"
+            );
+            assert!(manager
+                .update_thread("owner", &id, settle(true))
+                .await
+                .is_err());
+            manager
+                .record_event(
+                    "owner",
+                    &id,
+                    event(json!({"type":"turn_completed","ts":seq+2,"seq":seq+2,"turnId":"turn","status":"completed"})),
+                )
+                .await
+                .unwrap();
+            assert!(lifecycle_of(&manager, &id).await.0.can_settle);
+
+            manager
+                .record_event("owner", &id, event(json!({"type":"approval_required","ts":seq+3,"seq":seq+3,"approvalId":"a","turnId":"turn","toolName":"run_command","toolInput":{},"description":"Review"})))
+                .await
+                .unwrap();
+            let (lifecycle, _) = lifecycle_of(&manager, &id).await;
+            assert!(
+                !lifecycle.can_settle && lifecycle.requires_attention,
+                "{provider} approval"
+            );
+            assert!(manager
+                .update_thread("owner", &id, settle(true))
+                .await
+                .is_err());
+            manager.shutdown().await.unwrap();
+
+            let (_data, state, id) = native_manager(provider).await;
+            let manager = state.structured_session_manager();
+            manager
+                .update_thread(
+                    "owner",
+                    &id,
+                    StructuredThreadUpdate {
+                        archived: Some(true),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(
+                !lifecycle_of(&manager, &id).await.0.can_settle,
+                "{provider} archived"
+            );
+            assert!(manager
+                .update_thread("owner", &id, settle(true))
+                .await
+                .is_err());
+            manager.shutdown().await.unwrap();
+
+            let (_data, state, id) = native_manager(provider).await;
+            let manager = state.structured_session_manager();
+            manager
+                .update_thread(
+                    "owner",
+                    &id,
+                    StructuredThreadUpdate {
+                        snooze_for_seconds: Some(3600),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(
+                !lifecycle_of(&manager, &id).await.0.can_settle,
+                "{provider} snoozed"
+            );
+            assert!(manager
+                .update_thread("owner", &id, settle(true))
+                .await
+                .is_err());
+            manager.shutdown().await.unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claude_and_codex_threads_with_queued_follow_ups_cannot_settle() {
+        use crate::followup_queue::{Mutation, QueueOperation, QueueScope};
+        use uuid::Uuid;
+        for provider in ["claude", "codex"] {
+            let (data, state, id) = native_manager(provider).await;
+            let manager = state.structured_session_manager();
+            let scope = QueueScope::new_native("owner", data.path(), &id).unwrap();
+            super::super::queue::store(&manager)
+                .mutate(
+                    &scope,
+                    Mutation {
+                        operation_id: Uuid::new_v4(),
+                        expected_queue_revision: 0,
+                        operation: QueueOperation::Enqueue {
+                            item_id: Uuid::new_v4(),
+                            text: "later".into(),
+                            run_when_idle: false,
+                        },
+                    },
+                )
+                .unwrap();
+            let (lifecycle, _) = lifecycle_of(&manager, &id).await;
+            assert!(
+                lifecycle.settlement_supported && !lifecycle.can_settle,
+                "{provider} with a queued follow-up"
+            );
+            assert!(manager
+                .update_thread("owner", &id, settle(true))
+                .await
+                .is_err());
+            manager.shutdown().await.unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn automatic_settlement_never_settles_claude_or_codex_threads() {
+        let data = tempfile::tempdir().unwrap();
+        let state = crate::state::AppState::new_runtime(terminal_v4_core::AppConfig {
+            data_dir: data.path().into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let manager = state.structured_session_manager();
+        let cwd = data.path().to_str().unwrap();
+        let v4 = manager
+            .create_session("owner", cwd, Some("deepseek"), Some("deepseek-chat"), None)
+            .await
+            .unwrap()
+            .id;
+        let mut native = Vec::new();
+        for provider in ["claude", "codex"] {
+            native.push(
+                manager
+                    .create_session("owner", cwd, Some(provider), None, None)
+                    .await
+                    .unwrap()
+                    .id,
+            );
+        }
+        let far_future = super::super::now_ts() + 10_000_000;
+        assert_eq!(
+            manager
+                .auto_settle_idle_at("owner", 1000, far_future)
+                .await
+                .unwrap(),
+            vec![v4]
+        );
+        for item in manager.list_inventory("owner").await.unwrap() {
+            if native.contains(&item.id) {
+                assert!(item.thread_lifecycle.can_settle && !item.thread_lifecycle.settled);
+                let outcome = manager
+                    .update_thread_inner(
+                        "owner",
+                        &item.id,
+                        super::super::StructuredThreadUpdate {
+                            settled: Some(true),
+                            pinned: Some(false),
+                            ..Default::default()
+                        },
+                        None,
+                        Some(&item),
+                    )
+                    .await;
+                assert!(!matches!(outcome, Ok(Some(_))));
+            }
+        }
+        assert!(manager
+            .list_inventory("owner")
+            .await
+            .unwrap()
+            .iter()
+            .filter(|item| native.contains(&item.id))
+            .all(|item| !item.thread_lifecycle.settled));
+        manager.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn only_claude_and_codex_without_a_v4_binding_count_as_native_providers() {
+        assert!(is_native_provider("claude"));
+        assert!(is_native_provider("codex"));
+        assert!(!is_native_provider("deepseek"));
+        assert!(!is_native_provider("terminal"));
     }
 }
