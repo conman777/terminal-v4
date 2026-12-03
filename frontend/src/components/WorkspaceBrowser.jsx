@@ -3,10 +3,21 @@ import { apiFetch } from '../utils/api';
 import { browserAddress, browserPoint } from '../utils/workspaceBrowser';
 import { getBrowserToolDisplayInfo } from '../utils/browserToolPresentation';
 import { useBrowserApprovals } from '../hooks/useBrowserApprovals';
+import { RESERVED_LOCAL_PORTS, localAppOrigin, requestSimplePreview, subscribeBrowserOpenRequests, takeBrowserOpenRequest } from '../utils/browserOpenRequest';
 import './WorkspaceBrowser.css';
 import { PreviewIcon } from './preview/PreviewIcon';
 
 const BASE = '/api/workspace-browser/sessions';
+const PROFILE = '/api/workspace-browser/profile';
+function runningApps(ports) {
+  const own = typeof window === 'undefined' ? '' : window.location.port;
+  const seen = new Set();
+  return (Array.isArray(ports) ? ports : [])
+    .filter(row => Number.isInteger(row?.port) && row.listening !== false && !RESERVED_LOCAL_PORTS.includes(String(row.port)) && String(row.port) !== own)
+    .filter(row => !seen.has(row.port) && seen.add(row.port))
+    .slice(0, 6)
+    .map(row => ({ port: row.port, folder: typeof row.cwd === 'string' ? row.cwd.split(/[\\/]/).filter(Boolean).pop() || '' : '' }));
+}
 function viewportSize(rect) {
   if (!rect || rect.width <= 0 || rect.height <= 0) return null;
   return { width: Math.min(1920, Math.max(320, Math.floor(rect.width))), height: Math.min(1200, Math.max(240, Math.floor(rect.height))) };
@@ -51,6 +62,14 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
   const [resolvedApprovals, setResolvedApprovals] = useState([]);
   const approvals = pendingApprovals.filter(row => !resolvedApprovals.includes(row.id));
   const [deciding, setDeciding] = useState('');
+  const [keepSignIns, setKeepSignIns] = useState(true);
+  const [agentAccess, setAgentAccess] = useState(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [menuBusy, setMenuBusy] = useState('');
+  const [apps, setApps] = useState([]);
+  const [openSignal, setOpenSignal] = useState(0);
+  const menuRef = useRef(null);
+  const resumeAddress = useRef(null);
   const lifecycle = useRef(null), sessionRef = useRef(null), addressRef = useRef(null), surfaceRef = useRef(null), closeRef = useRef(null);
   const queue = useRef(Promise.resolve()), queued = useRef(0), dragging = useRef(false), lastMove = useRef(0);
   const touch = useRef(null), lastPoint = useRef(null);
@@ -65,6 +84,8 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
   const stateRevision = useRef(0), mutationPending = useRef(false);
   const displayedDocument = useRef('');
   const active = state.tabs.find(tab => tab.id === state.activeTabId);
+  const activeUrl = useRef('');
+  activeUrl.current = active?.url || '';
   const frameBinding = useRef(null);
   frameBinding.current = active?.documentId ? { tabId: state.activeTabId, documentId: active.documentId, width: size.width, height: size.height, ...(Number.isSafeInteger(size.revision) ? { revision: size.revision } : {}) } : null;
   const agentHasControl = state.control?.owner === 'agent';
@@ -107,6 +128,10 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
     request(BASE, { method: 'POST', signal: controller.signal }).then(value => {
       if (controller.signal.aborted) return;
       sessionRef.current = value.id; setSession(value.id); apply(value.state);
+      // After an idle shutdown the browser comes back on the page that was open.
+      const resume = resumeAddress.current; resumeAddress.current = null;
+      const opened = value.state.tabs.find(tab => tab.id === value.state.activeTabId);
+      if (resume && (!opened || opened.url === 'about:blank')) send({ type: 'navigate', url: resume }, true);
     }).catch(error => { if (!controller.signal.aborted) setError(error.message); })
       .finally(() => { if (!controller.signal.aborted) setBusy(false); });
     return () => {
@@ -122,11 +147,14 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
 
   useEffect(() => {
     if (!session) return;
-    const controller = new AbortController(); let timer;
+    const controller = new AbortController(); let timer, paused = false;
     async function poll() {
       if (controller.signal.aborted) return;
+      // Nothing is fetched while the page is in the background or the pane is covered.
+      if (document.visibilityState === 'hidden') { paused = true; return; }
       let delay = 180;
-      if (document.visibilityState !== 'hidden') {
+      if (surfaceRef.current?.closest('[inert]')) delay = 1000;
+      else {
         const revision = stateRevision.current, readable = !mutationPending.current;
         try {
           const value = await request(`${BASE}/${session}/frame`, { signal: controller.signal });
@@ -146,13 +174,22 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
             setStreamError('');
           }
         } catch (error) {
+          if (!controller.signal.aborted && error.status === 404 && sessionRef.current === session) {
+            // The server closed an idle browser (sign-ins were saved first); start a new one quietly.
+            const last = activeUrl.current;
+            resumeAddress.current = /^https?:/.test(last || '') ? last : null;
+            setGeneration(value => value + 1);
+            return;
+          }
           if (!controller.signal.aborted && readable && revision === stateRevision.current && !mutationPending.current) { delay = 1000; setStreamError(error.message); }
         }
       }
       timer = setTimeout(poll, delay);
     }
+    const resume = () => { if (paused && document.visibilityState !== 'hidden') { paused = false; poll(); } };
+    document.addEventListener('visibilitychange', resume);
     poll();
-    return () => { controller.abort(); clearTimeout(timer); };
+    return () => { controller.abort(); clearTimeout(timer); document.removeEventListener('visibilitychange', resume); };
   }, [apply, session]);
 
   const send = useCallback((value, navigation = false, onDispatch = null) => {
@@ -280,6 +317,73 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
   useEffect(() => {
     if (!state.dialog && !dragging.current) resizeFence.current?.start();
   }, [state.dialog?.id]);
+  useEffect(() => subscribeBrowserOpenRequests(() => setOpenSignal(value => value + 1)), []);
+  useEffect(() => {
+    if (!session) return;
+    const request = takeBrowserOpenRequest();
+    if (!request?.url) return;
+    if (inputBlocked) { setError('An agent is using the browser. Choose Take control, then open your app again.'); return; }
+    let target;
+    try { target = new URL(request.url); } catch { return; }
+    const same = state.tabs.find(tab => { try { return new URL(tab.url).origin === target.origin; } catch { return false; } });
+    if (same) {
+      if (same.id !== state.activeTabId) void selectTab({ type: 'switchTab', id: same.id });
+      if (target.pathname !== '/' || target.search) send({ type: 'navigate', url: target.href }, true);
+    } else if (!active || active.url === 'about:blank' || state.tabs.length >= 8) send({ type: 'navigate', url: target.href }, true);
+    else void selectTab({ type: 'newTab', url: target.href });
+    // Requests are read once per session or signal; tab state is read as it is now.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, openSignal]);
+  const blankPage = Boolean(session) && (!active || active.url === 'about:blank');
+  useEffect(() => {
+    if (!blankPage) return undefined;
+    const controller = new AbortController();
+    request('/api/preview/active-ports', { signal: controller.signal })
+      .then(value => { if (!controller.signal.aborted) setApps(runningApps(value?.ports)); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [blankPage]);
+  const pageOrigin = localAppOrigin(active?.url);
+  const agentsAllowed = Boolean(pageOrigin && agentAccess?.enabled && agentAccess.allowedOrigins?.includes(pageOrigin));
+  function menuOpened(event) {
+    if (!event.currentTarget.open) { setConfirmClear(false); return; }
+    const signal = lifecycle.current?.signal;
+    request(PROFILE, { signal }).then(value => { if (typeof value?.keepSignIns === 'boolean') setKeepSignIns(value.keepSignIns); }).catch(() => {});
+    request('/api/agent/browser', { signal }).then(value => setAgentAccess({ enabled: value?.enabled === true, allowedOrigins: Array.isArray(value?.allowedOrigins) ? value.allowedOrigins : [] })).catch(() => {});
+  }
+  function closeMenu() { if (menuRef.current) menuRef.current.open = false; setConfirmClear(false); }
+  async function menuAction(name, run) {
+    setMenuBusy(name);
+    try { await run(); setError(''); }
+    catch (error) { if (!lifecycle.current?.signal.aborted) setError(error.message); }
+    finally { setMenuBusy(''); }
+  }
+  function toggleSignIns() {
+    const next = !keepSignIns;
+    return menuAction('keep', async () => {
+      const value = await request(PROFILE, { method: 'PUT', body: { keepSignIns: next }, signal: lifecycle.current.signal });
+      setKeepSignIns(value?.keepSignIns ?? next);
+    });
+  }
+  function clearBrowsingData() {
+    if (!confirmClear) { setConfirmClear(true); return; }
+    const id = sessionRef.current;
+    void menuAction('clear', async () => {
+      await changeState(`${PROFILE}/clear`, { method: 'POST', signal: lifecycle.current.signal }, id);
+      closeMenu();
+    });
+  }
+  function letAgentsUsePage() {
+    if (!pageOrigin) return;
+    void menuAction('agents', async () => {
+      const value = await request('/api/agent/browser/local-origins', { method: 'POST', body: { origin: pageOrigin }, signal: lifecycle.current.signal });
+      setAgentAccess({ enabled: value?.enabled === true, allowedOrigins: Array.isArray(value?.allowedOrigins) ? value.allowedOrigins : [] });
+    });
+  }
+  function openSimplePreview() {
+    closeMenu();
+    requestSimplePreview(active?.url && active.url !== 'about:blank' ? active.url : null);
+  }
   function navigate(event) {
     event.preventDefault();
     if (inputBlocked) return;
@@ -418,9 +522,30 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
     <header className="workspace-browser-heading"><span className="workspace-browser-title">Browser</span>
     <span className="workspace-browser-ownership" role="status" title={agentHasControl ? `${state.control.label || 'An agent'} is controlling the browser` : undefined}>{agentHasControl ? `${state.control.label || 'Agent'} has control` : takeoverPending ? 'Takeover pending' : state.control?.owner === 'human' ? 'You have control' : <span className="workspace-browser-sr-only">Shared browser ready</span>}</span>
     <button type="button" className="workspace-browser-typing-toggle" aria-label={typingOpen ? 'Hide typing controls' : 'Show typing controls'} aria-expanded={typingOpen} aria-controls={typingId} onClick={() => setTypingOpen(value => !value)}>Typing</button>
-    <details className="workspace-browser-actions" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); } }} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}>
+    <details ref={menuRef} className="workspace-browser-actions" onToggle={menuOpened} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); } }} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}>
       <summary title="Browser actions"><span aria-hidden="true">⋯</span><span className="workspace-browser-sr-only">Browser actions</span></summary>
-      <div className="workspace-browser-menu"><button type="button" disabled={!session || busy} onClick={end} title="Clear this browser session and its sign-ins">Reset</button><p>Clears all tabs and sign-ins in this shared browser.</p></div>
+      <div className="workspace-browser-menu">
+        {pageOrigin && <button type="button" className="workspace-browser-menu-item" disabled={agentsAllowed || menuBusy === 'agents' || !agentAccess} onClick={letAgentsUsePage}>
+          <span>{agentsAllowed ? 'Agents can use this page' : 'Let agents use this page'}</span>
+          <small>{agentsAllowed ? `${pageOrigin.replace(/^https?:\/\//, '')} is allowed. Agents still ask before each action.` : `Allows ${pageOrigin.replace(/^https?:\/\//, '')} only. Agents still ask before each action.`}</small>
+        </button>}
+        <button type="button" className="workspace-browser-menu-item" aria-pressed={keepSignIns} disabled={menuBusy === 'keep'} onClick={toggleSignIns}>
+          <span><span className="workspace-browser-check" aria-hidden="true">{keepSignIns ? '✓' : ''}</span>Keep sign-ins</span>
+          <small>Stay signed in after the browser restarts.</small>
+        </button>
+        <button type="button" className={`workspace-browser-menu-item${confirmClear ? ' danger' : ''}`} disabled={inputBlocked || menuBusy === 'clear'} onClick={clearBrowsingData}>
+          <span>{confirmClear ? 'Tap again to sign out everywhere' : 'Clear browsing data'}</span>
+          {!confirmClear && <small>Signs you out of every site here.</small>}
+        </button>
+        <button type="button" className="workspace-browser-menu-item" onClick={openSimplePreview}>
+          <span>Simple preview</span>
+          <small>The older in-page view, for quick looks.</small>
+        </button>
+        <button type="button" className="workspace-browser-menu-item" disabled={!session || busy} onClick={() => { closeMenu(); end(); }}>
+          <span>Restart browser</span>
+          <small>Closes all tabs. {keepSignIns ? 'Sign-ins are kept.' : 'Sign-ins are not kept.'}</small>
+        </button>
+      </div>
     </details>
     {onToggleExpanded && <button type="button" className="workspace-browser-icon" onClick={onToggleExpanded} aria-label={isExpanded ? 'Restore browser pane' : 'Expand browser pane'} title={isExpanded ? 'Restore browser pane' : 'Expand browser pane'}><PreviewIcon name={isExpanded ? 'restore' : 'expand'} /></button>}
     <button ref={closeRef} type="button" className="workspace-browser-icon" onClick={onClose} aria-label="Close browser pane" title="Close browser pane"><PreviewIcon name="close" /></button></header>
@@ -463,7 +588,10 @@ export default function WorkspaceBrowser({ onClose, isExpanded = false, onToggle
       onPointerMove={event => { if (dragging.current && Date.now() - lastMove.current > 60) { lastMove.current = Date.now(); point(event, 'move'); } }}
       onContextMenu={event => event.preventDefault()}
       onWheel={event => { if (!inputBlocked && surfaceReady()) { const scrollId = continuationIdentity(scrollSequence); send({ type: 'wheel', deltaX: Math.max(-2000, Math.min(2000, event.deltaX)), deltaY: Math.max(-2000, Math.min(2000, event.deltaY)), ...(scrollId ? { scrollId } : {}) }); } }}>
-      {image && active?.url !== 'about:blank' ? <img src={image} alt="Live browser page" data-view-revision={size.revision} data-view-document={active?.documentId} data-view-tab={state.activeTabId} draggable={false} /> : <div className="workspace-browser-start"><h2>{needsAttention ? 'Browser unavailable' : !session ? 'Opening browser…' : resizing ? 'Resizing browser…' : waitingForPage ? 'Loading page…' : 'Where do you want to go?'}</h2><p role={resizing ? 'status' : undefined}>{needsAttention ? 'Review the message above, then try again.' : !session ? 'Your tabs will appear here shortly.' : resizing ? 'Page input will be available when the updated view is ready.' : waitingForPage ? 'Your page will appear here shortly.' : 'Search or enter an address above. Your tabs stay open when you close this pane.'}</p></div>}
+      {blankPage && !needsAttention && !resizing && !busy && apps.length > 0 && !(image && active?.url !== 'about:blank') ? <div className="workspace-browser-start"><h2>Open an app running on this computer</h2>
+        <div className="workspace-browser-apps">{apps.map(app => <button type="button" key={app.port} disabled={inputBlocked} onPointerDown={event => event.stopPropagation()} onPointerUp={event => event.stopPropagation()} onClick={() => send({ type: 'navigate', url: `http://localhost:${app.port}/` }, true)}><span>localhost:{app.port}</span>{app.folder && <small>{app.folder}</small>}</button>)}</div>
+        <p>Or enter an address above. Your tabs stay open when you close this pane.</p></div>
+      : image && active?.url !== 'about:blank' ? <img src={image} alt="Live browser page" data-view-revision={size.revision} data-view-document={active?.documentId} data-view-tab={state.activeTabId} draggable={false} /> : <div className="workspace-browser-start"><h2>{needsAttention ? 'Browser unavailable' : !session ? 'Opening browser…' : resizing ? 'Resizing browser…' : waitingForPage ? 'Loading page…' : 'Where do you want to go?'}</h2><p role={resizing ? 'status' : undefined}>{needsAttention ? 'Review the message above, then try again.' : !session ? 'Your tabs will appear here shortly.' : resizing ? 'Page input will be available when the updated view is ready.' : waitingForPage ? 'Your page will appear here shortly.' : 'Search or enter an address above. Your tabs stay open when you close this pane.'}</p></div>}
     </div>
     <form id={typingId} hidden={!typingOpen} className="workspace-browser-input" onSubmit={typeText}>
       <input aria-label="Type into browser page" placeholder="Type into the selected page field" value={text} onChange={event => setText(event.target.value)} disabled={!session || inputBlocked || resizing} />

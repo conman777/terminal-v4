@@ -3,6 +3,7 @@ import { KatexMath } from './KatexMath';
 import { MermaidFlowchart, parseFlowchart } from './MermaidFlowchart';
 import { MermaidSequence, parseSequence } from './MermaidSequence';
 import { projectFileReference } from '../utils/projectFileReference';
+import { localAppAddress, opensInBrowser, requestBrowserOpen } from '../utils/browserOpenRequest';
 import './LightweightMarkdown.css';
 
 const LINK_RE = /(`+)|\[([^\]]+)\]\(|\*\*([^*]+)\*\*|(https?:\/\/)|(?<![\\$])\$(?!\$)/g;
@@ -15,6 +16,15 @@ const DETAILS_RE = /^<details(?:[ \t]+(open)(?:[ \t]*=[ \t]*(?:"[^"]*"|'[^']*'|[
 const INLINE_DETAILS_RE = /^<details(?:[ \t]+(open)(?:[ \t]*=[ \t]*(?:"[^"]*"|'[^']*'|[^\s>]+))?)?[ \t]*>[ \t]*<summary>(.*?)<\/summary>(.*?)<\/details>[ \t]*$/i;
 const SUMMARY_RE = /^<summary>(.*?)<\/summary>[ \t]*$/i;
 const safeUrl = href => SAFE_URL_RE.test(href) || /^\/(?![\\/])/.test(href);
+// Links to an app on this computer open in the Browser panel, where localhost is reachable.
+function openLocalApp(event, href) {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const local = localAppAddress(href);
+  if (!local || !opensInBrowser(local)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  requestBrowserOpen(local);
+}
 
 function mathSpan(text, start) {
   if (/\s/.test(text[start + 1] || '') || !text[start + 1]) return null;
@@ -96,7 +106,7 @@ function renderInline(text, linkClassName, fileOptions) {
             ? <button key={match.index} type="button" className="md-file-link" aria-label={`Open ${match[2]} at line ${file.line}`} onClick={event => { event.stopPropagation(); fileOptions.onFileClick(file); }}>{match[2]}</button>
             : <span key={match.index}>{match[2]}</span>
           : safeUrl(href)
-          ? <a key={match.index} href={href} target="_blank" rel="noopener noreferrer" className={linkClassName}>{match[2] || href}</a>
+          ? <a key={match.index} href={href} target="_blank" rel="noopener noreferrer" className={linkClassName} onClick={event => openLocalApp(event, href)}>{match[2] || href}</a>
           : <span key={match.index}>{match[2] || href}</span>);
         if (suffix) parts.push(suffix);
         end = destination.end;

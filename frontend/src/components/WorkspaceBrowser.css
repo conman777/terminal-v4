@@ -161,6 +161,101 @@
   text-align: left;
 }
 
+.workspace-browser-menu {
+  width: min(280px, calc(100vw - 32px));
+  box-sizing: border-box;
+}
+
+.workspace-browser-menu .workspace-browser-menu-item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font-weight: 400;
+}
+
+.workspace-browser-menu .workspace-browser-menu-item + .workspace-browser-menu-item {
+  margin-top: 1px;
+}
+
+.workspace-browser-menu .workspace-browser-menu-item:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.workspace-browser-menu-item > span {
+  display: flex;
+  align-items: center;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.workspace-browser-menu-item > small {
+  padding-left: 20px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: normal;
+}
+
+.workspace-browser-menu-item:not([aria-pressed]) > span {
+  padding-left: 20px;
+}
+
+.workspace-browser-menu-item.danger > span {
+  color: var(--error);
+}
+
+.workspace-browser-menu-item:disabled > span {
+  color: var(--text-secondary);
+}
+
+.workspace-browser-check {
+  display: inline-flex;
+  width: 20px;
+  flex-shrink: 0;
+}
+
+.workspace-browser-apps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(320px, 100%);
+}
+
+.workspace-browser-apps button {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 500;
+  text-align: left;
+}
+
+.workspace-browser-apps button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.workspace-browser-apps small {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .workspace-browser-menu p {
   margin: 4px 7px;
   color: var(--text-secondary);

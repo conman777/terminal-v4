@@ -813,3 +813,109 @@ test('RPC IDs survive modal evaluation, late completions, errors and the embedde
   await new Promise(resolve => setTimeout(resolve, 700));
   assert.deepEqual(responses.map(value => value.id), [0, 11, 12, 13, 14, 15, 16, 1601, 1602, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]);
 });
+
+test('kept sign-ins survive a browser restart, stay private and clear completely', async t => {
+  const server = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html');
+    if (req.url === '/login') res.setHeader('Set-Cookie', 'sid=synthetic-session; Path=/; HttpOnly; SameSite=Lax');
+    const signedIn = req.url === '/login' || /(?:^|;\s*)sid=synthetic-session/.test(req.headers.cookie || '');
+    res.end(`<title>cookie:${signedIn ? 'yes' : 'no'}</title><script>${req.url === '/login' ? "localStorage.setItem('k','kept');" : ''}document.title += ' storage:' + (localStorage.getItem('k') || 'none');</script>`);
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const profileDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'v4-browser-profile-'));
+  fs.chmodSync(profileDir, 0o700);
+  t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+  const stateFile = path.join(profileDir, 'state.json');
+  const titleOf = value => value.tabs.find(tab => tab.id === value.activeTabId).title;
+
+  const first = await createBrowser({ profileDir });
+  t.after(() => first.close().catch(() => {}));
+  assert.equal(titleOf(await first.command({ type: 'navigate', url: base + '/login', human: true })), 'cookie:yes storage:kept');
+  const before = first.metadata();
+  await first.saveSignIns();
+  assert.deepEqual(first.metadata(), before, 'saving sign-ins must not open, close or switch tabs');
+  assert.equal(fs.statSync(stateFile).mode & 0o777, 0o600);
+  await first.close();
+  assert.deepEqual(fs.readdirSync(profileDir), ['state.json'], 'atomic writes leave no temporary files');
+
+  const second = await createBrowser({ profileDir });
+  t.after(() => second.close().catch(() => {}));
+  assert.equal(titleOf(await second.command({ type: 'navigate', url: base + '/', human: true })), 'cookie:yes storage:kept');
+  const resized = await second.recreateContext({ width: 390, height: 844 });
+  assert.equal(resized, undefined);
+  const afterRecreate = await second.command({ type: 'reload', human: true });
+  assert.equal(titleOf(afterRecreate), 'cookie:yes storage:kept', 're-creating the context keeps sign-ins');
+  assert.equal(afterRecreate.tabs.length, 1);
+  const cleared = await second.command({ type: 'clearData', human: true });
+  assert.ok(!JSON.stringify(cleared).includes('synthetic-session'), 'browser output never carries saved state');
+  assert.equal(fs.existsSync(stateFile), false);
+  assert.equal(cleared.tabs.length, 1);
+  assert.equal(cleared.tabs[0].url, base + '/', 'clearing data reopens the same pages');
+  assert.equal(titleOf(cleared), 'cookie:no storage:none');
+  await assert.rejects(second.command({ type: 'clearData' }), /human control/);
+  await second.command({ type: 'persistence', keep: false });
+  await second.command({ type: 'navigate', url: base + '/login', human: true });
+  await second.close();
+  assert.equal(fs.existsSync(stateFile), false, 'sign-ins are not saved while Keep sign-ins is off');
+});
+
+test('unreadable saved state starts a fresh browser and is discarded', async t => {
+  const profileDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'v4-browser-profile-'));
+  t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(profileDir, 'state.json'), '{"cookies":', { mode: 0o600 });
+  const session = await createBrowser({ profileDir, keepSignIns: true });
+  t.after(() => session.close().catch(() => {}));
+  assert.equal((await session.command({ type: 'state' })).tabs.length, 1);
+  assert.equal(fs.existsSync(path.join(profileDir, 'state.json')), false);
+});
+
+test('an explicit save request writes sign-ins even while a dialog is open', async t => {
+  const server = http.createServer((req, res) => { res.setHeader('Content-Type', 'text/html'); res.setHeader('Set-Cookie', 'sid=dialog-session; Path=/'); res.end('<title>dialog</title><button onclick="alert(1)" style="position:absolute;left:0;top:0;width:200px;height:60px">Alert</button>'); });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const profileDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'v4-browser-profile-'));
+  t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+  const session = await createBrowser({ profileDir });
+  t.after(() => session.close().catch(() => {}));
+  await session.command({ type: 'navigate', url: `http://127.0.0.1:${server.address().port}/`, human: true });
+  await session.command({ type: 'pointer', action: 'down', x: 20, y: 20, human: true });
+  const opened = await session.command({ type: 'pointer', action: 'up', x: 20, y: 20, human: true });
+  assert.ok(opened.dialog, 'fixture alert is pending');
+  assert.deepEqual(await session.command({ type: 'saveSignIns' }), { saved: true });
+  assert.ok(JSON.parse(fs.readFileSync(path.join(profileDir, 'state.json'), 'utf8')).cookies.some(cookie => cookie.name === 'sid'));
+});
+
+test('sign-ins for sites without an open tab are saved without opening tabs, even with eight tabs open', async t => {
+  const site = () => http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html');
+    if (req.url === '/login') res.setHeader('Set-Cookie', 'sid=offscreen; Path=/');
+    const signedIn = req.url === '/login' || /sid=offscreen/.test(req.headers.cookie || '');
+    res.end(`<title>cookie:${signedIn ? 'yes' : 'no'}</title><script>${req.url === '/login' ? "localStorage.setItem('k','offscreen');" : ''}document.title += ' storage:' + (localStorage.getItem('k') || 'none');</script>`);
+  });
+  const first = site(), second = site();
+  for (const server of [first, second]) { server.listen(0, '127.0.0.1'); await once(server, 'listening'); t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); })); }
+  const a = `http://127.0.0.1:${first.address().port}`, b = `http://127.0.0.1:${second.address().port}`;
+  const profileDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'v4-browser-profile-'));
+  t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+  const titleOf = value => value.tabs.find(tab => tab.id === value.activeTabId).title;
+
+  const session = await createBrowser({ profileDir });
+  t.after(() => session.close().catch(() => {}));
+  await session.command({ type: 'navigate', url: a + '/login', human: true });
+  await session.command({ type: 'navigate', url: b + '/', human: true });
+  let before = session.metadata();
+  await session.saveSignIns();
+  assert.deepEqual(session.metadata(), before, 'saving an origin with no open tab must not open one');
+  for (let index = 1; index < 8; index++) await session.command({ type: 'newTab', url: `${b}/?tab=${index}`, human: true });
+  before = session.metadata();
+  assert.equal(before.tabs.length, 8);
+  await session.saveSignIns();
+  assert.deepEqual(session.metadata(), before, 'saving with eight tabs open keeps all eight');
+  await session.close();
+
+  const restarted = await createBrowser({ profileDir });
+  t.after(() => restarted.close().catch(() => {}));
+  assert.equal(titleOf(await restarted.command({ type: 'navigate', url: a + '/', human: true })), 'cookie:yes storage:offscreen');
+});

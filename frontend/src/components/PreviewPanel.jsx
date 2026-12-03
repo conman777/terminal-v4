@@ -21,6 +21,7 @@ import { normalizePreviewElement } from '../utils/previewElement';
 import { getSessionDisplayInfo } from '../utils/sessionDisplay';
 import { getPreferredSessionTopic } from '../utils/sessionTopic';
 import { buildTerminalAttachmentPrefix } from '../utils/mobileTerminalInput';
+import { opensInBrowser, requestBrowserOpen } from '../utils/browserOpenRequest';
 
 // Format timestamp for log display
 function formatTime(timestamp) {
@@ -3922,6 +3923,7 @@ export function PreviewPanel({ url, onClose, onUrlChange, projectInfo, onStartPr
                             const detectedUrl = `http://localhost:${firstPort}`;
                             setInputUrl(detectedUrl);
                             onUrlChange?.(detectedUrl);
+                            if (opensInBrowser(detectedUrl)) requestBrowserOpen(detectedUrl);
                           }}
                         >
                           Open Active Port

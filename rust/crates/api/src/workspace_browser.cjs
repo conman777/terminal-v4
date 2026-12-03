@@ -6,6 +6,9 @@ const http = require('node:http');
 const net = require('node:net');
 const MAX_CAPTURE_BYTES = 5_500_000;
 const MAX_RESPONSE_BYTES = 8_000_000;
+const MAX_SAVED_STATE_BYTES = 16_000_000;
+const SAVE_DELAY_MS = 4000;
+const CONTEXT_OPTION_KEYS = ['width', 'height', 'deviceScaleFactor', 'isMobile', 'hasTouch', 'userAgent'];
 
 function browserUrl(value) {
   if (typeof value !== 'string' || value.length > 8192) throw new Error('Enter an HTTP or HTTPS address.');
@@ -56,6 +59,47 @@ function browserKey(value) {
   return { key, code, windowsVirtualKeyCode: virtualKey, modifiers, text };
 }
 
+// Sign-ins are kept as Playwright storage state in a private file that only this
+// worker reads or writes. Its contents never travel over stdout or into errors.
+function readSavedState(file) {
+  if (!file) return undefined;
+  try {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.size > MAX_SAVED_STATE_BYTES) throw new Error('invalid');
+    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!value || !Array.isArray(value.cookies) || !Array.isArray(value.origins)) throw new Error('invalid');
+    return value;
+  } catch (error) {
+    if (error?.code !== 'ENOENT') removeSavedState(file);
+    return undefined;
+  }
+}
+
+function removeSavedState(file) {
+  if (file) try { fs.rmSync(file, { force: true }); } catch {}
+}
+
+function writeSavedState(file, text) {
+  const temporary = path.join(path.dirname(file), `.state-${randomUUID()}.tmp`);
+  const handle = fs.openSync(temporary, 'wx', 0o600);
+  try {
+    fs.writeSync(handle, text);
+    fs.fsyncSync(handle);
+  } finally { fs.closeSync(handle); }
+  try { fs.renameSync(temporary, file); }
+  catch (error) { fs.rmSync(temporary, { force: true }); throw error; }
+}
+
+function contextSettings(value = {}) {
+  const settings = {};
+  for (const key of CONTEXT_OPTION_KEYS) if (value[key] !== undefined) settings[key] = value[key];
+  viewport(settings.width ?? 1280, settings.height ?? 800);
+  if (settings.deviceScaleFactor !== undefined && !(Number.isFinite(settings.deviceScaleFactor) && settings.deviceScaleFactor >= 1 && settings.deviceScaleFactor <= 4)) throw new Error('Invalid browser device scale.');
+  for (const key of ['isMobile', 'hasTouch']) if (settings[key] !== undefined && typeof settings[key] !== 'boolean') throw new Error('Invalid browser device setting.');
+  if (settings.userAgent !== undefined && (typeof settings.userAgent !== 'string' || settings.userAgent.length > 512)) throw new Error('Invalid browser user agent.');
+  return settings;
+}
+
 async function createBrowser(options = {}) {
   const runtimeRoot = fs.realpathSync(process.env.TERMINAL_V4_BROWSER_RUNTIME_DIR || path.resolve(__dirname, '../../../../.runtime/browser'));
   const manifest = JSON.parse(fs.readFileSync(path.join(runtimeRoot, 'runtime.json'), 'utf8'));
@@ -78,10 +122,12 @@ async function createBrowser(options = {}) {
   let browser;
   try { browser = await chromium.launch({ headless: true, chromiumSandbox: true, executablePath, proxy: proxy.config }); }
   catch (error) { await proxy.close(); throw error; }
-  const context = await browser.newContext({ viewport: viewport(options.width || 1280, options.height || 800), acceptDownloads: false, serviceWorkers: 'block' });
-  context.setDefaultTimeout(10000);
-  context.setDefaultNavigationTimeout(20000);
   const tabs = new Map(), dialogs = new Map();
+  const stateFile = options.profileDir ? path.join(options.profileDir, 'state.json') : null;
+  const serialize = typeof options.serialize === 'function' ? options.serialize : run => run();
+  let keepSignIns = Boolean(stateFile && options.keepSignIns !== false);
+  let settings = contextSettings({ width: options.width, height: options.height });
+  let context, contextGeneration = 0, saveTimer = null, saving = Promise.resolve(), stateEpoch = 0, lastSaved = null;
   const modalListeners = new Set();
   async function policyFor(page) {
     if (policies.has(page)) return policies.get(page);
@@ -91,23 +137,6 @@ async function createBrowser(options = {}) {
     policies.set(page, policy);
     return policy;
   }
-  await context.route('**/*', async route => {
-    try {
-      const request = route.request();
-      if (request.serviceWorker()) { await route.abort('blockedbyclient'); return; }
-      let page;
-      try { page = request.frame().page(); } catch {}
-      // Initial popup requests can precede their Page. In that gap, require the
-      // intersection of installed scopes, which is at least as strict as its opener.
-      const permittedRequest = page ? networkAllowed(request.url(), await policyFor(page)) : sessionNetworkAllowed(request.url());
-      if (!permittedRequest) await route.abort('blockedbyclient');
-      else await route.continue();
-    } catch { await route.abort('blockedbyclient').catch(() => {}); }
-  });
-  await context.routeWebSocket('**/*', route => {
-    if (!sessionNetworkAllowed(route.url())) void route.close({ code: 1008, reason: 'Browser origin is not allowed.' }).catch(() => {});
-    else route.connectToServer();
-  });
   async function installPolicy(page, policy) {
     policies.set(page, policy);
     proxy.resetConnections();
@@ -163,11 +192,13 @@ async function createBrowser(options = {}) {
     });
     // A browser tab may navigate to websites, but never to host files or browser internals.
     page.on('framenavigated', frame => {
-      if (frame === page.mainFrame() && !/^(https?:|about:blank$)/.test(frame.url())) void page.close().catch(() => {});
+      if (frame !== page.mainFrame()) return;
+      if (!/^(https?:|about:blank$)/.test(frame.url())) void page.close().catch(() => {});
+      else scheduleSave();
     });
     const setup = (async () => {
       await inheritance;
-      const cdp = await context.newCDPSession(page);
+      const cdp = await page.context().newCDPSession(page);
       const world = { cdp, id: null, mainId: null, frameId: null };
       worlds.set(page, world);
       cdp.on('Page.frameNavigated', ({ frame }) => {
@@ -193,11 +224,101 @@ async function createBrowser(options = {}) {
     ready.set(page, setup);
     void setup.catch(() => page.close().catch(() => {}));
   }
-  context.on('page', attach);
+  async function openContext(storageState) {
+    const base = { viewport: viewport(settings.width ?? 1280, settings.height ?? 800), acceptDownloads: false, serviceWorkers: 'block' };
+    for (const key of ['deviceScaleFactor', 'isMobile', 'hasTouch', 'userAgent']) if (settings[key] !== undefined) base[key] = settings[key];
+    let created;
+    try { created = await browser.newContext(storageState ? { ...base, storageState } : base); }
+    catch (error) {
+      if (!storageState) throw error;
+      removeSavedState(stateFile);
+      created = await browser.newContext(base);
+    }
+    created.setDefaultTimeout(10000);
+    created.setDefaultNavigationTimeout(20000);
+    await created.route('**/*', async route => {
+      try {
+        const request = route.request();
+        if (request.serviceWorker()) { await route.abort('blockedbyclient'); return; }
+        let page;
+        try { page = request.frame().page(); } catch {}
+        // Initial popup requests can precede their Page. In that gap, require the
+        // intersection of installed scopes, which is at least as strict as its opener.
+        const permittedRequest = page ? networkAllowed(request.url(), await policyFor(page)) : sessionNetworkAllowed(request.url());
+        if (!permittedRequest) await route.abort('blockedbyclient');
+        else await route.continue();
+      } catch { await route.abort('blockedbyclient').catch(() => {}); }
+    });
+    await created.routeWebSocket('**/*', route => {
+      if (!sessionNetworkAllowed(route.url())) void route.close({ code: 1008, reason: 'Browser origin is not allowed.' }).catch(() => {});
+      else route.connectToServer();
+    });
+    created.on('response', response => {
+      if (!keepSignIns || !['document', 'fetch', 'xhr'].includes(response.request().resourceType())) return;
+      void response.headerValue('set-cookie').then(value => { if (value) scheduleSave(); }).catch(() => {});
+    });
+    created.on('page', attach);
+    context = created;
+    contextGeneration++;
+  }
   async function newPage() { const page = await context.newPage(); await ready.get(page); return page; }
+  function scheduleSave() {
+    if (!keepSignIns || closing || saveTimer) return;
+    saveTimer = setTimeout(() => { saveTimer = null; void serialize(() => saveSignIns()).catch(() => {}); }, SAVE_DELAY_MS);
+    saveTimer.unref?.();
+  }
+  function saveSignIns(force = false) {
+    const run = saving.then(async () => {
+      if (!keepSignIns || !context || (!force && (closing || dialogs.size || heldPointer))) { if (!force && keepSignIns && !closing) scheduleSave(); return; }
+      const epoch = stateEpoch, generation = contextGeneration, current = context;
+      let text = JSON.stringify(await timed(current.storageState({ indexedDB: true }), 5000));
+      if (Buffer.byteLength(text) > MAX_SAVED_STATE_BYTES) text = JSON.stringify(await timed(current.storageState(), 5000));
+      if (Buffer.byteLength(text) > MAX_SAVED_STATE_BYTES || !keepSignIns || epoch !== stateEpoch || generation !== contextGeneration || text === lastSaved) return;
+      writeSavedState(stateFile, text);
+      lastSaved = text;
+    });
+    saving = run.catch(() => {});
+    return run;
+  }
+  async function forgetSavedSignIns() {
+    stateEpoch++;
+    clearTimeout(saveTimer); saveTimer = null;
+    await saving;
+    lastSaved = null;
+    removeSavedState(stateFile);
+  }
+  // Re-creating the context keeps sign-ins (unless storageState is null) and reopens
+  // the current tabs. Device emulation needs this because it is fixed per context.
+  async function recreateContext(next = {}, { storageState } = {}) {
+    await cancelPointer();
+    const nextSettings = contextSettings({ ...settings, ...next });
+    clearTimeout(saveTimer); saveTimer = null;
+    await saving;
+    const urls = [...tabs.values()].map(page => page.url()).filter(url => /^https?:/.test(url));
+    const activeIndex = Math.max(0, [...tabs.keys()].indexOf(active));
+    // If the live capture fails, fall back to the last saved file rather than starting
+    // empty and overwriting it. Only an explicit null starts without sign-ins.
+    const carried = storageState === null ? undefined
+      : storageState || await timed(context.storageState({ indexedDB: true }), 5000).catch(() => (keepSignIns ? readSavedState(stateFile) : undefined));
+    const previous = context;
+    previous.off('page', attach);
+    stateEpoch++;
+    await previous.close().catch(() => {});
+    tabs.clear(); dialogs.clear(); active = undefined;
+    settings = nextSettings;
+    await openContext(carried);
+    for (const url of urls.slice(0, 8)) {
+      const page = await newPage();
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 10000 }).catch(() => {});
+    }
+    if (!tabs.size) await newPage();
+    active = [...tabs.keys()][Math.min(activeIndex, tabs.size - 1)];
+    if (keepSignIns) scheduleSave();
+  }
+  await openContext(keepSignIns ? readSavedState(stateFile) : undefined);
   await newPage();
   function metadata() {
-    return { activeTabId: active || null, tabs: [...tabs].map(([id, page]) => ({ id, documentId: documents.get(page), viewRevision: viewRevisions.get(page), url: page.url().slice(0, 8192) })), keyboardRelease: keyboardRelease?.status || null };
+    return { activeTabId: active || null, tabs: [...tabs].map(([id, page]) => ({ id, documentId: documents.get(page), viewRevision: viewRevisions.get(page), url: page.url().slice(0, 8192) })), keyboardRelease: keyboardRelease?.status || null, keepsSignIns: keepSignIns };
   }
   function target(tabId = active) {
     const page = tabs.get(tabId);
@@ -422,6 +543,21 @@ async function createBrowser(options = {}) {
     if (input.human === true && humanMutation) {
       // Human control is session-wide; reads and layout never release agent scope.
       for (const owned of tabs.values()) policies.set(owned, null);
+      if (input.type !== 'wheel' && !(input.type === 'pointer' && input.action === 'down')) scheduleSave();
+    }
+    if (input.type === 'saveSignIns') { await saveSignIns(true).catch(() => {}); return { saved: keepSignIns }; }
+    if (input.type === 'persistence') {
+      if (typeof input.keep !== 'boolean') throw new Error('Choose whether to keep sign-ins.');
+      if (input.keep && !stateFile) throw new Error('Sign-ins cannot be kept for this browser.');
+      if (!input.keep) { keepSignIns = false; await forgetSavedSignIns(); }
+      else { keepSignIns = true; scheduleSave(); }
+      return state();
+    }
+    if (input.type === 'clearData') {
+      if (input.human !== true) throw new Error('Explicit human control is required to clear browsing data.');
+      await forgetSavedSignIns();
+      await recreateContext({}, { storageState: null });
+      return state();
     }
     if (input.type === 'newTab') {
       if (tabs.size >= 8) throw new Error('Close a tab before opening another (maximum eight).');
@@ -535,9 +671,9 @@ async function createBrowser(options = {}) {
     return state();
   }
   async function command(input) {
-    if (keyboardRelease && !['state', 'target', 'frame', 'dialog', 'control', 'releaseAgent', 'closeTab'].includes(input?.type)
+    if (keyboardRelease && !['state', 'target', 'frame', 'dialog', 'control', 'releaseAgent', 'closeTab', 'persistence', 'saveSignIns'].includes(input?.type)
       && !(input?.type === 'agent' && input.name === 'browser_close')) throw new Error('Keyboard release is pending or unconfirmed. Dismiss the dialog or close the browser before further input.');
-    if (dialogs.size && !['state', 'target', 'frame', 'dialog', 'releaseAgent', 'control'].includes(input?.type)) throw new Error('Dismiss the browser dialog before continuing.');
+    if (dialogs.size && !['state', 'target', 'frame', 'dialog', 'releaseAgent', 'control', 'persistence', 'saveSignIns'].includes(input?.type)) throw new Error('Dismiss the browser dialog before continuing.');
     if (input?.type === 'dialog') return dispatch(input);
     let interrupt;
     const operation = { active: true };
@@ -552,7 +688,15 @@ async function createBrowser(options = {}) {
     }
     finally { operation.active = false; modalListeners.delete(interrupt); }
   }
-  return { command, metadata, close: async () => { closing = true; try { await browser.close(); } finally { await proxy.close(); } }, browser, runtimeRoot, executablePath };
+  async function close() {
+    clearTimeout(saveTimer); saveTimer = null;
+    try { if (keepSignIns && !closing) await timed(saveSignIns(true), 2000).catch(() => {}); }
+    finally {
+      closing = true;
+      try { await browser.close(); } finally { await proxy.close(); }
+    }
+  }
+  return { command, metadata, close, recreateContext, saveSignIns: () => saveSignIns(true), browser, runtimeRoot, executablePath };
 }
 
 async function captureImage(page, options, verify = () => {}) {
@@ -666,13 +810,15 @@ function writeResponse(response) {
   process.stdout.write(line + '\n');
 }
 async function runMain() {
-  const session = await createBrowser();
+  let pending = Promise.resolve();
+  const serialize = run => { const result = pending.then(run, run); pending = result.catch(() => {}); return result; };
+  const profileDir = process.env.TERMINAL_V4_BROWSER_PROFILE_DIR || null;
+  const session = await createBrowser({ profileDir, keepSignIns: process.env.TERMINAL_V4_BROWSER_KEEP_SIGNINS !== '0', serialize });
   const initial = await session.command({ type: 'state' });
   writeResponse({ id: 0, ok: true, value: initial, state: initial });
-  let pending = Promise.resolve();
   const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   input.on('line', line => {
-    pending = pending.then(async () => {
+    void serialize(async () => {
       let id = null;
       try {
         const envelope = JSON.parse(line);

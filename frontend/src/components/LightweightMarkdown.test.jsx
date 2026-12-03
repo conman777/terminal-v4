@@ -12,6 +12,20 @@ function ownText(item) {
 }
 
 describe('LightweightMarkdown', () => {
+  it('opens links to apps on this computer in the Browser and leaves other links alone', async () => {
+    const { subscribeBrowserOpenRequests, takeBrowserOpenRequest } = await import('../utils/browserOpenRequest');
+    const opened = [];
+    const stop = subscribeBrowserOpenRequests(request => opened.push(request.url));
+    try {
+      render(<LightweightMarkdown content={'Running at http://localhost:5173/login and [docs](https://example.test/) and [own](http://localhost:3030/).'} />);
+      const local = screen.getByRole('link', { name: 'http://localhost:5173/login' });
+      expect(fireEvent.click(local)).toBe(false);
+      expect(fireEvent.click(local, { metaKey: true })).toBe(true);
+      expect(fireEvent.click(screen.getByRole('link', { name: 'docs' }))).toBe(true);
+      expect(opened).toEqual(['http://localhost:5173/login']);
+      expect(takeBrowserOpenRequest()).toEqual({ url: 'http://localhost:5173/login' });
+    } finally { stop(); }
+  });
   it('opens project file references while keeping external links as links', () => {
     const onFileClick = vi.fn();
     render(<LightweightMarkdown content={'[Source](/work/project/src/app.js:12) and [range](src/app.js#L9-L15) and [outside](https://example.test/page) and [invalid](../secret.txt).'} workspacePath="/work/project" onFileClick={onFileClick} />);
