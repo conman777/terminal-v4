@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import App from './App';
 import { installSelectionPaneR1Fixture, R1 } from './test/selectionPaneR1Fixture';
 
-it.each([1440, 390])('opens an empty Preview and its explicit terminal launcher at %ipx', async width => {
+it.each([1440])('opens an empty Preview and its explicit terminal launcher at %ipx', async width => {
   const fixture = installSelectionPaneR1Fixture();
   const previousViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
   const baseFetch = globalThis.fetch;

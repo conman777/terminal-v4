@@ -64,6 +64,11 @@ export function opensInBrowser(url) {
   return browserCanOpenLocalApps() && Boolean(localAppAddress(url));
 }
 
+/** On the phone the Preview tab is the only way in, so with no app yet it opens the Browser, which can start one. */
+export function phonePreviewOpensBrowser(url) {
+  return browserCanOpenLocalApps() && (!url || Boolean(localAppAddress(url)));
+}
+
 export function requestBrowserOpen(url = null) {
   pendingOpen = { url: url ? localAppAddress(url) || url : null };
   for (const listener of openListeners) listener(pendingOpen);

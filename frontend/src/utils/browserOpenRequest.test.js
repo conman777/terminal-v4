@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 const environment = vi.hoisted(() => ({ active: null }));
 vi.mock('./remoteEnvironments', () => ({ getActiveEnvironment: () => environment.active }));
-const { browserCanOpenLocalApps, localAppAddress, opensInBrowser, localAppOrigin, requestBrowserOpen, subscribeBrowserOpenRequests, takeBrowserOpenRequest } = await import('./browserOpenRequest');
+const { browserCanOpenLocalApps, localAppAddress, opensInBrowser, phonePreviewOpensBrowser, localAppOrigin, requestBrowserOpen, subscribeBrowserOpenRequests, takeBrowserOpenRequest } = await import('./browserOpenRequest');
 
 describe('localAppAddress', () => {
   it.each([
@@ -49,5 +49,11 @@ describe('browser open requests', () => {
   });
   it('opens local apps in the Browser but keeps empty, file and other-site previews in Simple preview', () => {
     expect([null, 'http://localhost:5173/', '/Users/me/site/index.html', 'https://example.com/'].map(opensInBrowser)).toEqual([false, true, false, false]);
+  });
+});
+
+describe('phonePreviewOpensBrowser', () => {
+  it('opens the Browser for no address or a local app, and keeps files and websites in Simple preview', () => {
+    expect([null, '', 'http://localhost:5173/', '/Users/me/site/index.html', 'https://example.com/'].map(phonePreviewOpensBrowser)).toEqual([true, true, true, false, false]);
   });
 });

@@ -141,3 +141,26 @@ it('leaves Logs to the bar when the dev-server terminal is not one of this windo
     expect(window.dispatchEvent(event)).toBe(true);
   } finally { cleanup(); host.remove(); fixture.restore(); }
 });
+
+it('opens the Browser from the phone Preview item before any app is running', async () => {
+  const fixture = installSelectionPaneR1Fixture();
+  const width = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+  const viewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+  Object.defineProperty(window, 'visualViewport', { configurable: true, value: { width: 390, height: 844, addEventListener() {}, removeEventListener() {} } });
+  const host = document.createElement('div'); document.body.append(host);
+  try {
+    render(<App />, { container: host });
+    fireEvent.change(await screen.findByLabelText('Username'), { target: { value: R1.username } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: R1.password } });
+    fireEvent.click(screen.getByRole('button', { name: 'Initialize Session' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Menu', exact: true }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Preview', exact: true }));
+    expect(await screen.findByRole('region', { name: 'Workspace browser' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Preview panel' })).toBeNull();
+  } finally {
+    cleanup(); host.remove(); fixture.restore();
+    if (width) Object.defineProperty(window, 'innerWidth', width);
+    if (viewport) Object.defineProperty(window, 'visualViewport', viewport);
+  }
+});

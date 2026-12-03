@@ -84,7 +84,7 @@ import { resolveDesktopTerminalInputPreference } from './utils/desktopTypingPref
 import { WorkspaceBrowser, PreviewPanel, SettingsModal, BookmarkModal, ApiSettingsModal, BrowserSettingsModal, ProcessManagerModal, DeviceRelayPanel, RemoteDesktopPanel, RemoteHostPanel, RemoteTunnelsPanel, FolderBrowserModal, AddScanFolderModal, FileManager, ScreenshotGallery, CommandPalette, FindInThread, SystemResourcesView } from './appLazyPanels';
 import { browserAppFolder, publishBrowserAppFolder } from './utils/browserAppFolder';
 import { isTextEntryElement } from './utils/isTextEntryElement';
-import { OPEN_BROWSER_URL_EVENT, OPEN_TERMINAL_EVENT, opensInBrowser, requestBrowserOpen, subscribeBrowserOpenRequests, subscribeSimplePreviewRequests } from './utils/browserOpenRequest';
+import { OPEN_BROWSER_URL_EVENT, OPEN_TERMINAL_EVENT, opensInBrowser, phonePreviewOpensBrowser, requestBrowserOpen, subscribeBrowserOpenRequests, subscribeSimplePreviewRequests } from './utils/browserOpenRequest';
 
 function AppContent({ serverControl }) {
   const [showWorkspaceStart, setShowWorkspaceStart] = useState(false);
@@ -423,7 +423,7 @@ function AppContent({ serverControl }) {
     const stopSimple = subscribeSimplePreviewRequests(url => browserRoutes.current.simple(url));
     return () => { stopOpen(); stopSimple(); };
   }, []);
-  const routeMobileView = view => (view === 'preview' && mobileView !== 'preview' && opensInBrowser(previewUrl) ? requestBrowserOpen(previewUrl) : handleMobileViewChange(view));
+  const routeMobileView = view => (view === 'preview' && mobileView !== 'preview' && phonePreviewOpensBrowser(previewUrl) ? requestBrowserOpen(previewUrl) : handleMobileViewChange(view));
 
   const closeMobilePreview = () => {
     const previous = document.activeElement;
