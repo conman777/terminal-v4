@@ -18,12 +18,32 @@ import { isCompanionSession } from './utils/sidebarSessionScope';
 import { projectNameFromPath } from './utils/projectBadge';
 import { projectFileReference } from './utils/projectFileReference';
 import { useCallback, useEffect, useState, useRef, useMemo, Suspense, useSyncExternalStore } from 'react';
-import { SplitPaneContainer } from './components/SplitPaneContainer';
 // SessionTabBar is now rendered inside Header
-import ThreadsSidebar from './components/ThreadsSidebar';
-import { MobileHeader } from './components/MobileHeader';
-import { MobileShell } from './components/MobileShell';
+import { SplitPaneContainer, ThreadsSidebar, MobileHeader, MobileShell, MobileKeyboardDebugOverlay, preloadWorkspaceSurface } from './appSurfaces';
+// The desktop and mobile layouts load as their own chunks, but their stylesheets stay in App's CSS in
+// the order these components used to import them; a late-loaded stylesheet would change the cascade.
+import './components/TerminalPane.css';
+import './components/ComposerPicker.css';
+import './components/AgentModelPicker.css';
+import './components/MobileModelSettings.css';
+import './components/ModelSettingsPopover.css';
+import './components/WorkspaceToolsButton.css';
+import './components/ConversationContextPanel.css';
+import './components/UserImageAttachments.css';
+import './components/DesktopComposer.css';
+import './components/AttachmentDraftStatus.css';
+import './components/ThreadDetailsCard.css';
+import './components/OrchestraIdeasButton.css';
+import './components/ThreadCardExtras.css';
+import './components/PaneSeparator.css';
+import './components/ThreadTerminalTabs.css';
+import './components/ThreadTerminalDrawer.css';
+import './components/ThreadRowMeta.css';
+import './components/ThreadRelations.css';
+import './components/ThreadsSidebar.css';
+import './components/MobileUI.css';
 import { WorkspaceStartView } from './components/WorkspaceStartView';
+import './components/ContextMenu.css';
 import { WorkspaceToolsButton } from './components/WorkspaceToolsButton';
 import { WorkspaceProfileButton } from './components/WorkspaceProfileButton';
 import OwnershipRecovery from './components/OwnershipRecovery';
@@ -33,7 +53,6 @@ import { RawInputPending } from './components/RawInputPending';
 import { getComposerDraftStore } from './utils/composerDraftStore';
 import { openWorkspaceImageConversation, startWorkspacePrompt } from './utils/workspaceStart';
 import { environmentAllows } from './utils/runtimePermissions';
-import { MobileKeyboardDebugOverlay } from './components/MobileKeyboardDebugOverlay';
 import LoginPage from './components/LoginPage';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { TerminalSessionProvider, useTerminalSession } from './contexts/TerminalSessionContext';
@@ -43,7 +62,7 @@ import { PaneLayoutProvider, usePaneLayout } from './contexts/PaneLayoutContext'
 import { PreviewProvider, usePreview } from './contexts/PreviewContext';
 import { ThemeProvider, useTheme } from './contexts/ThemeContext';
 import { AutocorrectProvider } from './contexts/AutocorrectContext';
-import { useMobileDetect } from './hooks/useMobileDetect';
+import { isMobileViewport, useMobileDetect } from './hooks/useMobileDetect';
 import { useCatalogAgents } from './hooks/useCatalogAgents';
 import { useMobileInputZoomLock } from './hooks/useMobileInputZoomLock';
 import { useViewportMetrics } from './hooks/useViewportHeight';
@@ -86,6 +105,9 @@ import { browserAppFolder, publishBrowserAppFolder } from './utils/browserAppFol
 import { publishBrowserThread } from './utils/browserPick';
 import { isTextEntryElement } from './utils/isTextEntryElement';
 import { OPEN_BROWSER_URL_EVENT, OPEN_TERMINAL_EVENT, opensInBrowser, phonePreviewOpensBrowser, requestBrowserOpen, subscribeBrowserOpenRequests, subscribeSimplePreviewRequests } from './utils/browserOpenRequest';
+
+// Start fetching this viewport's layout chunk now, while auth and sessions load.
+preloadWorkspaceSurface(isMobileViewport());
 
 function AppContent({ serverControl }) {
   const [showWorkspaceStart, setShowWorkspaceStart] = useState(false);
@@ -1768,14 +1790,16 @@ function AppContent({ serverControl }) {
       </MountOnFirstOpen>
       {!browserVisible && browserRequests.length > 0 && <button className="browser-request-notice" type="button" onClick={toggleBrowser}>Review browser request ({browserRequests.length})</button>}
       {isMobile && mobileKeyboardDebugEnabled && (
-        <MobileKeyboardDebugOverlay
-          viewportHeight={viewportHeight}
-          keybarOpen={keybarOpen}
-          keybarHeight={keybarHeight}
-          mobileView={mobileView}
-          chatMode={chatMode}
-          enabled
-        />
+        <Suspense fallback={null}>
+          <MobileKeyboardDebugOverlay
+            viewportHeight={viewportHeight}
+            keybarOpen={keybarOpen}
+            keybarHeight={keybarHeight}
+            mobileView={mobileView}
+            chatMode={chatMode}
+            enabled
+          />
+        </Suspense>
       )}
       <ErrorBoundary name="modals">
         <Suspense fallback={null}>
@@ -1891,6 +1915,7 @@ function AppContent({ serverControl }) {
       {!isMobile && (
         <>
           <WorkspacePanel kind="navigation" collapsed={sidebarCollapsed} reserveSpace={showBrowser && !browserExpanded && !fullscreenPaneId && (viewportWidth || window.innerWidth) > 980 ? 720 : 640} onResize={requestMainTerminalFit}>
+          <Suspense fallback={null}>
           <ThreadsSidebar
             sessionLoadError={Boolean(sessionLoadError)}
             sessionsLoading={Boolean(loadingSessions)}
@@ -1938,6 +1963,7 @@ function AppContent({ serverControl }) {
             onToggleFileManager={toggleFileManager}
             logout={logout}
           />
+          </Suspense>
           </WorkspacePanel>
           <div className="main-container">
           <div className="app-workspace-surface">
@@ -1978,6 +2004,7 @@ function AppContent({ serverControl }) {
                     />
                   ) : (
                     <ErrorBoundary name="terminal" resetKey={activeSessionId}>
+                      <Suspense fallback={null}>
                       <SplitPaneContainer
                         onOpenFiles={handleOpenPaneFiles}
                         onRevealProjectFile={handleRevealProjectFile}
@@ -2018,6 +2045,7 @@ function AppContent({ serverControl }) {
                         currentDesktopId={activeDesktopId}
                         fitSignal={mainTerminalFitToken}
                       />
+                      </Suspense>
                     </ErrorBoundary>
                   )}
                 </div>
@@ -2123,6 +2151,7 @@ function AppContent({ serverControl }) {
       {/* Mobile layout */}
       {isMobile && (
         <div className="main-pane">
+            <Suspense fallback={null}>
             <MobileHeader
             sessionLoadError={Boolean(sessionLoadError)}
             sessionsLoading={Boolean(loadingSessions)}
@@ -2188,6 +2217,7 @@ function AppContent({ serverControl }) {
               showDrawerViewTabs={true}
               singleRow={true}
             />
+            </Suspense>
             <div className="app-workspace-surface">
             <main
               ref={mobileHistoryContentRef}
@@ -2229,6 +2259,7 @@ function AppContent({ serverControl }) {
                 </div>
               </MountOnFirstOpen>
               <div className="mobile-workspace-surface" inert={mobileView === 'preview' ? '' : undefined} aria-hidden={mobileView === 'preview' || undefined}>
+                <Suspense fallback={null}>
                 <MobileShell
                   visible={mobileView !== 'preview' && !showSystemResources}
                   onRevealProjectFile={handleRevealProjectFile}
@@ -2267,6 +2298,7 @@ function AppContent({ serverControl }) {
                   onAddCustomAiProvider={handleAddCustomAiProvider}
                   showSessionStrip={false}
                 />
+                </Suspense>
               </div>
               </div>
             </main>
@@ -2328,6 +2360,7 @@ function AuthenticatedApp() {
   const environment = useSyncExternalStore(subscribeEnvironment, getActiveEnvironment);
   const [directoryRevision,setDirectoryRevision]=useState(0);
   const isMobile = useMobileDetect();
+  useEffect(() => { preloadWorkspaceSurface(isMobile); }, [isMobile]);
   useEffect(() => { if (!loading && !isAuthenticated) setEnvironmentIdentity(null); }, [loading, isAuthenticated]);
 
   if (loading) {

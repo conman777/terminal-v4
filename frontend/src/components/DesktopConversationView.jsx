@@ -12,7 +12,7 @@ import { forkPrompt } from '../utils/conversationFork';
 import { canReadAloud, readAloud } from '../utils/readAloud';
 import { useTurnChanges } from '../hooks/useTurnChanges';
 import './DesktopConversationView.css';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ToolCallBlock, { getToolDisplayInfo, sessionTodoResult } from './ToolCallBlock';
 import { getBrowserToolDisplayInfo } from '../utils/browserToolPresentation';
 import { V4UserImages } from './V4UserImages';
@@ -869,6 +869,80 @@ const STRUCTURED_MESSAGE_OUTCOMES = {
   unconfirmed: 'Completion not confirmed — partial response',
 };
 
+const TerminalTurnRow = memo(function TerminalTurnRow({ role, content, roleLabel }) {
+  const item = useMemo(() => ({ type: role, content, roleLabel }), [role, content, roleLabel]);
+  return <ToolCallBlock item={item} />;
+});
+
+const StructuredUserMessageRow = memo(function StructuredUserMessageRow({
+  msg,
+  sessionId,
+  onEditMessage,
+  autoScrollRef,
+}) {
+  const handleFocus = useCallback((event) => {
+    if (event.target === event.currentTarget) autoScrollRef.current = false;
+  }, [autoScrollRef]);
+  const item = useMemo(() => {
+    const displayUserText = parsePlanEdits(stripOrchestraInstructions(stripPlanMarker(msg.content))).text;
+    return {
+      type: 'user',
+      copyText: displayUserText,
+      actions: onEditMessage && typeof msg.content === 'string'
+        ? [{ label: 'Edit as new message', onClick: () => onEditMessage(displayUserText) }]
+        : [],
+      content: (
+        <>
+          {isPlanMessage(msg.content) && <span className="cc-plan-chip">Plan</span>}
+          {isOrchestraMessage(msg.content) && <span className="cc-plan-chip">Orchestra</span>}
+          {displayUserText}
+          {Array.isArray(msg.attachments) && msg.attachments.length > 0
+            && <V4UserImages sessionId={sessionId} attachments={msg.attachments} />}
+        </>
+      ),
+    };
+  }, [msg.content, msg.attachments, sessionId, onEditMessage]);
+  return (
+    <div data-message-id={msg.messageId} data-message-role="user" tabIndex={-1} onFocus={handleFocus}>
+      <ToolCallBlock item={item} />
+    </div>
+  );
+});
+
+const StructuredAssistantMessageRow = memo(function StructuredAssistantMessageRow({
+  msg,
+  assistantLabel,
+  workspacePath,
+  onProjectFileClick,
+  canFork,
+  onFork,
+  autoScrollRef,
+}) {
+  const handleFocus = useCallback((event) => {
+    if (event.target === event.currentTarget) autoScrollRef.current = false;
+  }, [autoScrollRef]);
+  const item = useMemo(() => ({
+    type: 'assistant',
+    content: orchestraCardsToMarkdown(msg.content),
+    roleLabel: assistantLabel,
+    actions: [
+      ...(canReadAloud() && typeof msg.content === 'string' && msg.content
+        ? [{ label: 'Read aloud', onClick: () => readAloud(msg.content) }]
+        : []),
+      ...(canFork && onFork && msg.messageId
+        ? [{ label: 'Fork from here', onClick: () => onFork(msg.messageId) }]
+        : []),
+    ],
+  }), [msg.content, msg.messageId, assistantLabel, canFork, onFork]);
+  const outcome = STRUCTURED_MESSAGE_OUTCOMES[msg.completionStatus];
+  return (
+    <div data-message-id={msg.messageId} data-message-role="assistant" tabIndex={-1} onFocus={handleFocus}>
+      <ToolCallBlock workspacePath={workspacePath} onProjectFileClick={onProjectFileClick} item={item} />
+      {outcome && <p className="structured-message-outcome" role="status">{outcome}</p>}
+    </div>
+  );
+});
+
 function sameToolArguments(left, right) {
   if (left === right) return true;
   if (!left || !right || typeof left !== 'object' || typeof right !== 'object' || Array.isArray(left) !== Array.isArray(right)) return false;
@@ -956,18 +1030,39 @@ export function DesktopConversationView({
     const unsubscribeEnvironment = subscribeEnvironment(() => setFilePreview(null));
     return () => { unsubscribeAuth(); unsubscribeEnvironment(); };
   }, [sessionId, workspacePath, filePreviewVisible]);
-  const timeline = [];
-  for (const message of structuredMessages) {
-    const previous = timeline[timeline.length - 1];
-    if (message.role === 'tool' && previous?.role === 'activity') previous.messages.push(message);
-    else if (message.role === 'tool') timeline.push({ role: 'activity', messages: [message] });
-    else timeline.push(message);
-  }
+  const timeline = useMemo(() => {
+    const next = [];
+    for (const message of structuredMessages) {
+      const previous = next[next.length - 1];
+      if (message.role === 'tool' && previous?.role === 'activity') previous.messages.push(message);
+      else if (message.role === 'tool') next.push({ role: 'activity', messages: [message] });
+      else next.push(message);
+    }
+    return next;
+  }, [structuredMessages]);
   const assistantLabel = getAiDisplayLabel(aiType) || 'Assistant';
   const isStructured = mode === 'structured';
   const canPreviewFiles = Boolean(isStructured && sessionId && workspacePath && filePreviewVisible && environmentAllows(getActiveEnvironment(), 'transfer'));
-  const openProjectFile = canPreviewFiles ? file => setFilePreview({ sessionId, root: workspacePath, file }) : undefined;
+  const openProjectFileCallback = useCallback(
+    (file) => setFilePreview({ sessionId, root: workspacePath, file }),
+    [sessionId, workspacePath]
+  );
+  const openProjectFile = canPreviewFiles ? openProjectFileCallback : undefined;
   const turnChanges = useTurnChanges(isStructured ? sessionId : null, isStreaming);
+  const groupedTimeline = useMemo(
+    () => (isStructured
+      ? attachTurnChanges(
+          attachBrowserChecks(attachPlanActions(groupTurnWork(timeline, { inProgress: isStreaming }), { inProgress: isStreaming })),
+          turnChanges,
+        )
+      : []),
+    [isStructured, timeline, isStreaming, turnChanges]
+  );
+  const structuredMessagesRef = useRef(structuredMessages);
+  structuredMessagesRef.current = structuredMessages;
+  const handleForkMessageId = useCallback((messageId) => {
+    onForkFromMessage?.(forkPrompt(structuredMessagesRef.current, messageId));
+  }, [onForkFromMessage]);
   const approvalInfo = pendingApproval ? getToolDisplayInfo({ tool: pendingApproval.toolName, toolInput: pendingApproval.toolInput }) : null;
   const allowLabel = pendingApproval ? approvalAllowLabel(pendingApproval, exactSessionAllow) : null;
   const scheduleReview = ['create_schedule', 'manage_schedule'].includes(pendingApproval?.toolName)
@@ -980,7 +1075,10 @@ export function DesktopConversationView({
     : [['pause', 'Pause this schedule?'], ['resume', 'Resume this schedule?'], ['run', 'Run this schedule now? An unattended task will start.'], ['remove', 'Remove this schedule? Existing tasks will continue.']].find(([action]) => action === pendingApproval?.toolInput?.action)?.[1] || 'Review this schedule action.';
   const approvalToolIndex = isStructured ? findApprovalToolIndex(pendingApproval, structuredToolCalls) : -1;
   const browserApprovalToolIndices = new Set(isStructured ? browserApprovals.map(row => findApprovalToolIndex({ ...row, toolName: row.name, toolInput: row.arguments }, structuredToolCalls)) : []);
-  const visibleTurns = isStructured ? [] : buildVisibleTurns(turns, aiType);
+  const visibleTurns = useMemo(
+    () => (isStructured ? [] : buildVisibleTurns(turns, aiType)),
+    [isStructured, turns, aiType]
+  );
   const hasBackgroundOutput = typeof terminalPreview === 'string' && terminalPreview.trim().length > 0;
   const hasLiveScreenSnapshot = typeof terminalScreenSnapshot === 'string' && terminalScreenSnapshot.trim().length > 0;
   const snapshotLines = getSnapshotLines(terminalScreenSnapshot, terminalPreview);
@@ -1344,13 +1442,15 @@ export function DesktopConversationView({
           )}
 
           {conversationTurns.map((turn, index) => (
-            <ToolCallBlock
+            <TerminalTurnRow
               key={`${turn.ts ?? index}-${turn.role}-${index}`}
-              item={{ type: turn.role, content: turn.content, roleLabel: assistantLabel }}
+              role={turn.role}
+              content={turn.content}
+              roleLabel={assistantLabel}
             />
           ))}
 
-          {isStructured && attachTurnChanges(attachBrowserChecks(attachPlanActions(groupTurnWork(timeline, { inProgress: isStreaming }), { inProgress: isStreaming })), turnChanges).map(function renderTimelineItem(msg, index, searchIndexes) {
+          {isStructured && groupedTimeline.map(function renderTimelineItem(msg, index, searchIndexes) {
             if (!searchIndexes?.every(value => typeof value === 'number')) searchIndexes = undefined;
             if (msg.role === 'plan-actions') return <PlanActions key={`s-plan-${msg.key}`} plan={msg.plan} disabled={isStreaming}
               onImplement={onImplementPlan} onImplementInNewThread={onImplementPlanInNewThread} />;
@@ -1362,29 +1462,28 @@ export function DesktopConversationView({
                 items={msg.items} durationMs={msg.durationMs} renderItem={renderTimelineItem} />;
             }
             if (msg.role === 'user') {
-              const displayUserText = parsePlanEdits(stripOrchestraInstructions(stripPlanMarker(msg.content))).text;
               return (
-                <div key={`s-user-${msg.messageId || msg.requestId || `${msg.ts ?? index}-${index}`}`} data-message-id={msg.messageId} data-message-role="user" tabIndex={-1} onFocus={event => { if (event.target === event.currentTarget) autoScrollRef.current = false; }}>
-                <ToolCallBlock
-                  item={{ type: 'user', copyText: displayUserText,
-                    actions: onEditMessage && typeof msg.content === 'string' ? [{ label: 'Edit as new message', onClick: () => onEditMessage(displayUserText) }] : [],
-                    content: <>{isPlanMessage(msg.content) && <span className="cc-plan-chip">Plan</span>}{isOrchestraMessage(msg.content) && <span className="cc-plan-chip">Orchestra</span>}{displayUserText}{Array.isArray(msg.attachments) && msg.attachments.length > 0
-                    && <V4UserImages sessionId={sessionId} attachments={msg.attachments} />}</> }}
+                <StructuredUserMessageRow
+                  key={`s-user-${msg.messageId || msg.requestId || `${msg.ts ?? index}-${index}`}`}
+                  msg={msg}
+                  sessionId={sessionId}
+                  onEditMessage={onEditMessage}
+                  autoScrollRef={autoScrollRef}
                 />
-                </div>
               );
             }
             if (msg.role === 'assistant') {
-              const outcome = STRUCTURED_MESSAGE_OUTCOMES[msg.completionStatus];
               return (
-                <div key={`s-assistant-${msg.messageId || `${msg.ts ?? index}-${index}`}`} data-message-id={msg.messageId} data-message-role="assistant" tabIndex={-1} onFocus={event => { if (event.target === event.currentTarget) autoScrollRef.current = false; }}>
-                  <ToolCallBlock workspacePath={workspacePath} onProjectFileClick={openProjectFile} item={{ type: 'assistant', content: orchestraCardsToMarkdown(msg.content), roleLabel: assistantLabel,
-                    actions: [
-                      ...(canReadAloud() && typeof msg.content === 'string' && msg.content ? [{ label: 'Read aloud', onClick: () => readAloud(msg.content) }] : []),
-                      ...(onForkFromMessage && msg.messageId && !isStreaming ? [{ label: 'Fork from here', onClick: () => onForkFromMessage(forkPrompt(structuredMessages, msg.messageId)) }] : []),
-                    ] }} />
-                  {outcome && <p className="structured-message-outcome" role="status">{outcome}</p>}
-                </div>
+                <StructuredAssistantMessageRow
+                  key={`s-assistant-${msg.messageId || `${msg.ts ?? index}-${index}`}`}
+                  msg={msg}
+                  assistantLabel={assistantLabel}
+                  workspacePath={workspacePath}
+                  onProjectFileClick={openProjectFile}
+                  canFork={Boolean(onForkFromMessage && msg.messageId && !isStreaming)}
+                  onFork={onForkFromMessage ? handleForkMessageId : undefined}
+                  autoScrollRef={autoScrollRef}
+                />
               );
             }
             if (msg.role === 'reasoning') return <StructuredReasoning key={`s-reasoning-${msg.messageId || index}`} content={msg.content} />;
@@ -1455,9 +1554,11 @@ export function DesktopConversationView({
           <aside className="desktop-activity-window" aria-label="Terminal activity">
             <div className="desktop-activity-window-scroll">
               {activityTurns.map((turn, index) => (
-                <ToolCallBlock
+                <TerminalTurnRow
                   key={`activity-${turn.ts ?? index}-${index}`}
-                  item={{ type: turn.role, content: turn.content, roleLabel: assistantLabel }}
+                  role={turn.role}
+                  content={turn.content}
+                  roleLabel={assistantLabel}
                 />
               ))}
             </div>

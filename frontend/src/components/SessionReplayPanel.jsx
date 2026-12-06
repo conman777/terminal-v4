@@ -4,6 +4,7 @@ import { isStructuredSessionId } from '../utils/structuredSessions';
 import { replayEvents, replayTranscript, validateRecording } from '../utils/sessionReplay';
 import { getTerminalTheme } from '../utils/terminalTheme';
 import './SessionReplayPanel.css';
+import { setVisibleInterval } from '../utils/visibleInterval';
 
 function ReplayTerminal({ events, position }) {
   const container = useRef(null);
@@ -88,8 +89,8 @@ export function SessionReplayPanel({ workspacePath = '', sessionId = '' }) {
     selected.current = null;
     setRecordings([]); setLoaded(false); setRecord(null); setError(''); setLoadError(''); setPlaying(false); setConsent(false); setPosition(0); setBusy(false);
     if (workspacePath) load().catch(() => {});
-    const timer = workspacePath ? setInterval(() => load().catch(() => {}), 3000) : null;
-    return () => { scope.current += 1; controller.current?.abort(); clearInterval(timer); };
+    const stopPolling = workspacePath ? setVisibleInterval(() => load().catch(() => {}), 3000) : null;
+    return () => { scope.current += 1; controller.current?.abort(); stopPolling?.(); };
   }, [workspacePath, load]);
   useEffect(() => setConsent(false), [sessionId]);
   const first = record?.events?.[0]?.ts ?? 0;

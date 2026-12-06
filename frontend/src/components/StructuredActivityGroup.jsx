@@ -5,6 +5,7 @@ import { LightweightMarkdown } from './LightweightMarkdown';
 import { formatWorkDuration, parsePlan } from '../utils/conversationWork';
 import './StructuredActivityGroup.css';
 import { browserTool } from '../utils/browserCheck';
+import { setVisibleInterval } from '../utils/visibleInterval';
 
 const plural = (count, singular, pluralForm = `${singular}s`) => `${count} ${count === 1 ? singular : pluralForm}`;
 
@@ -106,10 +107,7 @@ export function StructuredPlan({ content }) {
 // T3's live "Working for 12s" line while a turn runs.
 export function StructuredWorking({ since }) {
   const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+  useEffect(() => setVisibleInterval(() => setNow(Date.now()), 1000), []);
   const label = Number.isFinite(since)
     ? formatWorkDuration(Math.max(0, now - since)).replace(/^Worked/, 'Working')
     : 'Working…';

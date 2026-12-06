@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { apiGet, apiPost } from '../utils/api';
 import { getUser, subscribeAuth } from '../utils/auth';
 import { getActiveEnvironment, subscribeEnvironment } from '../utils/remoteEnvironments';
+import { setVisibleInterval } from '../utils/visibleInterval';
 import './ThreadCardExtras.css';
 
 export const WATCH_INTERVAL_MS = 60000;
@@ -65,8 +66,7 @@ function PullRequestScope({ cwd, branch, refreshKey, recoveryKey }) {
   const open = pullRequest?.state === 'OPEN' && !!pullRequest.headSha && !!repository;
   useEffect(() => {
     if (!watching || !open) return undefined;
-    const timer = setInterval(() => { if (!document.hidden) refresh(); }, WATCH_INTERVAL_MS);
-    return () => clearInterval(timer);
+    return setVisibleInterval(refresh, WATCH_INTERVAL_MS);
   }, [watching, open, refresh]);
 
   useEffect(() => { setConfirming(null); setError(''); }, [pullRequest?.number, pullRequest?.headSha, branch, cwd]);

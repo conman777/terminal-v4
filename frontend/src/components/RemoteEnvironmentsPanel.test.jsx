@@ -2,13 +2,14 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RemoteEnvironmentsPanel, RemoteEnvironmentSwitcher } from './RemoteEnvironmentsPanel';
 import { apiFetch } from '../utils/api';
-import { getActiveEnvironment, setActiveEnvironment } from '../utils/remoteEnvironments';
+import { getActiveEnvironment, restoreActiveEnvironment, setActiveEnvironment, setLinkedEnvironmentCount } from '../utils/remoteEnvironments';
 vi.mock('../utils/api', () => ({ apiFetch: vi.fn() }));
 const remote = { id: 'host-a', label: 'Build host', url: 'https://build.example.test', expiresAt: '2030-01-01T00:00:00Z' };
 const reply = data => ({ ok: true, json: async () => data });
 beforeEach(() => {
   apiFetch.mockReset();
   setActiveEnvironment(null);
+  setLinkedEnvironmentCount(null);
   apiFetch.mockImplementation(async url => reply(url.endsWith('/status') ? { connected: true } : url.endsWith('/pairing-code') ? { code: 'one-time-code', expiresAt: Math.floor(Date.now() / 1000) + 120 } : { environments: [remote], grants: [{ id: 'grant-a', label: 'Laptop' }] }));
 });
 describe('compact server selector', () => {
@@ -20,6 +21,12 @@ describe('compact server selector', () => {
     expect(await screen.findByRole('dialog', { name: 'Switch server' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Close server chooser' }));
     await waitFor(() => expect(trigger).toHaveFocus());
+  });
+
+  it('hides the compact trigger when no remote environments are linked', () => {
+    restoreActiveEnvironment([]);
+    const { container } = render(<RemoteEnvironmentSwitcher compact />);
+    expect(container).toBeEmptyDOMElement();
   });
 });
 describe('RemoteEnvironmentsPanel', () => {

@@ -63,9 +63,53 @@ const CONTROL_FIELDS = {
 };
 // The agent's own thinking summaries and task plans, shown in the thread as it works.
 const WORK_MESSAGE_ROLES = new Set(['reasoning', 'plan']);
+const STREAMING_DELTA_TYPES = new Set(['message_delta', 'tool_output']);
 const MAX_CONTROL_EVENTS = 64;
 const MAX_CONTROL_BYTES = 256000;
 const MAX_CONTROL_EVENT_BYTES = 64000;
+
+function messageIdentityFor(event, hasReceipts) {
+  return {
+    ...(event.messageId ? { messageId: event.messageId } : {}),
+    ...(event.turnId ? { turnId: event.turnId } : {}),
+    ...(hasReceipts && Number.isSafeInteger(event.seq) ? { seq: event.seq } : {}),
+  };
+}
+
+function reduceMessageDelta(previous, event, { isV4, hasReceipts }) {
+  const messageIdentity = messageIdentityFor(event, hasReceipts);
+  if (event.role === 'assistant') {
+    const index = event.messageId
+      ? previous.findIndex(message => message.role === 'assistant' && message.messageId === event.messageId)
+      : previous.length - 1;
+    const existing = previous[index];
+    const matches = existing?.role === 'assistant' && (event.messageId || existing.streaming);
+    const next = {
+      ...(matches ? existing : {}), role: 'assistant',
+      content: (matches ? existing.content : '') + event.content,
+      ts: event.ts, streaming: true, ...messageIdentity,
+      ...(isV4 ? { completionStatus: 'streaming' } : {}),
+      ...(matches && Number.isSafeInteger(existing.seq) ? { seq: existing.seq } : {}),
+    };
+    return matches ? previous.map((message, position) => position === index ? next : message) : insertMessage(previous, next);
+  }
+  if (WORK_MESSAGE_ROLES.has(event.role) && event.messageId) {
+    const index = previous.findIndex(message => message.role === event.role && message.messageId === event.messageId);
+    const existing = previous[index];
+    const next = {
+      ...existing, role: event.role,
+      content: (existing?.content || '') + event.content,
+      ts: existing?.ts ?? event.ts, streaming: true, ...messageIdentity,
+      ...(existing && Number.isSafeInteger(existing.seq) ? { seq: existing.seq } : {}),
+    };
+    return existing ? previous.map((message, position) => position === index ? next : message) : insertMessage(previous, next);
+  }
+  return previous;
+}
+
+function reduceToolOutput(tools, event) {
+  return tools.map(tool => matchesToolCall(tool, event) ? { ...tool, result: (tool.result || '') + event.output } : tool);
+}
 
 function emptyControls(scope, generation = scope.generation) {
   return { scope, generation, latestSeq: 0, entries: [], bytes: 0, truncated: false };
@@ -75,7 +119,10 @@ function appendControl(previous, scope, event) {
   const next = previous.scope === scope ? previous : emptyControls(scope);
   if (!Number.isSafeInteger(event.seq) || event.seq <= next.latestSeq) return previous;
   const fields = Object.prototype.hasOwnProperty.call(CONTROL_FIELDS, event.type) ? CONTROL_FIELDS[event.type] : null;
-  if (!fields) return { ...next, latestSeq: event.seq };
+  if (!fields) {
+    if (STREAMING_DELTA_TYPES.has(event.type)) return previous;
+    return { ...next, latestSeq: event.seq };
+  }
   const selected = { type: event.type };
   for (const field of ['ts', 'seq', ...fields]) {
     if (Object.prototype.hasOwnProperty.call(event, field)) selected[field] = event[field];
@@ -200,6 +247,8 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
   const isConnectingRef = useRef(false);
   const windowActiveRef = useRef(windowActive);
   const lastSeqRef = useRef(0);
+  const pendingDeltaQueueRef = useRef([]);
+  const deltaFrameRef = useRef(null);
   const isReconnectRef = useRef(false);
   const socketScopeRef = useRef(null);
   const [reconnectRevision, setReconnectRevision] = useState(0);
@@ -242,42 +291,150 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
     setRequiresCleanup(cleanupRequiredRef.current);
   }, [sessionId, hasReceipts, status, statusSeq]);
 
-  const processEvent = useCallback((event) => {
-    if (controlScopeRef.current !== controlScope || controlScope.signal.aborted) return;
-    if (event.type === 'context_usage' && event.usage && typeof event.usage === 'object') setContextUsage({ scope: controlScope, usage: event.usage });
-    if (isV4 && Number.isSafeInteger(event.seq) && event.seq > 0) {
-      setControlProjection(previous => controlScopeRef.current === controlScope && !controlScope.signal.aborted
-        ? appendControl(previous, controlScope, event) : previous);
+  const cancelPendingDeltas = useCallback(() => {
+    pendingDeltaQueueRef.current = [];
+    if (deltaFrameRef.current !== null) {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(deltaFrameRef.current);
+      deltaFrameRef.current = null;
     }
-    const messageIdentity = {
-      ...(event.messageId ? { messageId: event.messageId } : {}),
-      ...(event.turnId ? { turnId: event.turnId } : {}),
-      ...(hasReceipts && Number.isSafeInteger(event.seq) ? { seq: event.seq } : {}),
+  }, []);
+
+  const flushPendingDeltas = useCallback(() => {
+    if (deltaFrameRef.current !== null) {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(deltaFrameRef.current);
+      deltaFrameRef.current = null;
+    }
+    const batch = pendingDeltaQueueRef.current;
+    if (!batch.length) return;
+    pendingDeltaQueueRef.current = [];
+    if (controlScopeRef.current !== controlScope || controlScope.signal.aborted) return;
+
+    let hasMessageDelta = false;
+    let hasAssistantDelta = false;
+    let hasToolOutput = false;
+    for (const event of batch) {
+      if (event.type === 'message_delta') {
+        hasMessageDelta = true;
+        if (event.role === 'assistant') hasAssistantDelta = true;
+      } else if (event.type === 'tool_output') {
+        hasToolOutput = true;
+      }
+    }
+
+    if (hasMessageDelta) {
+      setMessages(previous => {
+        let next = previous;
+        for (const event of batch) {
+          if (event.type === 'message_delta') next = reduceMessageDelta(next, event, { isV4, hasReceipts });
+        }
+        return next;
+      });
+      if (hasAssistantDelta) setIsStreaming(true);
+    }
+
+    if (hasToolOutput) {
+      let nextTools = currentToolCallsRef.current;
+      for (const event of batch) {
+        if (event.type === 'tool_output') nextTools = reduceToolOutput(nextTools, event);
+      }
+      currentToolCallsRef.current = nextTools;
+      setCurrentToolCalls(nextTools);
+    }
+  }, [controlScope, isV4, hasReceipts]);
+
+  const enqueueDeltaEvent = useCallback((event) => {
+    pendingDeltaQueueRef.current.push(event);
+    const canBatchFrames = typeof requestAnimationFrame === 'function'
+      && !(typeof import.meta !== 'undefined' && (import.meta.env?.MODE === 'test' || import.meta.env?.VITEST));
+    if (!canBatchFrames) {
+      flushPendingDeltas();
+      return;
+    }
+    if (deltaFrameRef.current === null) {
+      deltaFrameRef.current = requestAnimationFrame(flushPendingDeltas);
+    }
+  }, [flushPendingDeltas]);
+
+  const processEvent = useCallback((event, batch = null) => {
+    if (controlScopeRef.current !== controlScope || controlScope.signal.aborted) return;
+    const applyMessages = updater => {
+      if (batch) batch.messages = updater(batch.messages);
+      else setMessages(updater);
     };
-    const updateTools = tools => { currentToolCallsRef.current = tools; setCurrentToolCalls(tools); };
+    const updateTools = tools => {
+      currentToolCallsRef.current = tools;
+      if (batch) batch.tools = tools;
+      else setCurrentToolCalls(tools);
+    };
+    const applyStreaming = value => {
+      if (batch) batch.isStreaming = value;
+      else setIsStreaming(value);
+    };
+    const applyPendingApproval = value => {
+      pendingApprovalRef.current = value;
+      if (batch) batch.pendingApproval = value;
+      else setPendingApproval(value);
+    };
+    const promoteQueuedApproval = () => {
+      const [next = null, ...rest] = approvalQueueRef.current;
+      setApprovalQueue(rest); applyPendingApproval(next);
+    };
+    const applySendError = value => {
+      if (batch) { batch.sendError = value; batch.hasSendError = true; }
+      else setSendError(value);
+    };
+    const applyApprovalError = value => {
+      if (batch) { batch.approvalError = value; batch.hasApprovalError = true; }
+      else setApprovalError(value);
+    };
+    const applyControlError = value => {
+      if (batch) { batch.controlError = value; batch.hasControlError = true; }
+      else setControlError(value);
+    };
+
+    if (event.type === 'context_usage' && event.usage && typeof event.usage === 'object') {
+      const nextUsage = { scope: controlScope, usage: event.usage };
+      if (batch) { batch.contextUsage = nextUsage; batch.hasContextUsage = true; }
+      else setContextUsage(nextUsage);
+    }
+    if (isV4 && Number.isSafeInteger(event.seq) && event.seq > 0 && !STREAMING_DELTA_TYPES.has(event.type)) {
+      if (batch) {
+        batch.control = appendControl(batch.control, controlScope, event);
+      } else {
+        setControlProjection(previous => controlScopeRef.current === controlScope && !controlScope.signal.aborted
+          ? appendControl(previous, controlScope, event) : previous);
+      }
+    }
+    const messageIdentity = messageIdentityFor(event, hasReceipts);
     const updateCleanup = required => {
       if (!hasReceipts || (Number.isSafeInteger(event.seq) && event.seq <= cleanupSeqRef.current)) return;
       if (Number.isSafeInteger(event.seq)) cleanupSeqRef.current = event.seq;
-      cleanupRequiredRef.current = required; setRequiresCleanup(required);
-      if (!required) setControlError('');
+      cleanupRequiredRef.current = required;
+      if (batch) { batch.requiresCleanup = required; batch.hasCleanup = true; }
+      else setRequiresCleanup(required);
+      if (!required) applyControlError('');
     };
     const turnStatus = ['turn_started', 'user_message_accepted', 'session_started'].includes(event.type) ? 'running'
       : event.type === 'turn_completed' ? event.status || 'idle'
         : event.type === 'session_ended' ? 'idle' : event.type === 'error' ? 'failed' : null;
-    if (turnStatus) setTurnState({ scope: controlScope, status: turnStatus, seq: Number.isSafeInteger(event.seq) ? event.seq : 0 });
+    if (turnStatus) {
+      const nextTurnState = { scope: controlScope, status: turnStatus, seq: Number.isSafeInteger(event.seq) ? event.seq : 0 };
+      if (batch) { batch.turnState = nextTurnState; batch.hasTurnState = true; }
+      else setTurnState(nextTurnState);
+    }
     switch (event.type) {
       case 'session_started':
         if (!hasReceipts) legacySessionRunningRef.current = true;
-        if (!isV4) setIsStreaming(true);
+        if (!isV4) applyStreaming(true);
         break;
       case 'session_ended':
         legacySessionRunningRef.current = false;
-        setIsStreaming(false); activeTurnRef.current = null;
-        if (!pendingApprovalRef.current?.decisionUncertain && !pendingApprovalRef.current?.decisionUnconfirmed) { pendingApprovalRef.current = null; setPendingApproval(null); dropQueuedApprovals(); }
+        applyStreaming(false); activeTurnRef.current = null;
+        if (!pendingApprovalRef.current?.decisionUncertain && !pendingApprovalRef.current?.decisionUnconfirmed) { applyPendingApproval(null); dropQueuedApprovals(); }
         updateTools([]);
         break;
       case 'user_message_accepted': {
-        if (runtime === 'codex' && event.turnId) { activeTurnRef.current = event.turnId; setIsStreaming(true); }
+        if (runtime === 'codex' && event.turnId) { activeTurnRef.current = event.turnId; applyStreaming(true); }
         let images = null;
         try {
           if (Object.prototype.hasOwnProperty.call(event, 'attachments')) {
@@ -286,10 +443,10 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
             if (!Array.isArray(event.attachments) || event.attachments.length) images = cloneImageAttachments(event.attachments);
           }
         } catch {
-          setSendError('Image message metadata could not be read. Your draft and request identity were kept. Reconnect to recover the conversation.');
+          applySendError('Image message metadata could not be read. Your draft and request identity were kept. Reconnect to recover the conversation.');
           break;
         }
-        setMessages(previous => mergeUserMessage(previous, {
+        applyMessages(previous => mergeUserMessage(previous, {
           role: 'user', content: event.content, ...messageIdentity,
           ...(images ? { attachments: images } : {}),
           ...(event.requestId ? { requestId: event.requestId } : {}),
@@ -300,40 +457,43 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
       case 'command_accepted':
         if (isV4 && event.command === 'compact' && typeof event.turnId === 'string' && event.turnId
           && Number.isSafeInteger(event.seq) && event.seq > 0) {
-          activeTurnRef.current = event.turnId; setIsStreaming(true);
+          activeTurnRef.current = event.turnId; applyStreaming(true);
         }
         break;
       case 'turn_started':
-        activeTurnRef.current = event.turnId; setIsStreaming(true);
+        activeTurnRef.current = event.turnId; applyStreaming(true);
         break;
       case 'turn_completed':
         if (hasReceipts && typeof event.turnId === 'string' && event.turnId) {
           if (runtime === 'codex') completedTurnsRef.current.add(event.turnId);
           const completionStatus = ['cancelled', 'interrupted', 'failed'].includes(event.status) ? event.status : 'unconfirmed';
-          setMessages(previous => previous.map(message => message.turnId === event.turnId && message.streaming
+          applyMessages(previous => previous.map(message => message.turnId === event.turnId && message.streaming
             ? (message.role === 'assistant' ? { ...message, streaming: false, completionStatus } : { ...message, streaming: false }) : message));
         }
         if (!activeTurnRef.current || activeTurnRef.current === event.turnId) {
-          activeTurnRef.current = null; setIsStreaming(false);
+          activeTurnRef.current = null; applyStreaming(false);
           if (!isV4) {
             updateTools([]);
             if (pendingApprovalRef.current?.turnId === event.turnId && !pendingApprovalRef.current?.decisionUncertain && !pendingApprovalRef.current?.decisionUnconfirmed) {
-              pendingApprovalRef.current = null; setPendingApproval(null);
-              dropQueuedApprovals(event.turnId); promoteNextApproval();
+              applyPendingApproval(null);
+              dropQueuedApprovals(event.turnId); promoteQueuedApproval();
             } else dropQueuedApprovals(event.turnId);
           }
-          if (!isV4) setMessages(previous => previous.map(message => message.turnId === event.turnId ? { ...message, streaming: false } : message));
+          if (!isV4) applyMessages(previous => previous.map(message => message.turnId === event.turnId ? { ...message, streaming: false } : message));
         }
         break;
       case 'message_started':
-        setIsStreaming(true);
-        if (event.role === 'assistant' && event.messageId) setMessages(previous => previous.some(message => message.messageId === event.messageId) ? previous : insertMessage(previous, { role: 'assistant', content: '', ts: event.ts, streaming: true, ...(isV4 ? { completionStatus: 'streaming' } : {}), ...messageIdentity }));
+        applyStreaming(true);
+        if (event.role === 'assistant' && event.messageId) applyMessages(previous => previous.some(message => message.messageId === event.messageId) ? previous : insertMessage(previous, { role: 'assistant', content: '', ts: event.ts, streaming: true, ...(isV4 ? { completionStatus: 'streaming' } : {}), ...messageIdentity }));
         break;
       case 'message_delta':
       case 'message_completed': {
         const completed = event.type === 'message_completed';
-        if (event.role === 'assistant') {
-          setMessages(previous => {
+        if (!completed) {
+          applyMessages(previous => reduceMessageDelta(previous, event, { isV4, hasReceipts }));
+          if (event.role === 'assistant') applyStreaming(true);
+        } else if (event.role === 'assistant') {
+          applyMessages(previous => {
             const index = event.messageId
               ? previous.findIndex(message => message.role === 'assistant' && message.messageId === event.messageId)
               : previous.length - 1;
@@ -341,29 +501,28 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
             const matches = existing?.role === 'assistant' && (event.messageId || existing.streaming);
             const next = {
               ...(matches ? existing : {}), role: 'assistant',
-              content: completed ? event.content : (matches ? existing.content : '') + event.content,
-              ts: event.ts, streaming: !completed, ...messageIdentity,
-              ...(isV4 ? { completionStatus: completed ? 'completed' : 'streaming' } : {}),
+              content: event.content,
+              ts: event.ts, streaming: false, ...messageIdentity,
+              ...(isV4 ? { completionStatus: 'completed' } : {}),
               ...(matches && Number.isSafeInteger(existing.seq) ? { seq: existing.seq } : {}),
             };
             return matches ? previous.map((message, position) => position === index ? next : message) : insertMessage(previous, next);
           });
-          if (!completed) setIsStreaming(true);
-          else if (!hasReceipts && !legacySessionRunningRef.current) setIsStreaming(false);
+          if (!hasReceipts && !legacySessionRunningRef.current) applyStreaming(false);
         } else if (WORK_MESSAGE_ROLES.has(event.role) && event.messageId) {
-          setMessages(previous => {
+          applyMessages(previous => {
             const index = previous.findIndex(message => message.role === event.role && message.messageId === event.messageId);
             const existing = previous[index];
             const next = {
               ...existing, role: event.role,
-              content: completed ? event.content : (existing?.content || '') + event.content,
-              ts: existing?.ts ?? event.ts, streaming: !completed, ...messageIdentity,
+              content: event.content,
+              ts: existing?.ts ?? event.ts, streaming: false, ...messageIdentity,
               ...(existing && Number.isSafeInteger(existing.seq) ? { seq: existing.seq } : {}),
             };
             return existing ? previous.map((message, position) => position === index ? next : message) : insertMessage(previous, next);
           });
-        } else if (event.role === 'user' && completed) {
-          setMessages(previous => {
+        } else if (event.role === 'user') {
+          applyMessages(previous => {
             const pending = !hasReceipts ? previous.findIndex(message => message.legacyPending && message.content === event.content) : -1;
             if (pending >= 0) return previous.map((message, index) => index === pending
               ? { role: 'user', content: event.content, ts: event.ts, ...messageIdentity } : message);
@@ -378,12 +537,12 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
         break;
       }
       case 'tool_output':
-        updateTools(currentToolCallsRef.current.map(tool => matchesToolCall(tool, event) ? { ...tool, result: (tool.result || '') + event.output } : tool));
+        updateTools(reduceToolOutput(currentToolCallsRef.current, event));
         break;
       case 'tool_completed': {
         const tool = currentToolCallsRef.current.find(existing => matchesToolCall(existing, event));
         updateTools(currentToolCallsRef.current.filter(existing => existing !== tool));
-        if (tool) setMessages(previous => event.toolCallId && previous.some(message => message.role === 'tool' && matchesToolCall(message, event)) ? previous : insertMessage(previous, {
+        if (tool) applyMessages(previous => event.toolCallId && previous.some(message => message.role === 'tool' && matchesToolCall(message, event)) ? previous : insertMessage(previous, {
           role: 'tool', toolName: tool.toolName, toolInput: tool.toolInput,
           toolCallId: event.toolCallId, turnId: event.turnId ?? tool.turnId,
           result: event.result, isError: event.isError, ts: event.ts,
@@ -404,7 +563,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
             const saved = approvalStore().read();
             if (saved && saved.approvalId !== approval.approvalId) {
               const unresolved = { approvalId: saved.approvalId, toolName: 'Unknown action', description: 'A previous approval needs review. Check the conversation history.', decisionUnconfirmed: true };
-              pendingApprovalRef.current = unresolved; setPendingApproval(unresolved);
+              applyPendingApproval(unresolved);
               break;
             }
             if (saved) { approval.decisionUnconfirmed = true; approval.reviewUnavailable = saved.mode === 'legacy'; }
@@ -414,7 +573,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
         if (runtime === 'codex' && (prior?.decisionUncertain || prior?.decisionUnconfirmed)) {
           if (prior.approvalId !== approval.approvalId || (prior.turnId || '') !== (approval.turnId || '')) break;
           const enriched = { ...prior, ...approval, decisionUncertain: prior.decisionUncertain, decisionUnconfirmed: prior.decisionUnconfirmed, approved: prior.approved, forSession: prior.forSession };
-          pendingApprovalRef.current = enriched; setPendingApproval(enriched);
+          applyPendingApproval(enriched);
           break;
         }
         if (runtime !== 'codex' && approval.approvalId && prior && prior.approvalId && prior.approvalId !== approval.approvalId) {
@@ -424,8 +583,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
             : [...queue, approval]);
           break;
         }
-        pendingApprovalRef.current = approval;
-        setPendingApproval(approval); setApprovalError('');
+        applyPendingApproval(approval); applyApprovalError('');
         break;
       }
       case 'approval_decision_reserved': {
@@ -434,7 +592,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
           const matches = approval?.approvalId === event.approvalId && (approval?.turnId || '') === (event.turnId || '');
           const action = matches ? approval : { approvalId: event.approvalId, turnId: event.turnId, toolName: 'Unknown action', description: 'Action details are unavailable. Check the conversation history before acknowledging.' };
           const reserved = { ...action, decisionUnconfirmed: true, reservationId: event.reservationId };
-          pendingApprovalRef.current = reserved; setPendingApproval(reserved); setApprovalError('');
+          applyPendingApproval(reserved); applyApprovalError('');
         }
         break;
       }
@@ -444,7 +602,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
           const matches = approval?.approvalId === event.approvalId && (approval?.turnId || '') === (event.turnId || '');
           const action = matches ? approval : { approvalId: event.approvalId, turnId: event.turnId, toolName: 'Unknown action', description: 'Action details are unavailable. Check the conversation history before acknowledging.' };
           const uncertain = { ...action, decisionUncertain: true, decisionUnconfirmed: false, approved: event.approved, forSession: event.forSession === true };
-          pendingApprovalRef.current = uncertain; setPendingApproval(uncertain); setApprovalError('');
+          applyPendingApproval(uncertain); applyApprovalError('');
         }
         break;
       }
@@ -452,17 +610,17 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
       case 'approval_resolved':
         if (runtime === 'codex' && event.approvalId) {
           try { void approvalStore().clear(event.approvalId).catch(() => setApprovalError('Approval recovery could not be cleared. Reopen the conversation to check it.')); }
-          catch { setApprovalError('Approval recovery could not be cleared. Reopen the conversation to check it.'); }
+          catch { applyApprovalError('Approval recovery could not be cleared. Reopen the conversation to check it.'); }
         }
         if (event.type === 'approval_resolved' && event.approved === false && event.reason === 'Approval expired') {
           // An unanswered request timed out; say so rather than letting it read as a refusal.
           const toolName = pendingApprovalRef.current?.approvalId === event.approvalId ? pendingApprovalRef.current.toolName : '';
           const content = `The ${toolName ? `${toolName} ` : ''}approval expired before anyone answered it. Ask again if it is still needed.`;
-          setMessages(previous => insertMessage(previous, { role: 'error', content, ts: event.ts, ...messageIdentity }));
+          applyMessages(previous => insertMessage(previous, { role: 'error', content, ts: event.ts, ...messageIdentity }));
         }
         if (event.approvalId && pendingApprovalRef.current?.approvalId === event.approvalId) {
-          pendingApprovalRef.current = null; setPendingApproval(null); setApprovalError('');
-          promoteNextApproval();
+          applyPendingApproval(null); applyApprovalError('');
+          promoteQueuedApproval();
         } else if (event.approvalId && approvalQueueRef.current.some(entry => entry.approvalId === event.approvalId)) {
           setApprovalQueue(approvalQueueRef.current.filter(entry => entry.approvalId !== event.approvalId));
         }
@@ -472,8 +630,8 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
         break;
       case 'error':
         if (['v4_cleanup_pending', 'codex_cleanup_pending'].includes(event.code)) updateCleanup(true);
-        setMessages(previous => insertMessage(previous, { role: 'error', content: event.message, ts: event.ts, ...messageIdentity }));
-        if (!hasReceipts) { legacySessionRunningRef.current = false; setIsStreaming(false); }
+        applyMessages(previous => insertMessage(previous, { role: 'error', content: event.message, ts: event.ts, ...messageIdentity }));
+        if (!hasReceipts) { legacySessionRunningRef.current = false; applyStreaming(false); }
         break;
       default:
         break;
@@ -488,6 +646,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
     if (environmentSignal.aborted) return;
     const remote = Boolean(getActiveEnvironment());
     const resetModel = () => {
+      cancelPendingDeltas();
       resetControls();
       setContextUsage(null);
       lastSeqRef.current = 0;
@@ -592,7 +751,36 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
           previous = event.seq;
         }
         resetModel();
-        for (const event of snapshot.events) { lastSeqRef.current = event.seq;processEvent(event); }
+        const batch = {
+          messages: [],
+          tools: [],
+          control: emptyControls(controlScope, controlGenerationRef.current),
+          contextUsage: null,
+          hasContextUsage: false,
+          turnState: null,
+          hasTurnState: false,
+          isStreaming: false,
+          pendingApproval: null,
+          requiresCleanup: cleanupRequiredRef.current,
+          hasCleanup: false,
+          sendError: '',
+          hasSendError: false,
+          approvalError: '',
+          hasApprovalError: false,
+          controlError: '',
+          hasControlError: false,
+        };
+        for (const event of snapshot.events) { lastSeqRef.current = event.seq; processEvent(event, batch); }
+        setMessages(batch.messages);
+        setCurrentToolCalls(batch.tools);
+        setPendingApproval(batch.pendingApproval);
+        if (isV4) setControlProjection(batch.control);
+        if (batch.hasContextUsage) setContextUsage(batch.contextUsage);
+        if (batch.hasTurnState) setTurnState(batch.turnState);
+        if (batch.hasCleanup) setRequiresCleanup(batch.requiresCleanup);
+        if (batch.hasSendError) setSendError(batch.sendError);
+        if (batch.hasApprovalError) setApprovalError(batch.approvalError);
+        if (batch.hasControlError) setControlError(batch.controlError);
         setIsStreaming(false);
         setTransportError('Saved history loaded; live updates are paused. Reload after upgrading the relay and host, or use a direct connection.');
       } catch {
@@ -677,7 +865,12 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
               }
               lastSeqRef.current = seq;
             }
-            processEvent(data.event);
+            if (STREAMING_DELTA_TYPES.has(data.event.type)) {
+              enqueueDeltaEvent(data.event);
+            } else {
+              flushPendingDeltas();
+              processEvent(data.event);
+            }
           }
         } catch { /* Ignore malformed transport events. */ }
       };
@@ -687,9 +880,11 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
         wsRef.current = null;
         isConnectingRef.current = false;
         if (event.code === 1009) {
+          cancelPendingDeltas();
           void recoverHistory();
           return;
         }
+        flushPendingDeltas();
         if (isPermanentSocketClose(event, remote)) {
           stop();
           return;
@@ -712,6 +907,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
 
     return () => {
       disposed = true;
+      cancelPendingDeltas();
       stopWatchdog();
       historyRecovery?.abort();
       environmentSignal.removeEventListener('abort', stop);
@@ -727,7 +923,7 @@ export function useStructuredSession({ sessionId, active = true, runtime, status
       wsRef.current = null;
       socket?.close();
     };
-  }, [sessionId, active, processEvent, resetControls, controlScope, environmentSignal, reconnectRevision, setApprovalQueue]);
+  }, [sessionId, active, processEvent, resetControls, cancelPendingDeltas, flushPendingDeltas, enqueueDeltaEvent, isV4, controlScope, environmentSignal, reconnectRevision, setApprovalQueue]);
 
   useEffect(() => {
     if (windowActive && active && sessionId) void connectRef.current?.();

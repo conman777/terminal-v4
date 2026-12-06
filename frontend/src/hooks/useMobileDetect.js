@@ -1,22 +1,21 @@
 import { useState, useEffect } from 'react';
 const MOBILE_MAX_WIDTH = 768;
 
+function getViewportWidth() {
+  if (typeof window === 'undefined') return 0;
+  const visualWidth = window.visualViewport?.width || 0;
+  const docWidth = document.documentElement?.clientWidth || 0;
+  return Math.max(window.innerWidth || 0, visualWidth, docWidth);
+}
+
+export function isMobileViewport() {
+  if (typeof window === 'undefined') return false;
+  return getViewportWidth() <= MOBILE_MAX_WIDTH;
+}
+
 export function useMobileDetect() {
-  const getViewportWidth = () => {
-    if (typeof window === 'undefined') return 0;
-    const visualWidth = window.visualViewport?.width || 0;
-    const docWidth = document.documentElement?.clientWidth || 0;
-    return Math.max(window.innerWidth || 0, visualWidth, docWidth);
-  };
-
-  const getIsMobile = () => {
-    if (typeof window === 'undefined') return false;
-    const width = getViewportWidth();
-    return width <= MOBILE_MAX_WIDTH;
-  };
-
   // Initialize from actual window traits to prevent layout flash
-  const [isMobile, setIsMobile] = useState(() => getIsMobile());
+  const [isMobile, setIsMobile] = useState(() => isMobileViewport());
 
   useEffect(() => {
     let debounceTimer = null;
@@ -27,12 +26,12 @@ export function useMobileDetect() {
     const checkMobile = () => {
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
-        setIsMobile(getIsMobile());
+        setIsMobile(isMobileViewport());
       }, 400);
     };
 
     // Re-check immediately on mount (no debounce needed — no terminals mounted yet).
-    setIsMobile(getIsMobile());
+    setIsMobile(isMobileViewport());
 
     window.addEventListener('resize', checkMobile);
     window.addEventListener('orientationchange', checkMobile);

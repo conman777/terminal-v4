@@ -1,5 +1,6 @@
 let activeEnvironment = null;
 let identityScope = '';
+let linkedEnvironmentCount = null;
 
 function abortEnvironmentRequests() {
   generation.abort();
@@ -14,15 +15,33 @@ export function setEnvironmentIdentity(userId, homeOrigin = window.location.orig
   abortEnvironmentRequests();
   identityScope = nextScope;
   activeEnvironment = null;
+  linkedEnvironmentCount = null;
+  listeners.forEach(listener => listener());
+}
+
+export function getLinkedEnvironmentCount() { return linkedEnvironmentCount; }
+
+export function setLinkedEnvironmentCount(count) {
+  const next = typeof count === 'number' && count >= 0 ? count : null;
+  if (next === linkedEnvironmentCount) return;
+  linkedEnvironmentCount = next;
   listeners.forEach(listener => listener());
 }
 
 export function restoreActiveEnvironment(devices) {
+  if (Array.isArray(devices)) {
+    const activeDevices = devices.filter(device => !device.revoked && !device.revokedAt && (device.expiresAt == null || Number(device.expiresAt) > Date.now() / 1000));
+    linkedEnvironmentCount = activeDevices.length;
+  }
   let id;
-  try { id = identityScope ? localStorage.getItem(selectionKey()) : null; } catch { return null; }
+  try { id = identityScope ? localStorage.getItem(selectionKey()) : null; } catch {
+    listeners.forEach(listener => listener());
+    return null;
+  }
   const selected = Array.isArray(devices)
     ? devices.find(device => device.id === id && !device.revoked && !device.revokedAt && (device.expiresAt == null || Number(device.expiresAt) > Date.now() / 1000)) : null;
   setActiveEnvironment(selected || null);
+  listeners.forEach(listener => listener());
   return selected || null;
 }
 

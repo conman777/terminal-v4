@@ -1903,13 +1903,29 @@ impl StructuredSessionManager {
             .lock()
             .await
             .iter()
+            .filter(|(_, session)| session.owner == user_id)
             .map(|(id, session)| (id.clone(), session.clone()))
             .collect();
+        #[cfg(unix)]
+        let outstanding_delegations = if sessions.is_empty() {
+            None
+        } else {
+            self.inner
+                .delegation_supervisor
+                .get()
+                .and_then(|supervisor| supervisor.outstanding_parents(user_id).ok())
+        };
+        #[cfg(unix)]
+        let outstanding_background = if sessions.is_empty() {
+            None
+        } else {
+            self.inner
+                .background_processes
+                .get()
+                .map(|processes| processes.outstanding_sessions_for_owner(user_id).ok())
+        };
         let mut read = Vec::new();
         for (id, session) in sessions {
-            if session.owner != user_id {
-                continue;
-            }
             #[cfg(unix)]
             let queue_gate = queue::lifecycle_gate(self, user_id, &id).ok();
             #[cfg(unix)]
@@ -1926,23 +1942,14 @@ impl StructuredSessionManager {
             let seq = state.events.last().map_or(0, StructuredSessionEvent::seq);
             #[cfg(unix)]
             let delegation_quiet = crate::v4_agent::supports(&state.provider)
-                && match (
-                    self.inner.delegation_supervisor.get(),
-                    state.session_incarnation,
-                ) {
-                    (Some(supervisor), Some(incarnation)) => {
-                        supervisor
-                            .parent_has_outstanding(user_id, &state.id, incarnation.0)
-                            .ok()
-                            == Some(false)
-                            && self
-                                .inner
-                                .background_processes
-                                .get()
-                                .is_none_or(|processes| {
-                                    processes.session_has_outstanding(user_id, &state.id).ok()
-                                        == Some(false)
-                                })
+                && match (outstanding_delegations.as_ref(), state.session_incarnation) {
+                    (Some(delegations), Some(incarnation)) => {
+                        delegations.is_quiet(&state.id, incarnation.0)
+                            && match outstanding_background.as_ref() {
+                                None => true,
+                                Some(Some(background)) => background.is_quiet(&state.id),
+                                Some(None) => false,
+                            }
                     }
                     _ => false,
                 };

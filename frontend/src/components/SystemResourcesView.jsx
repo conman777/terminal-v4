@@ -7,6 +7,7 @@ import { createTicketedUrl } from '../utils/downloadTickets';
 import { routeEnvironmentPath } from '../utils/remoteEnvironments';
 import { useSystemStatsPolling } from '../hooks/useSystemStatsPolling';
 import { isWindowActive, subscribeWindowActivity } from '../utils/windowActivity';
+import { setVisibleInterval } from '../utils/visibleInterval';
 
 // Format bytes to human-readable GB
 function formatBytes(bytes) {
@@ -120,8 +121,7 @@ export function SystemResourcesView({ onClose } = {}) {
     };
 
     fetchHistory();
-    const interval = setInterval(fetchHistory, 60000);
-    return () => clearInterval(interval);
+    return setVisibleInterval(fetchHistory, 60000);
   }, [historyRange, windowActive]);
 
   // API latency measurement
@@ -144,8 +144,7 @@ export function SystemResourcesView({ onClose } = {}) {
     };
 
     measureLatency();
-    const interval = setInterval(measureLatency, 10000);
-    return () => clearInterval(interval);
+    return setVisibleInterval(measureLatency, 10000);
   }, [windowActive]);
 
   // WebSocket latency
@@ -160,7 +159,7 @@ export function SystemResourcesView({ onClose } = {}) {
     setWsTarget(wsUrl);
 
     let ws;
-    let pingInterval;
+    let stopPing = null;
     let pingStart = 0;
     let disposed = false;
 
@@ -184,7 +183,7 @@ export function SystemResourcesView({ onClose } = {}) {
 
       ws.onopen = () => {
         if (viaEnvironment) ws.send(JSON.stringify({ type: 'auth', token: getAccessToken() }));
-        pingInterval = setInterval(() => {
+        stopPing = setVisibleInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
             pingStart = performance.now();
             ws.send('ping');
@@ -201,14 +200,15 @@ export function SystemResourcesView({ onClose } = {}) {
       };
 
       ws.onerror = () => setWsLatencyMs(null);
-      ws.onclose = () => clearInterval(pingInterval);
+      ws.onclose = () => { stopPing?.(); stopPing = null; };
     };
 
     void connect();
 
     return () => {
       disposed = true;
-      clearInterval(pingInterval);
+      stopPing?.();
+      stopPing = null;
       if (ws) ws.close();
     };
   }, [windowActive]);

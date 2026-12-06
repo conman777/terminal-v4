@@ -606,6 +606,8 @@ function generateToolSummary(tool, input, output, isError) {
   }
 }
 
+const renderMarkdownCodeActions = (code) => <CopyButton text={code} />;
+
 // Markdown renderer
 const MarkdownContent = memo(function MarkdownContent({ content, workspacePath, onFileClick }) {
   if (!content) return null;
@@ -616,7 +618,7 @@ const MarkdownContent = memo(function MarkdownContent({ content, workspacePath, 
       linkClassName="md-link"
       workspacePath={workspacePath}
       onFileClick={onFileClick}
-      renderCodeActions={(code) => <CopyButton text={code} />}
+      renderCodeActions={renderMarkdownCodeActions}
     />
   );
 });

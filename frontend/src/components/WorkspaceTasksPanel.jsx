@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '../utils/api';
 import './WorkspaceTasksPanel.css';
+import { setVisibleInterval } from '../utils/visibleInterval';
 
 const nativeAgents = [{ id: 'claude', label: 'Claude Code' }, { id: 'codex', label: 'Codex' }];
 const terminalStatuses = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
@@ -127,8 +128,8 @@ export function WorkspaceTasksPanel({ workspacePath = '', currentSessionId, onIn
     setPending(false);
     setError(''); setLoadError('');
     load(controller.signal);
-    const timer = setInterval(() => load(controller.signal), 5000);
-    return () => { controller.abort(); clearInterval(timer); generation.current += 1; };
+    const stopPolling = setVisibleInterval(() => load(controller.signal), 5000);
+    return () => { controller.abort(); stopPolling(); generation.current += 1; };
   }, [load]);
 
   const mutate = async (url, options, clearDraft = false, advanced = false) => {

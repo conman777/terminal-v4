@@ -7,23 +7,37 @@ import { cloneImageAttachments, sameImageInput } from './userImageInput';
 import { createUserImageDraftStore } from './userImageDraftStore';
 
 const stores = new WeakMap();
+const textEncoder = new TextEncoder();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_RECORD_BYTES = 1_000_000;
+const STORAGE_PERSIST_DEBOUNCE_MS = 250;
 const SAVE_ERROR = 'This draft could not be saved on this device. Your text was kept. Free local storage and retry before sending.';
 const CHANGED_ERROR = 'A newer saved draft or request was found. Your local text was kept. Review the pending request before retrying.';
 const emptySnapshot = Object.freeze({ text: '', revision: '', pending: null, isSending: false, error: '' });
-const emptyStore = { getSnapshot: () => emptySnapshot, subscribe: () => () => {}, setText: () => {}, clearIfUnchanged: () => {} };
+const emptyStore = { getSnapshot: () => emptySnapshot, subscribe: () => () => {}, setText: () => {}, clearIfUnchanged: () => {}, flush: () => true };
 const SYNC_IDLE_MS = 1000;
 const SYNC_PULL_GAP_MS = 2000;
 const SYNC_INTENT_WAIT_MS = 2000;
 const sameAttachments = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
+const exceedsMaxRecordBytes = (value) => value.length > MAX_RECORD_BYTES || (value.length * 3 > MAX_RECORD_BYTES && textEncoder.encode(value).length > MAX_RECORD_BYTES);
 
 function createStore(sessionId, home, signal, storage, syncRequested) {
   const key = `composerDraft:v1:${encodeURIComponent(home)}:${sessionId}`;
   const fresh = () => ({ version: 1, home, sessionId, text: '', revision: createUuid(), pending: null });
   let record = fresh(), snapshot = emptySnapshot, savedRaw, error = '', corrupt = false, dirtyText = false, lease = null;
+  let persistTimer = null, pendingPersist = null, lastPersistAt = -Infinity;
   const listeners = new Set();
   let imageStore = null, imageUnsubscribe = null, imageContext = null, imageLatched = false;
+  function clearPersistTimer() {
+    if (persistTimer) { clearTimeout(persistTimer); persistTimer = null; }
+  }
+  function flushPersist() {
+    clearPersistTimer();
+    if (!pendingPersist) return true;
+    const next = pendingPersist;
+    pendingPersist = null;
+    return save(next, false, dirtyText ? next : null, false);
+  }
   function publish() {
     const image = imageStore?.getSnapshot();
     const source = image || record;
@@ -34,7 +48,7 @@ function createStore(sessionId, home, signal, storage, syncRequested) {
   }
   function read(raw) {
     if (raw == null) return fresh();
-    if (raw.length > MAX_RECORD_BYTES || new TextEncoder().encode(raw).length > MAX_RECORD_BYTES) throw new Error('Saved draft is too large.');
+    if (exceedsMaxRecordBytes(raw)) throw new Error('Saved draft is too large.');
     const value = JSON.parse(raw);
     if (!value || value.version !== 1 || value.home !== home || value.sessionId !== sessionId || typeof value.text !== 'string' || !UUID.test(value.revision)
       || (value.pending != null && (!UUID.test(value.pending.requestId) || typeof value.pending.text !== 'string' || !UUID.test(value.pending.draftRevision)))) throw new Error('Invalid saved draft.');
@@ -52,7 +66,8 @@ function createStore(sessionId, home, signal, storage, syncRequested) {
       savedRaw = raw; corrupt = false; error = ''; publish();
     } catch { corrupt = true; error = 'Saved draft could not be read. Its request identity was kept. Start another conversation or restore device storage before sending.'; publish(); }
   }
-  function save(next, required = false, localDraft = dirtyText ? next : null) {
+  function save(next, required = false, localDraft = dirtyText ? next : null, shouldSchedulePush = true) {
+    clearPersistTimer(); pendingPersist = null;
     if (signal.aborted) return false;
     try {
       if (corrupt) throw new Error('Saved draft is unreadable');
@@ -65,10 +80,10 @@ function createStore(sessionId, home, signal, storage, syncRequested) {
         savedRaw = currentRaw; dirtyText = Boolean(localDraft); error = CHANGED_ERROR; publish(); return false;
       }
       const encoded = JSON.stringify(next);
-      if (new TextEncoder().encode(encoded).length > MAX_RECORD_BYTES) throw new Error('Draft record is too large');
-      storage.setItem(key, encoded); savedRaw = encoded; record = next; dirtyText = false; error = '';
+      if (exceedsMaxRecordBytes(encoded)) throw new Error('Draft record is too large');
+      storage.setItem(key, encoded); savedRaw = encoded; lastPersistAt = Date.now(); record = next; dirtyText = false; error = '';
       if (remote && remote.text === next.text) remote = null;
-      publish(); schedulePush(); return true;
+      publish(); if (shouldSchedulePush) schedulePush(); return true;
     } catch {
       if (!required) record = next;
       if (!corrupt) error = SAVE_ERROR;
@@ -177,9 +192,21 @@ function createStore(sessionId, home, signal, storage, syncRequested) {
   }
   const unwatch = syncRequested ? watchComposerDraftVisibility({
     onVisible: () => { if (listeners.size) void pull(); },
-    onHidden: () => { if (pushTimer) void push(); },
+    onHidden: () => { flushPersist(); if (pushTimer) void push(); },
   }) : () => {};
-  signal.addEventListener?.('abort', () => { clearTimeout(pushTimer); pushTimer = null; unwatch(); }, { once: true });
+  const onVisibilityChange = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') flushPersist();
+  };
+  const onPageHide = () => { flushPersist(); };
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange);
+  if (typeof window !== 'undefined') window.addEventListener('pagehide', onPageHide);
+  signal.addEventListener?.('abort', () => {
+    clearPersistTimer(); pendingPersist = null;
+    clearTimeout(pushTimer); pushTimer = null;
+    unwatch();
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange);
+    if (typeof window !== 'undefined') window.removeEventListener('pagehide', onPageHide);
+  }, { once: true });
 
   const store = {
     getSnapshot: () => snapshot,
@@ -190,6 +217,7 @@ function createStore(sessionId, home, signal, storage, syncRequested) {
       return () => listeners.delete(listener);
     },
     refresh,
+    flush: flushPersist,
     pullServer: force => pull(force),
     // Waits (bounded) for a prepared send's request id to reach the server, so a retry from
     // another device reuses it. Returns the intent to send, which may be the other device's.
@@ -223,6 +251,7 @@ function createStore(sessionId, home, signal, storage, syncRequested) {
       if (imageStore && imageStore.getSnapshot().storageState !== 'closed' && imageContext?.isCurrent()) return imageStore;
       const retainedDraft = imageStore?.getSnapshot();
       imageUnsubscribe?.(); imageStore?.close();
+      clearPersistTimer(); pendingPersist = null;
       imageLatched = true; imageContext = context;
       imageStore = createUserImageDraftStore({ scope: context.scope, signal: context.signal,
         isCurrent: () => !signal.aborted && !context.signal?.aborted && context.isCurrent(),
@@ -243,7 +272,35 @@ function createStore(sessionId, home, signal, storage, syncRequested) {
         return;
       }
       dirtyText = true;
-      save({ ...record, text, revision: createUuid() });
+      const next = { ...record, text, revision: createUuid() };
+      const now = Date.now();
+      if (!persistTimer && (savedRaw == null || now - lastPersistAt >= STORAGE_PERSIST_DEBOUNCE_MS)) {
+        save(next);
+        return;
+      }
+      if (corrupt) {
+        record = next;
+        publish();
+        return;
+      }
+      const encoded = JSON.stringify(next);
+      if (exceedsMaxRecordBytes(encoded)) {
+        record = next;
+        error = SAVE_ERROR;
+        publish();
+        return;
+      }
+      record = next;
+      error = '';
+      if (remote && remote.text === next.text) remote = null;
+      pendingPersist = next;
+      publish();
+      schedulePush();
+      clearPersistTimer();
+      persistTimer = setTimeout(() => {
+        persistTimer = null;
+        flushPersist();
+      }, STORAGE_PERSIST_DEBOUNCE_MS);
     },
     ensureSavedForPaste(text, revision) {
       if (signal.aborted || imageLatched || corrupt || record.pending || record.text !== text || record.revision !== revision) return false;

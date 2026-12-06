@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import ThreadsSessionItem from './ThreadsSessionItem';
 import ThreadNotice from './ThreadNotice';
 import { useTheme } from '../contexts/ThemeContext';
@@ -65,7 +65,31 @@ const APP_ICONS = {
   Screenshots: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></svg>,
 };
 
-export default function ThreadsSidebar({
+const siblingMapsByList = new WeakMap();
+
+function getSiblingsFor(list, path, pinned) {
+  if (!list || list.length < 2) return [];
+  let map = siblingMapsByList.get(list);
+  if (!map) {
+    map = new Map();
+    for (const other of list) {
+      if (other.thread?.archived) continue;
+      const otherPath = sessionProjectPath(other);
+      if (!otherPath) continue;
+      const key = `${otherPath}\0${other.thread?.pinned ? '1' : '0'}`;
+      let bucket = map.get(key);
+      if (!bucket) {
+        bucket = [];
+        map.set(key, bucket);
+      }
+      bucket.push(other.id);
+    }
+    siblingMapsByList.set(list, map);
+  }
+  return map.get(`${path}\0${pinned ? '1' : '0'}`) || [];
+}
+
+const ThreadsSidebar = memo(function ThreadsSidebar({
   isCollapsed,
   workspacePath,
   onSelectHistorySession,
@@ -129,15 +153,6 @@ export default function ThreadsSidebar({
   const threadNodesRef = useRef(new Map());
   const projectTogglesRef = useRef(new Map());
   const restoreThreadFocusRef = useRef(null);
-  useLayoutEffect(() => {
-    const request = restoreThreadFocusRef.current;
-    restoreThreadFocusRef.current = null;
-    if (request && document.activeElement === document.body) {
-      const target = threadNodesRef.current.get(request.sessionId)?.querySelector('.threads-session-select')
-        || projectTogglesRef.current.get(request.projectKey);
-      target?.focus();
-    }
-  });
   useEffect(() => {
     const closeAccountMenu = event => {
       const menu = accountMenuRef.current;
@@ -242,21 +257,61 @@ export default function ThreadsSidebar({
   const filteredPinnedSessions = useMemo(() => applyProjectOrder(pinnedSessions.filter(isVisible), threadOrder.orders, sessionProjectPath), [pinnedSessions, projectFilter, normalizedQuery, matchingProjects, threadOrder.orders]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const filteredArchivedSessions = useMemo(() => archivedSessions.filter(isVisible), [archivedSessions, projectFilter, normalizedQuery, matchingProjects]);
-  useSnoozeExpiry([...filteredPinnedSessions, ...recentSessions]);
-  const snoozedSessions = [...filteredPinnedSessions, ...recentSessions]
-    .filter(session => isSnoozedThread(session, sessionActivity?.[session.id]));
-  const snoozedIds = new Set(snoozedSessions.map(session => session.id));
-  const settledSessions = [...filteredPinnedSessions, ...recentSessions]
-    .filter(session => !sessionLoadError && !snoozedIds.has(session.id) && isSettledThread(session, sessionActivity?.[session.id]));
-  const settledIds = new Set(settledSessions.map(session => session.id));
-  const workingSessions = recentSessions.filter(session => {
-    const activity = sessionActivity?.[session.id];
-    const busy = typeof activity?.isBusy === 'boolean' ? activity.isBusy : session.isBusy === true;
-    return !sessionLoadError && session.id !== activeSessionId && !snoozedIds.has(session.id) && !settledIds.has(session.id)
-      && ['accepted', 'running'].includes(session.status) && busy
-      && session.threadLifecycle?.supported === true && session.threadLifecycle.requiresAttention === false;
-  });
-  const workingIds = new Set(workingSessions.map(session => session.id));
+  const allFilteredSessions = useMemo(
+    () => [...filteredPinnedSessions, ...recentSessions],
+    [filteredPinnedSessions, recentSessions]
+  );
+  useSnoozeExpiry(allFilteredSessions);
+  const {
+    snoozedSessions,
+    settledSessions,
+    workingSessions,
+    mainRecentSessions,
+    visiblePinnedSessions,
+  } = useMemo(() => {
+    const snoozed = [];
+    const snoozedIds = new Set();
+    for (const session of allFilteredSessions) {
+      if (isSnoozedThread(session, sessionActivity?.[session.id])) {
+        snoozed.push(session);
+        snoozedIds.add(session.id);
+      }
+    }
+    const settled = [];
+    const settledIds = new Set();
+    if (!sessionLoadError) {
+      for (const session of allFilteredSessions) {
+        if (!snoozedIds.has(session.id) && isSettledThread(session, sessionActivity?.[session.id])) {
+          settled.push(session);
+          settledIds.add(session.id);
+        }
+      }
+    }
+    const working = [];
+    const mainRecent = [];
+    for (const session of recentSessions) {
+      if (snoozedIds.has(session.id) || settledIds.has(session.id)) continue;
+      const activity = sessionActivity?.[session.id];
+      const busy = typeof activity?.isBusy === 'boolean' ? activity.isBusy : session.isBusy === true;
+      if (!sessionLoadError && session.id !== activeSessionId
+        && ['accepted', 'running'].includes(session.status) && busy
+        && session.threadLifecycle?.supported === true && session.threadLifecycle.requiresAttention === false) {
+        working.push(session);
+      } else {
+        mainRecent.push(session);
+      }
+    }
+    const visiblePinned = filteredPinnedSessions.filter(
+      session => !snoozedIds.has(session.id) && !settledIds.has(session.id)
+    );
+    return {
+      snoozedSessions: snoozed,
+      settledSessions: settled,
+      workingSessions: working,
+      mainRecentSessions: mainRecent,
+      visiblePinnedSessions: visiblePinned,
+    };
+  }, [allFilteredSessions, filteredPinnedSessions, recentSessions, sessionActivity, sessionLoadError, activeSessionId]);
 
   const branchPaths = useMemo(() => [
     ...recentSessions.map(rowGitPath),
@@ -265,7 +320,6 @@ export default function ThreadsSidebar({
   ], [recentSessions, filteredPinnedSessions, visibleProjectGroups]);
   const { branches, details: gitDetails } = useProjectGitSummary(branchPaths);
 
-  const mainRecentSessions = recentSessions.filter(session => !snoozedIds.has(session.id) && !settledIds.has(session.id) && !workingIds.has(session.id));
   const groupedRecentProjects = useMemo(() => {
     const byPath = new Map();
     for (const group of visibleProjectGroups) {
@@ -302,18 +356,49 @@ export default function ThreadsSidebar({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visibleProjectGroups, mainRecentSessions, projectFilter, normalizedQuery, projectNames]);
 
-  const visiblePinnedSessions = filteredPinnedSessions.filter(session => !snoozedIds.has(session.id) && !settledIds.has(session.id));
+  useLayoutEffect(() => {
+    const request = restoreThreadFocusRef.current;
+    restoreThreadFocusRef.current = null;
+    if (request && document.activeElement === document.body) {
+      const target = threadNodesRef.current.get(request.sessionId)?.querySelector('.threads-session-select')
+        || projectTogglesRef.current.get(request.projectKey);
+      target?.focus();
+    }
+  }, [
+    visiblePinnedSessions,
+    groupedRecentProjects,
+    mainRecentSessions,
+    workingSessions,
+    snoozedSessions,
+    settledSessions,
+    filteredArchivedSessions,
+    collapsedProjects,
+    showArchived,
+    openShelves,
+    relatedFor,
+    moveAnnouncement,
+    threadOrder.orders,
+  ]);
+
   // App cards hold pinned threads at the top of their card; counters also see threads tucked into shelves.
-  const appCards = showProjectFolders ? buildAppCards({
+  const appCards = useMemo(() => (showProjectFolders ? buildAppCards({
     projects: groupedRecentProjects, pinned: visiblePinnedSessions, liveSessions: [...filteredPinnedSessions, ...recentSessions],
     pathOf: sessionProjectPath, activeSessionId, sessionActivity,
-  }) : [];
+  }) : []),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [showProjectFolders, groupedRecentProjects, visiblePinnedSessions, filteredPinnedSessions, recentSessions, activeSessionId, sessionActivity]);
   // Git facts go on rows people can see, not on threads tucked into a collapsed shelf.
-  const gitOwners = gitFactOwners([...visiblePinnedSessions, ...mainRecentSessions]);
-  const jumpIds = (showProjectFolders
+  const gitOwners = useMemo(
+    () => gitFactOwners([...visiblePinnedSessions, ...mainRecentSessions]),
+    [visiblePinnedSessions, mainRecentSessions]
+  );
+  const jumpIds = useMemo(() => (showProjectFolders
     ? appCards.flatMap(group => (normalizedQuery || !collapsedProjects.has(group.key) ? group.sessions : []))
     : [...visiblePinnedSessions, ...mainRecentSessions]
-  ).slice(0, THREAD_JUMP_LIMIT).map(session => session.id);
+  ).slice(0, THREAD_JUMP_LIMIT).map(session => session.id), [
+    showProjectFolders, appCards, normalizedQuery, collapsedProjects, visiblePinnedSessions, mainRecentSessions,
+  ]);
+  const jumpIndexById = useMemo(() => new Map(jumpIds.map((id, index) => [id, index])), [jumpIds]);
   const jumpKey = jumpIds.join('\n');
   const jumpAvailable = useThreadJumpAvailable();
   const showJumpHints = useModifierHeld(!isCollapsed && jumpAvailable && jumpIds.length > 0);
@@ -374,7 +459,8 @@ export default function ThreadsSidebar({
   const allKnownSessions = useMemo(() => [...new Map([
     ...visibleProjectGroups.flatMap(group => group.allSessions), ...pinnedSessions, ...archivedSessions,
   ].map(session => [session.id, session])).values()], [visibleProjectGroups, pinnedSessions, archivedSessions]);
-  const relatedSession = allKnownSessions.find(session => session.id === relatedFor);
+  const allKnownSessionsById = useMemo(() => new Map(allKnownSessions.map(session => [session.id, session])), [allKnownSessions]);
+  const relatedSession = relatedFor ? allKnownSessionsById.get(relatedFor) : undefined;
 
   const commitMove = (session, path, targetId, after) => {
     const current = applyProjectOrder(allKnownSessions.filter(item => !item.thread?.archived && sessionProjectPath(item) === path).sort((a, b) => activityTime(b) - activityTime(a)), threadOrder.orders, sessionProjectPath).map(item => item.id);
@@ -389,7 +475,7 @@ export default function ThreadsSidebar({
     const path = sessionProjectPath(session);
     if (!threadOrder.ready || !path || session.thread?.archived) return null;
     const pinned = Boolean(session.thread?.pinned);
-    const siblings = list.filter(other => sessionProjectPath(other) === path && Boolean(other.thread?.pinned) === pinned && !other.thread?.archived).map(other => other.id);
+    const siblings = getSiblingsFor(list, path, pinned);
     if (siblings.length < 2) return null;
     const up = stepTarget(siblings, session.id, -1);
     const down = stepTarget(siblings, session.id, 1);
@@ -427,7 +513,7 @@ export default function ThreadsSidebar({
         event.preventDefault();
         const rect = event.currentTarget.getBoundingClientRect();
         const after = dragState.mark?.id === session.id ? dragState.mark.after : (Number.isFinite(event.clientY) ? event.clientY : 0) > rect.top + rect.height / 2;
-        const dragged = allKnownSessions.find(item => item.id === dragState.id);
+        const dragged = allKnownSessionsById.get(dragState.id);
         setDragState(null);
         if (dragged) commitMove(dragged, path, session.id, after);
       },
@@ -438,7 +524,7 @@ export default function ThreadsSidebar({
   const renderCard = (session, _index, list = [], inCard = false) => {
     const path = sessionProjectPath(session);
     const gitPath = gitOwners.get(session.id);
-    const jumpIndex = showJumpHints ? jumpIds.indexOf(session.id) : -1;
+    const jumpIndex = showJumpHints ? (jumpIndexById.get(session.id) ?? -1) : -1;
     const cardLayout = showProjectFolders && inCard;
     const machine = cardLayout ? threadMachine(session, environment, homeName) : null;
     return (
@@ -809,4 +895,6 @@ export default function ThreadsSidebar({
       )}
     </aside>
   );
-}
+});
+
+export default ThreadsSidebar;

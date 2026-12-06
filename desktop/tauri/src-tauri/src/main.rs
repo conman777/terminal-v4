@@ -27,8 +27,11 @@ const BACKEND_WAIT_TIMEOUT: Duration = Duration::from_secs(20);
 const BACKEND_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// Only used when the platform cannot block on a child's exit.
 const FALLBACK_POLL_INTERVAL: Duration = Duration::from_millis(500);
+/// A wedged Tailscale CLI must not hold up starting the server.
+const TAILSCALE_CLI_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Processes the app owns, like T3 Code's desktop app: the API server and the Tailscale phone gateway.
+/// Processes the app owns, like T3 Code's desktop app: the API server, which also runs the
+/// Tailscale phone gateway, and a gateway-only process when the app uses a server it did not start.
 struct BackendProcess {
     server: Mutex<Option<Child>>,
     gateway: Mutex<Option<Child>>,
@@ -320,6 +323,21 @@ fn spawn_backend<R: tauri::Runtime>(app_handle: &AppHandle<R>) -> Result<Child> 
 
     if let Some(secret) = jwt_secret {
         command.env("JWT_SECRET", secret);
+    }
+    // The server runs the phone gateway itself unless another healthy gateway already has the port.
+    if gateway_is_healthy_on(GATEWAY_PORT) {
+        eprintln!("[tauri] Using the existing Tailscale gateway");
+    } else {
+        match resolve_gateway_settings() {
+            Ok(settings) => {
+                eprintln!(
+                    "[tauri] Serving the Tailscale gateway for {}",
+                    settings.origin
+                );
+                command.envs(gateway_env(&settings, GATEWAY_PORT));
+            }
+            Err(error) => eprintln!("[tauri] Phone access via Tailscale is off: {error}"),
+        }
     }
     // Prefer the checkout's build so a rebuilt frontend shows without rebuilding the app.
     let checkout_frontend = repo_root.join("frontend").join("dist");
@@ -895,22 +913,68 @@ fn tailscale_json(args: &[&str]) -> Option<serde_json::Value> {
         .find(|candidate| candidate.is_file())
         .unwrap_or_else(|| PathBuf::from("tailscale"));
     let mut command = Command::new(cli);
-    let output = hide_console(&mut command)
+    let mut child = hide_console(&mut command)
         .args(args)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
+        .spawn()
         .ok()?;
-    output
-        .status
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut output = Vec::new();
+        let _ = stdout.read_to_end(&mut output);
+        output
+    });
+    let deadline = Instant::now() + TAILSCALE_CLI_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let output = reader.join().ok()?;
+    status?
         .success()
-        .then(|| serde_json::from_slice(&output.stdout).ok())
+        .then(|| serde_json::from_slice(&output).ok())
         .flatten()
+}
+
+fn resolve_gateway_settings() -> Result<GatewaySettings> {
+    gateway_settings(
+        &tailscale_json(&["status", "--json"])
+            .ok_or_else(|| io_error("Tailscale is not running"))?,
+        &tailscale_json(&["serve", "status", "--json"])
+            .ok_or_else(|| io_error("Tailscale Serve status is unavailable"))?,
+        GATEWAY_PORT,
+    )
+    .ok_or_else(|| io_error("Tailscale Serve does not forward to the app gateway"))
+}
+
+/// What `terminal-v4-api` needs to run the gateway (see `rust/crates/api/src/tailscale_gateway.rs`).
+fn gateway_env(settings: &GatewaySettings, gateway_port: u16) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "TAILSCALE_GATEWAY_BIND",
+            format!("127.0.0.1:{gateway_port}"),
+        ),
+        ("TAILSCALE_ALLOWED_LOGIN", settings.allowed_login.clone()),
+        ("TAILSCALE_EXTERNAL_HOST", settings.external_host.clone()),
+        ("TAILSCALE_APP_ORIGIN", settings.origin.clone()),
+        ("TAILSCALE_APP_ORIGINS", settings.other_origins.join(",")),
+    ]
 }
 
 const GATEWAY_SCRIPT: &str = "tailscale-local-proxy.mjs";
 
-/// The bundled script in packaged builds, the checkout's in dev builds.
+/// The bundled script in packaged builds, the checkout's in dev builds. No longer used to start
+/// the gateway, which now runs inside `terminal-v4-api`; kept with its test for now.
+#[cfg_attr(not(test), allow(dead_code))]
 fn select_gateway_script(resources: Option<&Path>, repo_root: &Path) -> Option<PathBuf> {
     resources
         .map(|resources| resources.join("scripts").join(GATEWAY_SCRIPT))
@@ -919,42 +983,23 @@ fn select_gateway_script(resources: Option<&Path>, repo_root: &Path) -> Option<P
         .find(|script| script.is_file())
 }
 
+/// Gateway-only `terminal-v4-api` for a server the app attached to instead of starting.
 fn spawn_gateway<R: tauri::Runtime>(app_handle: &AppHandle<R>) -> Result<Child> {
-    let settings = gateway_settings(
-        &tailscale_json(&["status", "--json"])
-            .ok_or_else(|| io_error("Tailscale is not running"))?,
-        &tailscale_json(&["serve", "status", "--json"])
-            .ok_or_else(|| io_error("Tailscale Serve status is unavailable"))?,
-        GATEWAY_PORT,
-    )
-    .ok_or_else(|| io_error("Tailscale Serve does not forward to the app gateway"))?;
+    let settings = resolve_gateway_settings()?;
     let repo_root = resolve_repo_root()?;
-    let script =
-        select_gateway_script(app_handle.path().resource_dir().ok().as_deref(), &repo_root);
-    let node = [
-        Some(repo_root.join(".runtime").join("browser")),
-        app_handle
-            .path()
-            .resource_dir()
-            .ok()
-            .map(|resources| resources.join("browser-runtime")),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|root| browser_node(&root))
-    .find(|node| node.is_file())
-    .ok_or_else(|| io_error("Bundled Node runtime not found for the Tailscale gateway"))?;
-    let script = script.ok_or_else(|| io_error("Tailscale gateway script not found"))?;
+    let backend_env = if cfg!(debug_assertions) {
+        load_backend_env_file(&repo_root)?
+    } else {
+        load_desktop_env_file(app_handle)?
+    };
+    let rust_bin = find_rust_binary(app_handle, &repo_root, &backend_env)
+        .ok_or_else(|| io_error("Rust backend binary not found for the Tailscale gateway"))?;
     eprintln!("[tauri] Starting Tailscale gateway for {}", settings.origin);
-    let mut command = Command::new(node);
+    let mut command = Command::new(rust_bin);
     hide_console(&mut command)
-        .arg(script)
-        .env("TAILSCALE_ALLOWED_LOGIN", settings.allowed_login)
-        .env("TAILSCALE_EXTERNAL_HOST", settings.external_host)
-        .env("TAILSCALE_APP_ORIGIN", settings.origin)
-        .env("TAILSCALE_APP_ORIGINS", settings.other_origins.join(","))
+        .arg("tailscale-gateway")
+        .envs(gateway_env(&settings, GATEWAY_PORT))
         .env("TAILSCALE_UPSTREAM_PORT", DESKTOP_PORT.to_string())
-        .env("TAILSCALE_GATEWAY_PORT", GATEWAY_PORT.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
@@ -1011,9 +1056,8 @@ fn main() {
                 return Ok(());
             }
             let state = app.state::<BackendProcess>();
-            if backend_is_healthy() {
-                eprintln!("[tauri] A server is already running on port {DESKTOP_PORT}; using it without supervising it.");
-            } else {
+            if !backend_is_healthy() {
+                // The server it starts runs the Tailscale gateway too (see `spawn_backend`).
                 let mut child = spawn_backend(&app_handle)?;
                 if let Err(err) = wait_for_backend() {
                     let _ = child.kill();
@@ -1022,7 +1066,9 @@ fn main() {
                 }
                 *state.server.lock().map_err(|_| io_error("Failed to lock backend process state"))? = Some(child);
                 keep_running(app_handle.clone(), "server", |state| &state.server, spawn_backend);
+                return Ok(());
             }
+            eprintln!("[tauri] A server is already running on port {DESKTOP_PORT}; using it without supervising it.");
             if gateway_is_healthy_on(GATEWAY_PORT) {
                 eprintln!("[tauri] Using the existing Tailscale gateway");
                 return Ok(());
@@ -1077,7 +1123,7 @@ mod tests {
         desktop_share_mode, lan_fallback_jwt_secret, normalize_share_mode, select_gateway_script,
         store_child_unless_stopping,
     };
-    use super::{gateway_settings, restart_delay, shared_data_dir, GatewaySettings};
+    use super::{gateway_env, gateway_settings, restart_delay, shared_data_dir, GatewaySettings};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicBool;
     use std::sync::Mutex;
@@ -1139,6 +1185,35 @@ mod tests {
                 }),
                 None
             )
+        );
+    }
+
+    #[test]
+    fn the_server_gets_every_gateway_setting_with_a_loopback_bind() {
+        let settings = GatewaySettings {
+            allowed_login: "me@example.com".into(),
+            external_host: "mac.tail1.ts.net".into(),
+            origin: "https://mac.tail1.ts.net:8443".into(),
+            other_origins: vec![
+                "http://mac.tail1.ts.net:8080".into(),
+                "https://mac.tail1.ts.net".into(),
+            ],
+        };
+        assert_eq!(
+            gateway_env(&settings, 3040),
+            vec![
+                ("TAILSCALE_GATEWAY_BIND", "127.0.0.1:3040".to_string()),
+                ("TAILSCALE_ALLOWED_LOGIN", "me@example.com".into()),
+                ("TAILSCALE_EXTERNAL_HOST", "mac.tail1.ts.net".into()),
+                (
+                    "TAILSCALE_APP_ORIGIN",
+                    "https://mac.tail1.ts.net:8443".into()
+                ),
+                (
+                    "TAILSCALE_APP_ORIGINS",
+                    "http://mac.tail1.ts.net:8080,https://mac.tail1.ts.net".into()
+                ),
+            ]
         );
     }
 

@@ -368,3 +368,24 @@ describe('advanced schedule capability', () => {
     ]);
   });
 });
+
+it('pauses task polling while the page is hidden and refreshes once when it is shown again', async () => {
+ vi.useFakeTimers();
+ const setHidden = hidden => {
+  if (hidden) Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+  else delete document.visibilityState;
+  document.dispatchEvent(new Event('visibilitychange'));
+ };
+ try {
+  apiFetch.mockReset().mockImplementation(async url => ({ ok: true, json: async () => url === '/api/agent/catalog' ? { agents: [] } : { tasks: [], schedules: [] } }));
+  const taskListCalls = () => apiFetch.mock.calls.filter(([url]) => String(url).startsWith('/api/workspace/tasks')).length;
+  await act(async () => render(<WorkspaceTasksPanel workspacePath={path} />));
+  const afterMount = taskListCalls();
+  await act(async () => { setHidden(true); await vi.advanceTimersByTimeAsync(20000); });
+  expect(taskListCalls()).toBe(afterMount);
+  await act(async () => { setHidden(false); await vi.advanceTimersByTimeAsync(0); });
+  expect(taskListCalls()).toBe(afterMount + 1);
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  expect(taskListCalls()).toBe(afterMount + 2);
+ } finally { setHidden(false); vi.useRealTimers(); }
+});

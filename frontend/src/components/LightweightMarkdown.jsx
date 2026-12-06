@@ -1,4 +1,4 @@
-import { Fragment, memo, useState } from 'react';
+import { Fragment, memo, useMemo, useState } from 'react';
 import { KatexMath } from './KatexMath';
 import { MermaidFlowchart, parseFlowchart } from './MermaidFlowchart';
 import { MermaidSequence, parseSequence } from './MermaidSequence';
@@ -445,10 +445,11 @@ export const LightweightMarkdown = memo(function LightweightMarkdown({
   workspacePath,
   onFileClick,
 }) {
-  if (!content) return null;
+  const blocks = useMemo(() => (content ? parseBlocks(content) : null), [content]);
+  if (!blocks) return null;
   return (
     <div className="lightweight-markdown">
-      {renderBlocks(parseBlocks(content), { linkClassName, codeClassName, renderCodeActions, workspacePath, onFileClick })}
+      {renderBlocks(blocks, { linkClassName, codeClassName, renderCodeActions, workspacePath, onFileClick })}
     </div>
   );
 });

@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useId, useRef } from 'react';
+import { memo, useState, useCallback, useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { getPreferredSessionTopic } from '../utils/sessionTopic';
 import { ProjectBadge } from './ProjectBadge';
@@ -27,7 +27,7 @@ function formatRelativeTime(isoString) {
   return 'now';
 }
 
-export default function ThreadsSessionItem({
+const ThreadsSessionItem = memo(function ThreadsSessionItem({
   session,
   projectName = '',
   branch = null,
@@ -379,4 +379,6 @@ export default function ThreadsSessionItem({
     </div>
     </div>
   );
-}
+});
+
+export default ThreadsSessionItem;

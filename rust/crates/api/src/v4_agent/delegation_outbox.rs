@@ -563,6 +563,30 @@ impl Drop for OwnerRecovery {
 }
 
 #[cfg(unix)]
+pub(crate) struct OwnerOutstandingParents {
+    always_outstanding: std::collections::HashSet<String>,
+    record_incarnations: std::collections::HashMap<String, std::collections::HashSet<Uuid>>,
+}
+
+#[cfg(unix)]
+impl OwnerOutstandingParents {
+    pub(crate) fn is_quiet(&self, parent: &str, incarnation: Uuid) -> bool {
+        if !valid_identity(parent) || incarnation.is_nil() {
+            return false;
+        }
+        if self.always_outstanding.contains(parent) {
+            return false;
+        }
+        if let Some(incarnations) = self.record_incarnations.get(parent) {
+            if incarnations.iter().any(|&recorded| recorded != incarnation) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[cfg(unix)]
 impl DelegationSupervisor {
     pub(super) fn new(outbox: Arc<Outbox>) -> Result<Self> {
         let pending = outbox.startup_pending()?;
@@ -646,6 +670,82 @@ impl DelegationSupervisor {
             }
         }
         Ok(false)
+    }
+
+    pub(crate) fn outstanding_parents(&self, owner: &str) -> Result<OwnerOutstandingParents> {
+        if !valid_identity(owner) {
+            return Err("Invalid delegation parent".into());
+        }
+        let state = self
+            .state
+            .try_lock()
+            .map_err(|_| "Delegation supervisor is busy")?;
+        if state.closing || state.fenced_owners.contains(owner) {
+            return Err("Delegation parent is unavailable".into());
+        }
+        let mut always_outstanding = std::collections::HashSet::new();
+        for (retired_owner, retired_parent) in &state.retired_sessions {
+            if retired_owner == owner {
+                always_outstanding.insert(retired_parent.clone());
+            }
+        }
+        for child in state.children.values() {
+            if child.owner == owner && !matches!(&*child.completion.borrow(), Some(Ok(()))) {
+                always_outstanding.insert(child.parent.clone());
+            }
+        }
+        drop(state);
+        let db = self
+            .outbox
+            .db
+            .try_lock()
+            .map_err(|_| "Delegation outbox is busy")?;
+        let mut statement = db
+            .prepare("SELECT operation_id, binding, terminal, receipt, child_proof FROM records WHERE owner=?1 ORDER BY operation_id")
+            .map_err(|_| "Cannot inspect delegated work")?;
+        let mut rows = statement
+            .query(params![owner])
+            .map_err(|_| "Cannot inspect delegated work")?;
+        let mut record_incarnations: std::collections::HashMap<
+            String,
+            std::collections::HashSet<Uuid>,
+        > = std::collections::HashMap::new();
+        let mut count = 0;
+        while let Some(row) = rows.next().map_err(|_| "Cannot inspect delegated work")? {
+            count += 1;
+            if count > MAX_RECORDS {
+                return Err("Outbox record capacity exceeded".into());
+            }
+            let operation: String = row.get(0).map_err(|_| "Corrupt outbox record")?;
+            let record = parse_record(
+                row.get(1).map_err(|_| "Corrupt outbox record")?,
+                row.get(2).map_err(|_| "Corrupt outbox record")?,
+                row.get(3).map_err(|_| "Corrupt outbox record")?,
+                row.get(4).map_err(|_| "Corrupt outbox record")?,
+            )?;
+            if record.binding.owner != owner || record.binding.operation_id.to_string() != operation
+            {
+                return Err("Inconsistent outbox identity".into());
+            }
+            match (
+                record.binding.parent_incarnation,
+                record.terminal.is_some() && record.receipt.is_some(),
+            ) {
+                (Some(rec_incarnation), true) => {
+                    record_incarnations
+                        .entry(record.binding.parent_session)
+                        .or_default()
+                        .insert(rec_incarnation);
+                }
+                _ => {
+                    always_outstanding.insert(record.binding.parent_session);
+                }
+            }
+        }
+        Ok(OwnerOutstandingParents {
+            always_outstanding,
+            record_incarnations,
+        })
     }
 
     #[cfg(test)]
@@ -7046,5 +7146,69 @@ mod tests {
             .unwrap()
             .receipt
             .is_none());
+    }
+
+    #[test]
+    fn outstanding_parents_matches_parent_has_outstanding() {
+        let (_dir, store) = store();
+        let supervisor = DelegationSupervisor::new(Arc::new(store)).unwrap();
+        let inc_quiet = Uuid::new_v4();
+        let inc_done = Uuid::new_v4();
+        let inc_other = Uuid::new_v4();
+        let inc_pending = Uuid::new_v4();
+
+        let mut pending = binding();
+        pending.parent_session = "parent-pending".into();
+        pending.parent_incarnation = Some(inc_pending);
+        supervisor.outbox.admit(&pending).unwrap();
+
+        let mut completed = binding();
+        completed.parent_session = "parent-done".into();
+        completed.parent_incarnation = Some(inc_done);
+        completed.child_session = "child-done".into();
+        completed.task = "task-done".into();
+        let term = terminal(&completed);
+        let rec = receipt(&term);
+        supervisor.outbox.admit(&completed).unwrap();
+        supervisor
+            .outbox
+            .finish(&completed.owner, completed.operation_id, &term)
+            .unwrap();
+        supervisor
+            .outbox
+            .record_receipt(&completed.owner, completed.operation_id, &rec, |_, _| {
+                Ok(true)
+            })
+            .unwrap();
+
+        let snapshot = supervisor.outstanding_parents("owner").unwrap();
+        assert!(snapshot.is_quiet("parent-quiet", inc_quiet));
+        assert_eq!(
+            supervisor
+                .parent_has_outstanding("owner", "parent-quiet", inc_quiet)
+                .unwrap(),
+            false
+        );
+        assert!(!snapshot.is_quiet("parent-pending", inc_pending));
+        assert_eq!(
+            supervisor
+                .parent_has_outstanding("owner", "parent-pending", inc_pending)
+                .unwrap(),
+            true
+        );
+        assert!(snapshot.is_quiet("parent-done", inc_done));
+        assert_eq!(
+            supervisor
+                .parent_has_outstanding("owner", "parent-done", inc_done)
+                .unwrap(),
+            false
+        );
+        assert!(!snapshot.is_quiet("parent-done", inc_other));
+        assert_eq!(
+            supervisor
+                .parent_has_outstanding("owner", "parent-done", inc_other)
+                .unwrap(),
+            true
+        );
     }
 }

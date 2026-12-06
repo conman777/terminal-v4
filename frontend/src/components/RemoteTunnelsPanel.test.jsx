@@ -7,7 +7,8 @@ const reply = data => ({ ok: true, json: async () => data });
 beforeEach(() => apiFetch.mockImplementation(async path => reply(path === '/api/environments' ? { environments: [{id:'host',label:'Build host',capabilities:{tunnels:true}}] } : { tunnels: [] })));
 it('creates a loopback forward on the home server with explicit target', async () => {
  render(<RemoteTunnelsPanel />);
- fireEvent.change(await screen.findByLabelText('Tunnel device'), {target:{value:'host'}});
+ await screen.findByRole('option', {name:'Build host'});
+ fireEvent.change(screen.getByLabelText('Tunnel device'), {target:{value:'host'}});
  fireEvent.change(screen.getByLabelText('Remote service port'), {target:{value:'5432'}});
  fireEvent.click(screen.getByRole('button',{name:'Start service tunnel'}));
  await waitFor(() => expect(apiFetch).toHaveBeenCalledWith('/api/tunnels',expect.objectContaining({home:true,method:'POST',body:{environmentId:'host',targetPort:5432}})));

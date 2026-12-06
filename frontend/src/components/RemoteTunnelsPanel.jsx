@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { apiFetch } from '../utils/api';
 import './RemoteAccess.css';
 import './RemoteTunnelsPanel.css';
+import { setVisibleInterval } from '../utils/visibleInterval';
 async function request(path, options = {}) {
  const response = await apiFetch(path, { home: true, ...options });
  const data = response.status === 204 ? null : await response.json();
@@ -43,8 +44,8 @@ export default function RemoteTunnelsPanel() {
   mounted.current = true;
   const controller = new AbortController();
   void reload(controller.signal);
-  const poll = setInterval(() => { if (!operation.current && pendingRead.current === null) void reload(controller.signal); }, 5000);
-  return () => { mounted.current = false; revision.current += 1; controller.abort(); clearInterval(poll); };
+  const stopPolling = setVisibleInterval(() => { if (!operation.current && pendingRead.current === null) void reload(controller.signal); }, 5000);
+  return () => { mounted.current = false; revision.current += 1; controller.abort(); stopPolling(); };
  }, []);
  async function perform(action) {
   if (operation.current) return;

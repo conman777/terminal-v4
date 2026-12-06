@@ -7,6 +7,7 @@ import { workspaceKeyboardBlocked } from '../utils/workspaceKeyboardScope';
 const PaneLayoutContext = createContext(null);
 
 const MAX_PANES = 8;
+const RESIZE_PERSIST_DEBOUNCE_MS = 250;
 
 // Helper: Count total panes in tree
 function countPanes(node) {
@@ -330,12 +331,77 @@ export function PaneLayoutProvider({ children }) {
   }, [paneLayout]);
   const fullscreenPaneId = findPaneInTree(paneLayout.root, fullscreenTargetId) ? fullscreenTargetId : null;
 
-  // Save desktops state to localStorage on every change
+  const resizePersistRef = useRef(false);
+  const persistTimerRef = useRef(null);
+  const pendingDesktopsRef = useRef(null);
+  const lastResizePersistAtRef = useRef(-Infinity);
+
+  const flushDesktopsPersist = useCallback(() => {
+    if (persistTimerRef.current) {
+      clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+    const pending = pendingDesktopsRef.current;
+    if (!pending) return;
+    pendingDesktopsRef.current = null;
+    try {
+      storage.setItem('desktops', JSON.stringify(pending));
+      lastResizePersistAtRef.current = Date.now();
+    } catch {}
+  }, [storage]);
+
+  // Flush any pending debounced resize persistence on pagehide, tab hide, or unmount
   useEffect(() => {
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        flushDesktopsPersist();
+      }
+    };
+    const onPageHide = () => {
+      flushDesktopsPersist();
+    };
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange);
+    if (typeof window !== 'undefined') window.addEventListener('pagehide', onPageHide);
+    return () => {
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (typeof window !== 'undefined') window.removeEventListener('pagehide', onPageHide);
+      flushDesktopsPersist();
+    };
+  }, [flushDesktopsPersist]);
+
+  // Save desktops state to localStorage (debounced during rapid resize drags, immediate otherwise)
+  useEffect(() => {
+    const isResizeUpdate = resizePersistRef.current;
+    resizePersistRef.current = false;
+
+    if (isResizeUpdate) {
+      const now = Date.now();
+      if (!persistTimerRef.current && now - lastResizePersistAtRef.current >= RESIZE_PERSIST_DEBOUNCE_MS) {
+        pendingDesktopsRef.current = null;
+        try {
+          storage.setItem('desktops', JSON.stringify(desktopsState));
+          lastResizePersistAtRef.current = now;
+        } catch {}
+        return;
+      }
+      pendingDesktopsRef.current = desktopsState;
+      if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = setTimeout(() => {
+        persistTimerRef.current = null;
+        flushDesktopsPersist();
+      }, RESIZE_PERSIST_DEBOUNCE_MS);
+      return;
+    }
+
+    if (persistTimerRef.current) {
+      clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+    pendingDesktopsRef.current = null;
     try {
       storage.setItem('desktops', JSON.stringify(desktopsState));
     } catch {}
-  }, [desktopsState]);
+  }, [desktopsState, storage, flushDesktopsPersist]);
 
   // Initialize first pane with active session if not set (called from App)
   const initializePaneWithSession = useCallback((sessionId) => {
@@ -520,7 +586,9 @@ export function PaneLayoutProvider({ children }) {
   const resizeSplit = useCallback((path, sizes, expectedPaneIds) => {
     setDesktopsState(previous => updateActiveDesktopLayout(previous, layout => {
       const root = resizePaneTree(layout.root, path, sizes, expectedPaneIds);
-      return root === layout.root ? layout : { ...layout, root };
+      if (root === layout.root) return layout;
+      resizePersistRef.current = true;
+      return { ...layout, root };
     }));
   }, []);
 
@@ -656,7 +724,10 @@ export function PaneLayoutProvider({ children }) {
     activePaneId: paneLayout.activePaneId
   }), [paneLayout]);
 
-  const value = {
+  const getAllPanesForActive = useCallback(() => getAllPanes(paneLayout.root), [paneLayout.root]);
+  const countPanesForActive = useCallback(() => countPanes(paneLayout.root), [paneLayout.root]);
+
+  const value = useMemo(() => ({
     // Tree-based layout
     paneLayout,
     // Legacy flat layout for backward compatibility
@@ -684,8 +755,8 @@ export function PaneLayoutProvider({ children }) {
     setIsDragging,
 
     // Helpers
-    getAllPanes: () => getAllPanes(paneLayout.root),
-    countPanes: () => countPanes(paneLayout.root),
+    getAllPanes: getAllPanesForActive,
+    countPanes: countPanesForActive,
 
     // Desktop management
     desktops: desktopsState.desktops,
@@ -696,7 +767,35 @@ export function PaneLayoutProvider({ children }) {
     renameDesktop,
     moveSessionToDesktop,
     addSessionToDesktop,
-  };
+  }), [
+    paneLayout,
+    legacyLayout,
+    fullscreenPaneId,
+    splitPosition,
+    isDragging,
+    initializePaneWithSession,
+    setPaneSession,
+    reconcilePaneSessions,
+    focusPane,
+    splitPane,
+    closePane,
+    toggleFullscreen,
+    exitFullscreen,
+    startDragging,
+    updateSplitPosition,
+    resizeSplit,
+    stopDragging,
+    getAllPanesForActive,
+    countPanesForActive,
+    desktopsState.desktops,
+    desktopsState.activeDesktopId,
+    createDesktop,
+    switchDesktop,
+    deleteDesktop,
+    renameDesktop,
+    moveSessionToDesktop,
+    addSessionToDesktop,
+  ]);
 
   return (
     <PaneLayoutContext.Provider value={value}>

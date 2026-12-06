@@ -289,6 +289,29 @@ struct Registry {
     shutdown_failed: bool,
     workers: Vec<tokio::task::JoinHandle<()>>,
 }
+#[cfg(unix)]
+pub(crate) struct OwnerOutstandingBackgroundSessions {
+    owner: String,
+    all_outstanding: bool,
+    unknown_session_keys: HashSet<Vec<u8>>,
+}
+
+#[cfg(unix)]
+impl OwnerOutstandingBackgroundSessions {
+    pub(crate) fn is_quiet(&self, session: &str) -> bool {
+        if self.all_outstanding
+            || session.is_empty()
+            || session.len() > 256
+            || session.chars().any(char::is_control)
+        {
+            return false;
+        }
+        !self
+            .unknown_session_keys
+            .contains(&Ledger::session_key(&self.owner, session))
+    }
+}
+
 pub(crate) struct BackgroundProcesses {
     #[cfg(unix)]
     instance_id: uuid::Uuid,
@@ -736,6 +759,33 @@ impl BackgroundProcesses {
             return Ok(true);
         }
         self.ledger.has_unknown(Some((owner, session)))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn outstanding_sessions_for_owner(
+        &self,
+        owner: &str,
+    ) -> Result<OwnerOutstandingBackgroundSessions, String> {
+        if owner.is_empty() || owner.len() > 256 || owner.chars().any(char::is_control) {
+            return Err("Invalid background session".into());
+        }
+        if *self
+            .unconfirmed
+            .lock()
+            .map_err(|_| "Background cleanup is unconfirmed")?
+        {
+            return Ok(OwnerOutstandingBackgroundSessions {
+                owner: owner.to_string(),
+                all_outstanding: true,
+                unknown_session_keys: HashSet::new(),
+            });
+        }
+        let unknown_session_keys = self.ledger.unknown_session_keys_for_owner(owner)?;
+        Ok(OwnerOutstandingBackgroundSessions {
+            owner: owner.to_string(),
+            all_outstanding: false,
+            unknown_session_keys,
+        })
     }
 
     #[cfg(unix)]

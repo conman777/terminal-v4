@@ -2,10 +2,11 @@ import { environmentAllows } from '../utils/runtimePermissions';
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { apiFetch } from '../utils/api';
-import { getActiveEnvironment, setActiveEnvironment, subscribeEnvironment } from '../utils/remoteEnvironments';
+import { getActiveEnvironment, getLinkedEnvironmentCount, setActiveEnvironment, subscribeEnvironment } from '../utils/remoteEnvironments';
 import { useViewportMetrics } from '../hooks/useViewportHeight';
 import './RemoteAccess.css';
 import './RemoteEnvironmentsPanel.css';
+import { setVisibleInterval } from '../utils/visibleInterval';
 
 async function request(path, options) {
   const response = await apiFetch('/api/environments' + path, options);
@@ -174,8 +175,8 @@ export function RemoteEnvironmentsPanel({ onSelected, children }) {
     mounted.current = true;
     const controller = new AbortController();
     reload(controller.signal);
-    const interval = setInterval(() => { if (!operation.current) reload(controller.signal); }, 60000);
-    return () => { mounted.current = false; revision.current += 1; controller.abort(); clearInterval(interval); };
+    const stopPolling = setVisibleInterval(() => { if (!operation.current) reload(controller.signal); }, 60000);
+    return () => { mounted.current = false; revision.current += 1; controller.abort(); stopPolling(); };
   }, []);
   async function perform(action) {
     if (operation.current) return false;
@@ -347,6 +348,7 @@ function ServerSwitcherDialog({ active, onSelect, onClose, children }) {
 
 export function RemoteEnvironmentSwitcher({ children, compact = false }) {
   const active = useSyncExternalStore(subscribeEnvironment, getActiveEnvironment);
+  const linkedCount = useSyncExternalStore(subscribeEnvironment, getLinkedEnvironmentCount);
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState('');
   const trigger = useRef(null);
@@ -358,12 +360,13 @@ export function RemoteEnvironmentSwitcher({ children, compact = false }) {
       .then(result => { if (!controller.signal.aborted) setStatus(result.connected ? 'Connected' : 'Unavailable'); })
       .catch(() => { if (!controller.signal.aborted) setStatus('Unavailable'); });
     setStatus('Connecting'); check();
-    const timer = setInterval(check, 30000);
-    return () => { controller.abort(); clearInterval(timer); };
+    const stopPolling = setVisibleInterval(check, 30000);
+    return () => { controller.abort(); stopPolling(); };
   }, [active]);
   useEffect(() => { if (!open && wasOpen.current) trigger.current?.focus({ preventScroll: true }); wasOpen.current = open; }, [open]);
   function close() { setOpen(false); }
   function select(environment) { setActiveEnvironment(environment); close(); }
+  if (compact && !active && linkedCount === 0 && !open) return null;
   const name = active?.label || active?.url || 'This server';
   const selector = <button type="button" ref={trigger} className={compact ? 'remote-server-compact-trigger' : undefined}
     onClick={() => setOpen(true)} title={`Server: ${name}${status ? ` · ${status}` : ''}`}

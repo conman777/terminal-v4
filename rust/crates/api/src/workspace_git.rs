@@ -8,15 +8,17 @@ use axum::{
     extract::{Query, State},
     Extension, Json, Router,
 };
+use futures_util::{stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::{
     io::Read,
     path::{Path, PathBuf},
     process::Stdio,
-    time::Duration,
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::io::{AsyncRead, AsyncReadExt};
 use uuid::Uuid;
@@ -273,12 +275,133 @@ fn git_command(repo: &Path) -> tokio::process::Command {
 /// processes. A request outside this scope inspects every time.
 #[derive(Default)]
 struct RequestGit {
-    filter_overrides: std::sync::Mutex<std::collections::HashMap<PathBuf, Vec<String>>>,
-    repositories: std::sync::Mutex<std::collections::HashMap<PathBuf, PathBuf>>,
+    filter_overrides: Mutex<HashMap<PathBuf, Vec<String>>>,
+    repositories: Mutex<HashMap<PathBuf, PathBuf>>,
+    branches: Mutex<HashMap<PathBuf, String>>,
 }
 tokio::task_local! {
     static REQUEST_GIT: RequestGit;
 }
+const GIT_READ_CACHE_TTL: Duration = Duration::from_secs(3);
+const GIT_READ_CACHE_LIMIT: usize = 256;
+const GIT_PATH_CONCURRENCY: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        modified: meta.modified().ok(),
+        len: meta.len(),
+    })
+}
+
+/// Resolves `(git_dir, common_dir)` for a repository root without spawning `git`.
+fn resolve_git_dirs(repo: &Path) -> Option<(PathBuf, PathBuf)> {
+    let dot_git = repo.join(".git");
+    let meta = std::fs::metadata(&dot_git).ok()?;
+    if meta.is_dir() {
+        return Some((dot_git.clone(), dot_git));
+    }
+    if !meta.is_file() {
+        return None;
+    }
+    let content = std::fs::read_to_string(&dot_git).ok()?;
+    let raw = content.lines().next()?.strip_prefix("gitdir:")?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let git_dir = if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        repo.join(raw)
+    };
+    let common_dir = std::fs::read_to_string(git_dir.join("commondir"))
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(|rel| {
+            if Path::new(&rel).is_absolute() {
+                PathBuf::from(rel)
+            } else {
+                git_dir.join(rel)
+            }
+        })
+        .unwrap_or_else(|| git_dir.clone());
+    Some((git_dir, common_dir))
+}
+
+pub(crate) fn repo_head_and_index_stamp(repo: &Path) -> Option<(FileStamp, Option<FileStamp>)> {
+    let (git_dir, _) = resolve_git_dirs(repo)?;
+    let head = file_stamp(&git_dir.join("HEAD"))?;
+    let index = file_stamp(&git_dir.join("index"));
+    Some((head, index))
+}
+
+struct CachedEntry<S, V> {
+    stamp: S,
+    at: Instant,
+    value: V,
+}
+
+#[derive(Default)]
+struct GitReadCache {
+    filter_overrides: Mutex<HashMap<PathBuf, CachedEntry<FileStamp, Vec<String>>>>,
+    repositories: Mutex<HashMap<PathBuf, CachedEntry<FileStamp, PathBuf>>>,
+    branches: Mutex<HashMap<PathBuf, CachedEntry<FileStamp, String>>>,
+}
+
+fn git_read_cache() -> &'static GitReadCache {
+    static CACHE: OnceLock<GitReadCache> = OnceLock::new();
+    CACHE.get_or_init(GitReadCache::default)
+}
+
+fn store_cached<S, V>(
+    map: &Mutex<HashMap<PathBuf, CachedEntry<S, V>>>,
+    key: PathBuf,
+    stamp: S,
+    value: V,
+) {
+    if let Ok(mut entries) = map.lock() {
+        if entries.len() >= GIT_READ_CACHE_LIMIT {
+            entries.retain(|_, entry| entry.at.elapsed() < GIT_READ_CACHE_TTL);
+        }
+        if entries.len() >= GIT_READ_CACHE_LIMIT {
+            entries.clear();
+        }
+        entries.insert(
+            key,
+            CachedEntry {
+                stamp,
+                at: Instant::now(),
+                value,
+            },
+        );
+    }
+}
+
+pub(crate) fn invalidate_git_read_cache() {
+    let cache = git_read_cache();
+    if let Ok(mut entries) = cache.filter_overrides.lock() {
+        entries.clear();
+    }
+    if let Ok(mut entries) = cache.repositories.lock() {
+        entries.clear();
+    }
+    if let Ok(mut entries) = cache.branches.lock() {
+        entries.clear();
+    }
+    crate::workspace_row_summary::invalidate_diff_cache();
+}
+
+pub(crate) fn is_git_request_scoped() -> bool {
+    REQUEST_GIT.try_with(|_| ()).is_ok()
+}
+
 #[cfg(test)]
 thread_local! {
     static GIT_SPAWNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -287,21 +410,29 @@ thread_local! {
 fn count_git_spawn() {
     GIT_SPAWNS.with(|count| count.set(count.get() + 1));
 }
+fn is_read_only_git_request(request: &axum::extract::Request) -> bool {
+    request.method() == axum::http::Method::GET
+        || (request.method() == axum::http::Method::POST
+            && request.uri().path() == "/api/workspace/git/branches")
+}
 /// Only reads are scoped. Commit, push, checkout and worktree routes can wait
-/// on locks, scripts or the network between git calls, so they inspect afresh.
+/// on locks, scripts or the network between git calls, so they inspect afresh
+/// and invalidate the short-lived read cache when they complete.
 async fn scope_git_request(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    if request.method() != axum::http::Method::GET {
-        return next.run(request).await;
+    if is_read_only_git_request(&request) {
+        return REQUEST_GIT
+            .scope(RequestGit::default(), next.run(request))
+            .await;
     }
-    REQUEST_GIT
-        .scope(RequestGit::default(), next.run(request))
-        .await
+    let response = next.run(request).await;
+    invalidate_git_read_cache();
+    response
 }
 fn remembered<T: Clone>(
-    pick: impl FnOnce(&RequestGit) -> &std::sync::Mutex<std::collections::HashMap<PathBuf, T>>,
+    pick: impl FnOnce(&RequestGit) -> &Mutex<HashMap<PathBuf, T>>,
     key: &Path,
 ) -> Option<T> {
     REQUEST_GIT
@@ -310,7 +441,7 @@ fn remembered<T: Clone>(
         .flatten()
 }
 fn remember<T>(
-    pick: impl FnOnce(&RequestGit) -> &std::sync::Mutex<std::collections::HashMap<PathBuf, T>>,
+    pick: impl FnOnce(&RequestGit) -> &Mutex<HashMap<PathBuf, T>>,
     key: &Path,
     value: T,
 ) {
@@ -325,6 +456,23 @@ fn remember<T>(
 async fn filter_overrides(repo: &Path) -> Result<Vec<String>, ApiError> {
     if let Some(overrides) = remembered(|cache| &cache.filter_overrides, repo) {
         return Ok(overrides);
+    }
+    let scoped = is_git_request_scoped();
+    let config_stamp = if scoped {
+        resolve_git_dirs(repo).and_then(|(_, common)| file_stamp(&common.join("config")))
+    } else {
+        None
+    };
+    if let Some(ref stamp) = config_stamp {
+        if let Ok(entries) = git_read_cache().filter_overrides.lock() {
+            if let Some(entry) = entries.get(repo) {
+                if entry.at.elapsed() < GIT_READ_CACHE_TTL && &entry.stamp == stamp {
+                    let overrides = entry.value.clone();
+                    remember(|cache| &cache.filter_overrides, repo, overrides.clone());
+                    return Ok(overrides);
+                }
+            }
+        }
     }
     #[cfg(test)]
     count_git_spawn();
@@ -362,6 +510,14 @@ async fn filter_overrides(repo: &Path) -> Result<Vec<String>, ApiError> {
         })
         .collect();
     remember(|cache| &cache.filter_overrides, repo, overrides.clone());
+    if let Some(stamp) = config_stamp {
+        store_cached(
+            &git_read_cache().filter_overrides,
+            repo.to_path_buf(),
+            stamp,
+            overrides.clone(),
+        );
+    }
     Ok(overrides)
 }
 async fn filtered_git_command(
@@ -449,11 +605,64 @@ pub(crate) async fn repository(path: &str) -> Result<PathBuf, ApiError> {
     if let Some(top) = remembered(|cache| &cache.repositories, &cwd) {
         return Ok(top);
     }
+    let scoped = is_git_request_scoped();
+    if scoped {
+        if let Ok(entries) = git_read_cache().repositories.lock() {
+            if let Some(entry) = entries.get(&cwd) {
+                if entry.at.elapsed() < GIT_READ_CACHE_TTL
+                    && file_stamp(&entry.value.join(".git")).as_ref() == Some(&entry.stamp)
+                {
+                    let top = entry.value.clone();
+                    remember(|cache| &cache.repositories, &cwd, top.clone());
+                    return Ok(top);
+                }
+            }
+        }
+    }
     let root = git_text(&cwd, &["rev-parse", "--show-toplevel"], None).await?;
     let top = std::fs::canonicalize(root)
         .map_err(|_| ApiError::bad_request("Workspace is not an available Git repository"))?;
     remember(|cache| &cache.repositories, &cwd, top.clone());
+    if scoped {
+        if let Some(stamp) = file_stamp(&top.join(".git")) {
+            store_cached(&git_read_cache().repositories, cwd, stamp, top.clone());
+        }
+    }
     Ok(top)
+}
+
+pub(crate) async fn current_branch_cached(repo: &Path) -> Result<String, ApiError> {
+    if let Some(branch) = remembered(|cache| &cache.branches, repo) {
+        return Ok(branch);
+    }
+    let scoped = is_git_request_scoped();
+    let head_stamp = if scoped {
+        resolve_git_dirs(repo).and_then(|(git_dir, _)| file_stamp(&git_dir.join("HEAD")))
+    } else {
+        None
+    };
+    if let Some(ref stamp) = head_stamp {
+        if let Ok(entries) = git_read_cache().branches.lock() {
+            if let Some(entry) = entries.get(repo) {
+                if entry.at.elapsed() < GIT_READ_CACHE_TTL && &entry.stamp == stamp {
+                    let branch = entry.value.clone();
+                    remember(|cache| &cache.branches, repo, branch.clone());
+                    return Ok(branch);
+                }
+            }
+        }
+    }
+    let branch = git_text(repo, &["branch", "--show-current"], None).await?;
+    remember(|cache| &cache.branches, repo, branch.clone());
+    if let Some(stamp) = head_stamp {
+        store_cached(
+            &git_read_cache().branches,
+            repo.to_path_buf(),
+            stamp,
+            branch.clone(),
+        );
+    }
+    Ok(branch)
 }
 fn forbidden_workspace() -> ApiError {
     ApiError {
@@ -521,6 +730,27 @@ fn workspace_scope(data_dir: &Path, user_id: &str) -> Result<WorkspaceScope, Api
         all_storage,
     })
 }
+async fn authorize_workspace_path_with_scope(
+    scope: &WorkspaceScope,
+    path: &str,
+) -> Result<Option<PathBuf>, ApiError> {
+    if path.is_empty() || path.len() > 4096 || !Path::new(path).is_absolute() {
+        return Err(ApiError::bad_request(
+            "An absolute workspace directory is required",
+        ));
+    }
+    let canonical = resolve_lenient(Path::new(path)).ok_or_else(forbidden_workspace)?;
+    if !scope.permits(&canonical) {
+        return Err(forbidden_workspace());
+    }
+    if let Ok(top) = repository(path).await {
+        if !scope.permits(&top) {
+            return Err(forbidden_workspace());
+        }
+        return Ok(Some(top));
+    }
+    Ok(None)
+}
 /// Allows only repositories inside the configured file roots or this user's managed checkouts.
 pub(crate) async fn authorize_workspace_path(
     state: &AppState,
@@ -533,17 +763,7 @@ pub(crate) async fn authorize_workspace_path(
         ));
     }
     let scope = workspace_scope(&state.config().data_dir, &user.user_id)?;
-    let canonical = resolve_lenient(Path::new(path)).ok_or_else(forbidden_workspace)?;
-    let protected = crate::file_access::FileDenyRules::current();
-    let read = crate::file_access::FileAccess::Read;
-    if !scope.permits(&canonical) || protected.denies(&canonical, read) {
-        return Err(forbidden_workspace());
-    }
-    if let Ok(top) = repository(path).await {
-        if !scope.permits(&top) || protected.denies(&top, read) {
-            return Err(forbidden_workspace());
-        }
-    }
+    authorize_workspace_path_with_scope(&scope, path).await?;
     Ok(())
 }
 fn digest(value: &str) -> String {
@@ -728,9 +948,34 @@ async fn changed_files(
     args: &[String],
     include_untracked: bool,
 ) -> Result<(Vec<Value>, bool), ApiError> {
-    let mut command: Vec<&str> = args.iter().map(String::as_str).collect();
-    command.extend(["--numstat", "-z", "--"]);
-    let output = git_run(repo, &command, None, LIST_LIMIT).await?;
+    let mut numstat_cmd: Vec<&str> = args.iter().map(String::as_str).collect();
+    numstat_cmd.extend(["--numstat", "-z", "--"]);
+    let mut name_status_cmd: Vec<&str> = args.iter().map(String::as_str).collect();
+    name_status_cmd.extend(["--name-status", "-z", "--"]);
+
+    let (output, types, others) = tokio::join!(
+        git_run(repo, &numstat_cmd, None, LIST_LIMIT),
+        git_run(repo, &name_status_cmd, None, LIST_LIMIT),
+        async {
+            if include_untracked {
+                Some(
+                    git_run(
+                        repo,
+                        &["ls-files", "--others", "--exclude-standard", "-z"],
+                        None,
+                        LIST_LIMIT,
+                    )
+                    .await,
+                )
+            } else {
+                None
+            }
+        }
+    );
+    let output = output?;
+    let types = types?;
+    let others = others.transpose()?;
+
     let mut files = Vec::new();
     for entry in output.bytes.split(|&c| c == 0) {
         if entry.is_empty() {
@@ -745,9 +990,6 @@ async fn changed_files(
                 "added":String::from_utf8_lossy(added).parse::<u64>().ok(),"removed":String::from_utf8_lossy(removed).parse::<u64>().ok()}));
         }
     }
-    let mut types: Vec<&str> = args.iter().map(String::as_str).collect();
-    types.extend(["--name-status", "-z", "--"]);
-    let types = git_run(repo, &types, None, LIST_LIMIT).await?;
     let fields: Vec<&[u8]> = types.bytes.split(|&byte| byte == 0).collect();
     for pair in fields.chunks_exact(2) {
         let path = String::from_utf8_lossy(pair[1]);
@@ -759,14 +1001,7 @@ async fn changed_files(
         }
     }
     let mut truncated = output.truncated || types.truncated;
-    if include_untracked {
-        let others = git_run(
-            repo,
-            &["ls-files", "--others", "--exclude-standard", "-z"],
-            None,
-            LIST_LIMIT,
-        )
-        .await?;
+    if let Some(others) = others {
         truncated |= others.truncated;
         for path in others
             .bytes
@@ -787,27 +1022,53 @@ fn includes_untracked(mode: &str) -> bool {
 async fn review_status(path: &str, mode: &str, base: &str) -> Result<Value, ApiError> {
     let repo = repository(path).await?;
     let args = review_args(&repo, mode, base).await?;
-    let (files, truncated) = changed_files(&repo, &args, includes_untracked(mode)).await?;
-    let branch = git_text(&repo, &["branch", "--show-current"], None).await?;
+    let (changed, branch) = tokio::join!(
+        changed_files(&repo, &args, includes_untracked(mode)),
+        current_branch_cached(&repo),
+    );
+    let (files, truncated) = changed?;
+    let branch = branch?;
     Ok(json!({"branch":branch,"files":files,"truncated":truncated}))
 }
 const BRANCH_LOOKUP_LIMIT: usize = 64;
+async fn current_branches_resolved(
+    entries: &[(String, Option<PathBuf>)],
+) -> serde_json::Map<String, Value> {
+    stream::iter(entries.iter().cloned())
+        .map(|(path, repo)| async move {
+            let branch = match repo {
+                Some(repo) => current_branch_cached(&repo)
+                    .await
+                    .ok()
+                    .filter(|branch| !branch.is_empty()),
+                None => None,
+            };
+            (path, branch.map_or(Value::Null, Value::String))
+        })
+        .buffer_unordered(GIT_PATH_CONCURRENCY)
+        .collect()
+        .await
+}
 /// Current branch per workspace path; null for non-repositories, invalid paths and detached HEADs.
+#[cfg(test)]
 async fn current_branches(paths: &[String]) -> Result<serde_json::Map<String, Value>, ApiError> {
     if paths.len() > BRANCH_LOOKUP_LIMIT {
         return Err(ApiError::bad_request("Too many workspace paths"));
     }
-    let mut branches = serde_json::Map::new();
-    for path in paths {
-        let branch = match repository(path).await {
-            Ok(repo) => git_text(&repo, &["branch", "--show-current"], None)
-                .await
-                .ok()
-                .filter(|branch| !branch.is_empty()),
-            Err(_) => None,
-        };
-        branches.insert(path.clone(), branch.map_or(Value::Null, Value::String));
-    }
+    let branches = stream::iter(paths.iter().cloned())
+        .map(|path| async move {
+            let branch = match repository(&path).await {
+                Ok(repo) => current_branch_cached(&repo)
+                    .await
+                    .ok()
+                    .filter(|branch| !branch.is_empty()),
+                Err(_) => None,
+            };
+            (path, branch.map_or(Value::Null, Value::String))
+        })
+        .buffer_unordered(GIT_PATH_CONCURRENCY)
+        .collect()
+        .await;
     Ok(branches)
 }
 const BASE_REF_LIMIT: usize = 200;
@@ -875,14 +1136,28 @@ async fn branches_route(
     if input.paths.len() > BRANCH_LOOKUP_LIMIT {
         return Err(ApiError::bad_request("Too many workspace paths"));
     }
-    let mut permitted = Vec::new();
-    for path in &input.paths {
-        if authorize_workspace_path(&state, &user, path).await.is_ok() {
-            permitted.push(path.clone());
-        }
-    }
+    let permitted: Vec<(String, Option<PathBuf>)> =
+        if let Ok(scope) = workspace_scope(&state.config().data_dir, &user.user_id) {
+            let scope = Arc::new(scope);
+            stream::iter(input.paths.iter().cloned())
+                .map(|path| {
+                    let scope = Arc::clone(&scope);
+                    async move {
+                        authorize_workspace_path_with_scope(&scope, &path)
+                            .await
+                            .ok()
+                            .map(|repo| (path, repo))
+                    }
+                })
+                .buffer_unordered(GIT_PATH_CONCURRENCY)
+                .filter_map(|entry| async move { entry })
+                .collect()
+                .await
+        } else {
+            Vec::new()
+        };
     let details = if input.details {
-        Some(crate::workspace_row_summary::row_details(&permitted).await)
+        Some(crate::workspace_row_summary::row_details_resolved(&permitted).await)
     } else {
         None
     };
@@ -891,7 +1166,7 @@ async fn branches_route(
             .iter()
             .map(|(path, row)| (path.clone(), row["branch"].clone()))
             .collect(),
-        None => current_branches(&permitted).await?,
+        None => current_branches_resolved(&permitted).await,
     };
     for path in &input.paths {
         branches.entry(path.clone()).or_insert(Value::Null);
@@ -929,6 +1204,7 @@ async fn git_user(repo: &Path, args: &[&str]) -> Result<String, ApiError> {
             detail.trim().chars().take(600).collect::<String>()
         )));
     }
+    invalidate_git_read_cache();
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 pub(crate) async fn current_branch(repo: &Path) -> Result<String, ApiError> {
@@ -2236,8 +2512,12 @@ async fn status_route(
     let mut value = if query.mode == "turn" {
         let (repo, args) =
             turn_review_args(&query.path, query.from.as_deref(), query.to.as_deref()).await?;
-        let (files, truncated) = changed_files(&repo, &args, false).await?;
-        json!({"branch":git_text(&repo,&["branch","--show-current"],None).await?,"files":files,"truncated":truncated})
+        let (changed, branch) = tokio::join!(
+            changed_files(&repo, &args, false),
+            current_branch_cached(&repo),
+        );
+        let (files, truncated) = changed?;
+        json!({"branch":branch?,"files":files,"truncated":truncated})
     } else if query.mode == "checkpoint" {
         let id = query
             .checkpoint_id
@@ -2245,8 +2525,12 @@ async fn status_route(
         let (repo, args) =
             checkpoint_review_args(&state.config().data_dir, &user.user_id, &query.path, id)
                 .await?;
-        let (files, truncated) = changed_files(&repo, &args, false).await?;
-        json!({"branch":git_text(&repo,&["branch","--show-current"],None).await?,"files":files,"truncated":truncated})
+        let (changed, branch) = tokio::join!(
+            changed_files(&repo, &args, false),
+            current_branch_cached(&repo),
+        );
+        let (files, truncated) = changed?;
+        json!({"branch":branch?,"files":files,"truncated":truncated})
     } else {
         review_status(&query.path, &query.mode, query.review_ref()).await?
     };
@@ -4022,6 +4306,71 @@ mod checkpoint_integration_tests {
             seen.push(String::from_utf8(bytes.to_vec()).unwrap());
         }
         assert_eq!(seen, ["scoped", "fresh"]);
+    }
+    #[tokio::test]
+    async fn branches_post_request_is_scoped_and_read_cache_invalidates_on_head_change() {
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+        let app = axum::Router::new()
+            .route(
+                "/api/workspace/git/branches",
+                axum::routing::post(|| async {
+                    if REQUEST_GIT.try_with(|_| ()).is_ok() {
+                        "scoped"
+                    } else {
+                        "fresh"
+                    }
+                }),
+            )
+            .layer(axum::middleware::from_fn(scope_git_request));
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/workspace/git/branches")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(String::from_utf8(bytes.to_vec()).unwrap(), "scoped");
+
+        let repo = super::integration_tests::repository();
+        let path = repo.path().to_str().unwrap().to_owned();
+        let (first_branch, first_spawns) = REQUEST_GIT
+            .scope(RequestGit::default(), async {
+                let before = git_spawns();
+                let top = repository(&path).await.unwrap();
+                let branch = current_branch_cached(&top).await.unwrap();
+                (branch, git_spawns() - before)
+            })
+            .await;
+        let (cached_branch, cached_spawns) = REQUEST_GIT
+            .scope(RequestGit::default(), async {
+                let before = git_spawns();
+                let top = repository(&path).await.unwrap();
+                let branch = current_branch_cached(&top).await.unwrap();
+                (branch, git_spawns() - before)
+            })
+            .await;
+        super::integration_tests::git(repo.path(), &["checkout", "-b", "feature/fresh-head"]);
+        let updated_branch = REQUEST_GIT
+            .scope(RequestGit::default(), async {
+                let top = repository(&path).await.unwrap();
+                current_branch_cached(&top).await.unwrap()
+            })
+            .await;
+        assert_eq!(
+            (first_branch, cached_branch, cached_spawns, updated_branch),
+            (
+                "main".to_string(),
+                "main".to_string(),
+                0,
+                "feature/fresh-head".to_string()
+            )
+        );
+        assert!(first_spawns > 0);
     }
     #[tokio::test]
     async fn one_request_inspects_filters_and_the_repository_once() {

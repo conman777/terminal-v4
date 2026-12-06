@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { getPreferredSessionTopic } from '../utils/sessionTopic';
 import { projectNameFromPath } from '../utils/projectBadge';
 import { shelfAge, shelfKindLabel, shelfTimeBadge } from '../utils/threadShelf';
+import { setVisibleInterval } from '../utils/visibleInterval';
 import './ThreadsShelf.css';
 
 const SECTIONS = [
@@ -117,8 +118,7 @@ function useMinuteClock(active) {
   const [, setTick] = useState(0);
   useEffect(() => {
     if (!active) return undefined;
-    const timer = setInterval(() => setTick(value => value + 1), 30000);
-    return () => clearInterval(timer);
+    return setVisibleInterval(() => setTick(value => value + 1), 30000);
   }, [active]);
 }
 

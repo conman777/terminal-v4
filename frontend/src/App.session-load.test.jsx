@@ -20,7 +20,8 @@ it('shows a session loading failure and retries without discarding the workspace
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: R1.password } });
     fireEvent.click(screen.getByRole('button', { name: 'Initialize Session' }));
     expect(await screen.findByText('Could not load your sessions.')).toHaveAttribute('role', 'alert');
-    expect(screen.getByText('Thread list may be incomplete')).toBeInTheDocument();
+    // The sidebar loads with the desktop layout chunk, so it can arrive after the App-level alert.
+    expect(await screen.findByText('Thread list may be incomplete')).toBeInTheDocument();
     expect(screen.queryByText('No threads yet')).not.toBeInTheDocument();
     unavailable = false;
     fireEvent.click(screen.getByRole('button', { name: 'Retry loading sessions' }));

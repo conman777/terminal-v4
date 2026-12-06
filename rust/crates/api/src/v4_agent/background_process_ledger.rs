@@ -224,6 +224,11 @@ impl Ledger {
             db.prepare("SELECT session_key FROM retired_sessions LIMIT 0")
                 .map_err(|_| "Background retirement ledger is missing or requires migration")?;
         }
+        db.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_receipts_session_key ON receipts(session_key);
+             CREATE INDEX IF NOT EXISTS idx_receipts_owner_key ON receipts(owner_key);",
+        )
+        .map_err(|_| "Cannot initialize background receipt index")?;
         let action_column: Option<String> = db
             .query_row(
                 "SELECT type FROM pragma_table_info('receipts') WHERE name='action_id'",
@@ -599,6 +604,35 @@ impl Ledger {
         }
         .map_err(|_| "Cannot check background receipts".into())
     }
+    pub(super) fn session_key(owner: &str, session: &str) -> Vec<u8> {
+        Self::hash_parts(&[owner, session])
+    }
+
+    pub(super) fn unknown_session_keys_for_owner(
+        &self,
+        owner: &str,
+    ) -> Result<std::collections::HashSet<Vec<u8>>, String> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "Background receipt ledger unavailable")?;
+        let mut statement = db
+            .prepare(
+                "SELECT DISTINCT session_key FROM receipts WHERE owner_key=?1 AND state NOT IN ('exited','cancelled','timed_out','failed_to_start') AND NOT (state='unknown' AND EXISTS (SELECT 1 FROM owner_reviewed_receipts reviewed JOIN owner_review_operations operation ON operation.owner_key=reviewed.owner_key AND operation.request=reviewed.request AND operation.operation=reviewed.operation WHERE reviewed.key=receipts.key AND reviewed.owner_key=receipts.owner_key))",
+            )
+            .map_err(|_| "Cannot check background receipts")?;
+        let rows = statement
+            .query_map(params![Self::hash_parts(&[owner])], |row| {
+                row.get::<_, Vec<u8>>(0)
+            })
+            .map_err(|_| "Cannot check background receipts")?;
+        let mut keys = std::collections::HashSet::new();
+        for row in rows {
+            keys.insert(row.map_err(|_| "Cannot check background receipts")?);
+        }
+        Ok(keys)
+    }
+
     pub(super) fn has_unknown_owner(&self, owner: &str) -> Result<bool, String> {
         let db = self
             .db
@@ -1202,5 +1236,62 @@ impl Ledger {
             | BackgroundState::Unknown
             | BackgroundState::Running => ("unknown", None),
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn ledger_creates_receipt_indexes_and_batches_unknown_session_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger_dir = dir.path().join("background-processes");
+        let ledger = Ledger::create(&ledger_dir).unwrap();
+
+        {
+            let db = ledger.db.lock().unwrap();
+            let index_count: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_receipts_session_key','idx_receipts_owner_key')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(index_count, 2);
+        }
+
+        let scope_open = BackgroundScope {
+            owner: "owner-a".into(),
+            session: "session-open".into(),
+            workspace: PathBuf::from("/tmp/ws"),
+            incarnation: Some(uuid::Uuid::new_v4()),
+        };
+        let scope_done = BackgroundScope {
+            owner: "owner-a".into(),
+            session: "session-done".into(),
+            workspace: PathBuf::from("/tmp/ws"),
+            incarnation: Some(uuid::Uuid::new_v4()),
+        };
+        let scope_other = BackgroundScope {
+            owner: "owner-b".into(),
+            session: "session-other".into(),
+            workspace: PathBuf::from("/tmp/ws"),
+            incarnation: Some(uuid::Uuid::new_v4()),
+        };
+
+        let _k1 = ledger.claim(&scope_open, &"a".repeat(64)).unwrap();
+        let k2 = ledger.claim(&scope_done, &"b".repeat(64)).unwrap();
+        ledger
+            .finish(&k2, &BackgroundState::Exited { code: Some(0) })
+            .unwrap();
+        let _k3 = ledger.claim(&scope_other, &"c".repeat(64)).unwrap();
+
+        let unknown = ledger.unknown_session_keys_for_owner("owner-a").unwrap();
+        assert!(unknown.contains(&Ledger::session_key("owner-a", "session-open")));
+        assert!(!unknown.contains(&Ledger::session_key("owner-a", "session-done")));
+        assert!(!unknown.contains(&Ledger::session_key("owner-b", "session-other")));
+        assert_eq!(unknown.len(), 1);
     }
 }

@@ -8,7 +8,7 @@ use futures_util::{stream, StreamExt};
 use serde_json::{json, Map, Value};
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -17,8 +17,9 @@ use tokio::sync::Semaphore;
 const PULL_REQUEST_FRESH: Duration = Duration::from_secs(120);
 const NO_PULL_REQUEST_FRESH: Duration = Duration::from_secs(300);
 const PULL_REQUEST_RETRY: Duration = Duration::from_secs(600);
+const DIFF_CACHE_TTL: Duration = Duration::from_secs(2);
 const PATH_TIMEOUT: Duration = Duration::from_secs(4);
-const PATH_CONCURRENCY: usize = 4;
+const PATH_CONCURRENCY: usize = 8;
 const GH_CONCURRENCY: usize = 2;
 const CACHE_LIMIT: usize = 256;
 
@@ -28,8 +29,16 @@ struct Entry {
     value: Value,
 }
 
+struct DiffEntry {
+    at: Instant,
+    head: workspace_git::FileStamp,
+    index: Option<workspace_git::FileStamp>,
+    value: Value,
+}
+
 pub(crate) struct RowCache {
     entries: Mutex<HashMap<String, Entry>>,
+    diffs: Mutex<HashMap<PathBuf, DiffEntry>>,
     in_flight: Mutex<HashSet<String>>,
     permits: Semaphore,
 }
@@ -38,6 +47,7 @@ impl RowCache {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             entries: Mutex::new(HashMap::new()),
+            diffs: Mutex::new(HashMap::new()),
             in_flight: Mutex::new(HashSet::new()),
             permits: Semaphore::new(GH_CONCURRENCY),
         })
@@ -92,6 +102,52 @@ impl RowCache {
 
     fn clear(&self) {
         self.entries.lock().unwrap().clear();
+        self.diffs.lock().unwrap().clear();
+    }
+
+    fn clear_diffs(&self) {
+        self.diffs.lock().unwrap().clear();
+    }
+
+    fn cached_diff(
+        &self,
+        repo: &Path,
+        head: &workspace_git::FileStamp,
+        index: &Option<workspace_git::FileStamp>,
+    ) -> Option<Value> {
+        let entries = self.diffs.lock().ok()?;
+        let entry = entries.get(repo)?;
+        if entry.at.elapsed() < DIFF_CACHE_TTL && &entry.head == head && &entry.index == index {
+            Some(entry.value.clone())
+        } else {
+            None
+        }
+    }
+
+    fn store_diff(
+        &self,
+        repo: PathBuf,
+        head: workspace_git::FileStamp,
+        index: Option<workspace_git::FileStamp>,
+        value: Value,
+    ) {
+        if let Ok(mut entries) = self.diffs.lock() {
+            if entries.len() >= CACHE_LIMIT {
+                entries.retain(|_, entry| entry.at.elapsed() < DIFF_CACHE_TTL);
+            }
+            if entries.len() >= CACHE_LIMIT {
+                entries.clear();
+            }
+            entries.insert(
+                repo,
+                DiffEntry {
+                    at: Instant::now(),
+                    head,
+                    index,
+                    value,
+                },
+            );
+        }
     }
 }
 
@@ -103,6 +159,11 @@ fn shared_cache() -> &'static Arc<RowCache> {
 /// Forget cached pull requests, e.g. after one is created or merged from Terminal v4.
 pub(crate) fn invalidate() {
     shared_cache().clear();
+}
+
+/// Forget cached short-lived diff counts after a git mutation.
+pub(crate) fn invalidate_diff_cache() {
+    shared_cache().clear_diffs();
 }
 
 fn compact_pull_request(summary: &Value) -> Value {
@@ -140,7 +201,17 @@ pub(crate) fn parse_shortstat(text: &str) -> Value {
     json!({ "files": counts.0, "added": counts.1, "removed": counts.2 })
 }
 
-async fn diff_counts(repo: &Path) -> Value {
+async fn diff_counts(repo: &Path, cache: &Arc<RowCache>) -> Value {
+    let stamp = if workspace_git::is_git_request_scoped() {
+        workspace_git::repo_head_and_index_stamp(repo)
+    } else {
+        None
+    };
+    if let Some((ref head, ref index)) = stamp {
+        if let Some(cached) = cache.cached_diff(repo, head, index) {
+            return cached;
+        }
+    }
     let args = [
         "--no-optional-locks",
         "diff",
@@ -149,30 +220,72 @@ async fn diff_counts(repo: &Path) -> Value {
         "--no-ext-diff",
         "--no-textconv",
     ];
-    match workspace_git::git_text(repo, &args, None).await {
+    let value = match workspace_git::git_text(repo, &args, None).await {
         Ok(text) => parse_shortstat(&text),
         Err(_) => Value::Null,
+    };
+    if let Some((head, index)) = stamp {
+        cache.store_diff(repo.to_path_buf(), head, index, value.clone());
     }
+    value
+}
+
+async fn path_details_for_repo(
+    program: &str,
+    path: &str,
+    repo: &Path,
+    cache: &Arc<RowCache>,
+) -> Value {
+    let (branch, diff) = tokio::join!(
+        async {
+            workspace_git::current_branch_cached(repo)
+                .await
+                .ok()
+                .filter(|branch| !branch.is_empty())
+        },
+        diff_counts(repo, cache),
+    );
+    let pull_request = branch.as_ref().map_or(Value::Null, |branch| {
+        cache.pull_request(program, path, format!("{}\0{branch}", repo.display()))
+    });
+    json!({ "branch": branch, "diff": diff, "pullRequest": pull_request })
 }
 
 async fn path_details(program: &str, path: &str, cache: &Arc<RowCache>) -> Value {
     let lookup = async {
         let repo = workspace_git::repository(path).await.ok()?;
-        let branch = workspace_git::git_text(&repo, &["branch", "--show-current"], None)
-            .await
-            .ok()
-            .filter(|branch| !branch.is_empty());
-        let diff = diff_counts(&repo).await;
-        let pull_request = branch.as_ref().map_or(Value::Null, |branch| {
-            cache.pull_request(program, path, format!("{}\0{branch}", repo.display()))
-        });
-        Some(json!({ "branch": branch, "diff": diff, "pullRequest": pull_request }))
+        Some(path_details_for_repo(program, path, &repo, cache).await)
     };
     tokio::time::timeout(PATH_TIMEOUT, lookup)
         .await
         .ok()
         .flatten()
         .unwrap_or(Value::Null)
+}
+
+pub(crate) async fn row_details_resolved(
+    entries: &[(String, Option<PathBuf>)],
+) -> Map<String, Value> {
+    let cache = shared_cache();
+    stream::iter(entries.to_vec())
+        .map(|(path, repo)| {
+            let cache = Arc::clone(cache);
+            async move {
+                let details = match repo {
+                    Some(repo) => tokio::time::timeout(
+                        PATH_TIMEOUT,
+                        path_details_for_repo("gh", &path, &repo, &cache),
+                    )
+                    .await
+                    .unwrap_or(Value::Null),
+                    None => Value::Null,
+                };
+                (path, details)
+            }
+        })
+        .buffer_unordered(PATH_CONCURRENCY)
+        .collect()
+        .await
 }
 
 pub(crate) async fn row_details_with(
@@ -194,6 +307,7 @@ pub(crate) async fn row_details_with(
         .await
 }
 
+#[allow(dead_code)]
 pub(crate) async fn row_details(paths: &[String]) -> Map<String, Value> {
     row_details_with("gh", paths, shared_cache()).await
 }

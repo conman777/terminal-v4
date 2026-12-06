@@ -48,6 +48,7 @@ pub mod screenshots;
 pub mod server_secrets;
 mod system_doctor;
 mod tailnet_share;
+pub mod tailscale_gateway;
 mod telegram_gateway;
 mod workspace_files;
 mod workspace_ideas;
@@ -831,12 +832,117 @@ pub fn app(state: AppState) -> Router {
     };
 
     router
+        .layer(middleware::from_fn(compress_api_json_responses))
         .layer(middleware::from_fn(remote_workspace_cache_policy))
         .layer(middleware::from_fn_with_state(
             state,
             preview_host_middleware,
         ))
         .layer(cors)
+}
+
+const API_GZIP_MIN_BYTES: usize = 1024;
+const API_GZIP_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+fn request_accepts_gzip(headers: &axum::http::HeaderMap) -> bool {
+    let Some(raw) = headers
+        .get(axum::http::header::ACCEPT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    raw.split(',').any(|entry| {
+        let mut parts = entry.split(';');
+        let encoding = parts.next().unwrap_or("").trim();
+        if !encoding.eq_ignore_ascii_case("gzip") {
+            return false;
+        }
+        !parts.any(|param| {
+            let mut kv = param.splitn(2, '=');
+            let key = kv.next().unwrap_or("").trim();
+            let val = kv.next().unwrap_or("").trim();
+            key.eq_ignore_ascii_case("q")
+                && val.parse::<f32>().is_ok_and(|q| q <= 0.0)
+        })
+    })
+}
+
+async fn compress_api_json_responses(
+    request: axum::extract::Request,
+    next: middleware::Next,
+) -> axum::response::Response {
+    let eligible = request.uri().path().starts_with("/api/")
+        && !request.headers().contains_key(axum::http::header::UPGRADE)
+        && request_accepts_gzip(request.headers());
+    let response = next.run(request).await;
+    if !eligible {
+        return response;
+    }
+    let status = response.status();
+    if status == StatusCode::SWITCHING_PROTOCOLS
+        || status == StatusCode::NO_CONTENT
+        || status == StatusCode::NOT_MODIFIED
+    {
+        return response;
+    }
+    if response
+        .headers()
+        .contains_key(axum::http::header::CONTENT_ENCODING)
+    {
+        return response;
+    }
+    let is_json = response
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"));
+    if !is_json {
+        return response;
+    }
+    if let Some(len) = response
+        .headers()
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<usize>().ok())
+    {
+        if len < API_GZIP_MIN_BYTES || len > API_GZIP_MAX_BYTES {
+            return response;
+        }
+    }
+
+    let (mut parts, body) = response.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, API_GZIP_MAX_BYTES).await else {
+        return axum::response::Response::from_parts(parts, axum::body::Body::empty());
+    };
+    if bytes.len() < API_GZIP_MIN_BYTES {
+        return axum::response::Response::from_parts(parts, axum::body::Body::from(bytes));
+    }
+
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    if std::io::Write::write_all(&mut encoder, &bytes).is_err() {
+        return axum::response::Response::from_parts(parts, axum::body::Body::from(bytes));
+    }
+    let Ok(compressed) = encoder.finish() else {
+        return axum::response::Response::from_parts(parts, axum::body::Body::from(bytes));
+    };
+    if compressed.len() >= bytes.len() {
+        return axum::response::Response::from_parts(parts, axum::body::Body::from(bytes));
+    }
+
+    parts.headers.insert(
+        axum::http::header::CONTENT_ENCODING,
+        axum::http::HeaderValue::from_static("gzip"),
+    );
+    parts.headers.insert(
+        axum::http::header::CONTENT_LENGTH,
+        axum::http::HeaderValue::from(compressed.len()),
+    );
+    parts.headers.append(
+        axum::http::header::VARY,
+        axum::http::HeaderValue::from_static("accept-encoding"),
+    );
+    axum::response::Response::from_parts(parts, axum::body::Body::from(compressed))
 }
 
 fn is_installable_app_file(path: &str) -> bool {
@@ -13724,5 +13830,109 @@ mod attachment_name_tests {
                 "notes_ draft_.md"
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod api_compression_tests {
+    use super::*;
+    use axum::http::Request;
+    use flate2::read::GzDecoder;
+    use std::io::Read;
+    use tower::ServiceExt;
+
+    fn test_router() -> Router {
+        Router::new()
+            .route(
+                "/api/large",
+                get(|| async { Json(json!({ "payload": "terminal-v4-json-".repeat(200) })) }),
+            )
+            .route("/api/small", get(|| async { Json(json!({ "ok": true })) }))
+            .route(
+                "/api/events",
+                get(|| async {
+                    axum::response::Response::builder()
+                        .status(StatusCode::OK)
+                        .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
+                        .body(axum::body::Body::from("data: hello\n\n".repeat(200)))
+                        .unwrap()
+                }),
+            )
+            .layer(middleware::from_fn(compress_api_json_responses))
+    }
+
+    #[tokio::test]
+    async fn compresses_large_api_json_when_client_accepts_gzip() {
+        let app = test_router();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/large")
+                    .header("accept-encoding", "br, gzip, deflate")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get("content-encoding")
+                .and_then(|v| v.to_str().ok()),
+            Some("gzip")
+        );
+        let compressed = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let mut decoded = String::new();
+        GzDecoder::new(&compressed[..])
+            .read_to_string(&mut decoded)
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&decoded).unwrap();
+        assert_eq!(parsed["payload"], "terminal-v4-json-".repeat(200));
+        assert!(compressed.len() < decoded.len() / 5);
+    }
+
+    #[tokio::test]
+    async fn skips_small_json_sse_and_non_gzip_clients() {
+        let app = test_router();
+        let small = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/small")
+                    .header("accept-encoding", "gzip")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(small.headers().get("content-encoding").is_none());
+
+        let sse = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/events")
+                    .header("accept-encoding", "gzip")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(sse.headers().get("content-encoding").is_none());
+
+        let declined = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/large")
+                    .header("accept-encoding", "gzip;q=0")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(declined.headers().get("content-encoding").is_none());
     }
 }

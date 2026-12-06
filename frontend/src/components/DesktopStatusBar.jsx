@@ -18,6 +18,7 @@ import { getComposerScrollPreference, subscribeComposerScrollPreference } from '
 import { createTransferReviewStore } from '../utils/transferReviewStore';
 import { createLargePasteRecovery, hasLargePasteRecoveryHistory } from '../utils/largePasteRecovery';
 import { createUuid } from '../utils/createUuid';
+import { setVisibleInterval } from '../utils/visibleInterval';
 import { MountOnFirstOpen } from './MountOnFirstOpen';
 import { LazyPanel } from './LazyPanel';
 import { lazyWithChunkRecovery } from '../utils/lazyWithChunkRecovery';
@@ -80,8 +81,7 @@ function RecordingTimer() {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     const startedAt = Date.now();
-    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - startedAt) / 1000)), 1000);
-    return () => clearInterval(timer);
+    return setVisibleInterval(() => setSeconds(Math.floor((Date.now() - startedAt) / 1000)), 1000);
   }, []);
   return <span className="composer-recording-timer" aria-hidden="true">{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</span>;
 }

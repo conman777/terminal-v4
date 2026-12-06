@@ -71,6 +71,7 @@ import { isCompanionSession } from '../utils/sidebarSessionScope';
 import { projectNameFromPath } from '../utils/projectBadge';
 import { useTerminalSession } from '../contexts/TerminalSessionContext';
 import { extractTerminalPreviewLines, getPaneSessionLabel, isReasonablePaneSummary } from '../utils/terminalPaneSummary';
+import { setVisibleInterval } from '../utils/visibleInterval';
 
 const ACCESS_OPTIONS = [
   { value: 'supervised', label: 'Supervised', description: 'Ask before editing files or running commands' },
@@ -386,8 +387,8 @@ const TerminalPaneContent = function TerminalPaneContent({
       } catch { /* the canvas keeps the last known task state */ }
     };
     void load();
-    const timer = setInterval(load, 5000);
-    return () => { controller.abort(); clearInterval(timer); };
+    const stopPolling = setVisibleInterval(load, 5000);
+    return () => { controller.abort(); stopPolling(); };
   }, [orchestraWatchesTasks, pane.sessionId, sessionCwd]);
   const latestResponse = latestWorkspaceResponse(isStructuredSession ? structuredMessages : turns, isStructuredSession ? structuredIsStreaming : isSessionBusy);
   const composerContext = contextMeter(structuredContextUsage);
@@ -918,6 +919,15 @@ const TerminalPaneContent = function TerminalPaneContent({
   const handleImplementPlanInNewThread = useCallback(plan => {
     onStartThreadWithPrompt?.(`Implement this plan:\n\n${plan}`, currentSession);
   }, [currentSession, onStartThreadWithPrompt]);
+  const handleRevealProjectFile = useCallback((target) => {
+    onRevealProjectFile?.({ ...target, paneId: pane.id, desktopId: currentDesktopId });
+  }, [onRevealProjectFile, pane.id, currentDesktopId]);
+  const handleDiffComment = useCallback((note) => {
+    setComposerValue((current) => `${(current || '').trimEnd() ? `${current.trimEnd()}\n` : ''}${note}`);
+  }, [setComposerValue]);
+  const handleForkFromMessage = useCallback((prompt) => {
+    onStartThreadWithPrompt?.(prompt, currentSession);
+  }, [onStartThreadWithPrompt, currentSession]);
   // "Continue in…": hand this conversation to a new thread on another provider, linked as a fork.
   const handleContinueIn = useCallback(async ({ agentId, selection }) => {
     const title = currentSession?.thread?.topic || currentSession?.title || '';
@@ -1444,7 +1454,7 @@ const TerminalPaneContent = function TerminalPaneContent({
                       isStreaming: structuredIsStreaming, approve: structuredApprove, isApproving: structuredIsApproving, actionError: structuredActionError },
                     sessionInputAllowed, agentExecutionAllowed, isCodexSession, isClaudeChat,
                     onSend: sendOrchestraReply, selectedStep: orchestraStep, onSelectStep: setOrchestraStep,
-                    onFileClick: isActive && onRevealProjectFile ? target => onRevealProjectFile({ ...target, paneId: pane.id, desktopId: currentDesktopId }) : undefined,
+                    onFileClick: isActive && onRevealProjectFile ? handleRevealProjectFile : undefined,
                     team: orchestraTeamView, teamEdit: orchestraTeamEdit, modelLabel: orchestraModelLabel, sharedFolder: threadGit.notRepository === true,
                   })} />
                   </ErrorBoundary>
@@ -1487,7 +1497,7 @@ const TerminalPaneContent = function TerminalPaneContent({
                     sessionId={pane.sessionId}
                     workspacePath={isStructuredSession ? sessionCwd : ''}
                     filePreviewVisible={isActive}
-                    onRevealProjectFile={isActive && onRevealProjectFile ? target => onRevealProjectFile({ ...target, paneId: pane.id, desktopId: currentDesktopId }) : undefined}
+                    onRevealProjectFile={isActive && onRevealProjectFile ? handleRevealProjectFile : undefined}
                     aiType={currentAiType}
                     connectionState={resolvedConnectionState}
                     isSendReady={isStructuredSession ? structuredConnectionState === 'online' : isSendReady}
@@ -1521,8 +1531,8 @@ const TerminalPaneContent = function TerminalPaneContent({
                     onImplementPlan={(isCodexSession || isClaudeChat) && sessionInputAllowed ? handleImplementPlan : undefined}
                     onImplementPlanInNewThread={(isCodexSession || isClaudeChat) && onStartThreadWithPrompt ? handleImplementPlanInNewThread : undefined}
                     onEditMessage={isStructuredSession && sessionInputAllowed ? setComposerValue : undefined}
-                    onDiffComment={isStructuredSession && sessionInputAllowed ? note => setComposerValue(`${composerValue.trimEnd() ? `${composerValue.trimEnd()}\n` : ''}${note}`) : undefined}
-                    onForkFromMessage={(isCodexSession || isClaudeChat) && onStartThreadWithPrompt ? prompt => onStartThreadWithPrompt(prompt, currentSession) : undefined}
+                    onDiffComment={isStructuredSession && sessionInputAllowed ? handleDiffComment : undefined}
+                    onForkFromMessage={(isCodexSession || isClaudeChat) && onStartThreadWithPrompt ? handleForkFromMessage : undefined}
                     allowPromptKeyboardCapture={terminalInputAllowed && desktopAllowTerminalInput === true && (!isStructuredSession || ['legacy', 'supervised'].includes(rawInputMode))}
                   />
                 </div>

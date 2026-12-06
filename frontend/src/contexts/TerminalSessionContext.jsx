@@ -319,13 +319,15 @@ export function TerminalSessionProvider({ children }) {
       setLoadingSessions(true);
     }
     try {
-      const response = await apiFetch('/api/terminal');
+      const [response, structuredSnapshots] = await Promise.all([
+        apiFetch('/api/terminal'),
+        loadStructuredSessionSnapshots()
+      ]);
       if (!response.ok) {
         throw new Error(`Failed to load sessions (${response.status})`);
       }
       const data = await response.json();
       const nextTerminalSessions = Array.isArray(data.sessions) ? data.sessions : [];
-      const structuredSnapshots = await loadStructuredSessionSnapshots();
       let authoritativeTitle;
       if (options?.requireStructuredTitleFor) {
         const matches = structuredSnapshots.filter(snapshot => snapshot?.id === options.requireStructuredTitleFor);
@@ -1575,7 +1577,7 @@ export function TerminalSessionProvider({ children }) {
     return sendRawInput(sessionId, data, legacyRawInput, options);
   }, [sendToSession]);
 
-  const value = {
+  const value = useMemo(() => ({
     // Session state
     sessions,
     activeSessionId,
@@ -1625,7 +1627,46 @@ export function TerminalSessionProvider({ children }) {
 
     // Activity tracking
     trackActivity
-  };
+  }), [
+    sessions,
+    activeSessionId,
+    activeSessions,
+    inactiveSessions,
+    loadingSessions,
+    sessionLoadError,
+    restoringSessionId,
+    projectInfo,
+    sessionsGroupedByProject,
+    pinnedSessions,
+    archivedSessions,
+    createSession,
+    createStructuredSession,
+    updateStructuredSessionSelection,
+    updateStructuredSessionAccess,
+    selectSession,
+    restoreSession,
+    renameSession,
+    closeSession,
+    navigateSession,
+    loadSessions,
+    registerTerminalSender,
+    unregisterTerminalSender,
+    sendToSession,
+    sendRawToSession,
+    updateThreadMetadata,
+    pinSession,
+    unpinSession,
+    archiveSession,
+    unarchiveSession,
+    updateSessionTopic,
+    syncSessionThread,
+    generateSessionTopic,
+    detectSessionProject,
+    refreshSessionGitStats,
+    listSessionGitBranches,
+    checkoutSessionGitBranch,
+    trackActivity
+  ]);
 
   return (
     <TerminalSessionContext.Provider value={value}>

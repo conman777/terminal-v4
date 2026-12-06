@@ -1,6 +1,10 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, vi } from 'vitest';
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
+
+// App renders its desktop and mobile layouts from lazily imported chunks. Under a full parallel run,
+// transforming a chunk on first import can take longer than Testing Library's 1s default wait.
+configure({ asyncUtilTimeout: 3000 });
 
 vi.mock('../utils/attachmentWriteLock', () => ({ withAttachmentWriteLock: vi.fn(async action => action()) }));
 

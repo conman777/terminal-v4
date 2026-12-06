@@ -453,6 +453,16 @@ impl AppState {
         #[cfg(not(unix))]
         let connection = Connection::open(config.data_dir.join("terminal.db"))
             .map_err(|error| error.to_string())?;
+        connection
+            .execute_batch(
+                "PRAGMA busy_timeout = 5000;\
+                 PRAGMA journal_mode = TRUNCATE;\
+                 PRAGMA synchronous = FULL;\
+                 PRAGMA cache_size = -32000;\
+                 PRAGMA temp_store = MEMORY;\
+                 PRAGMA mmap_size = 268435456;",
+            )
+            .map_err(|error| error.to_string())?;
         let passkey_service = crate::passkey::PasskeyService::new(&config)?;
         let provider_connections =
             crate::provider_connections::ProviderConnectionManager::new(&config.data_dir)?;

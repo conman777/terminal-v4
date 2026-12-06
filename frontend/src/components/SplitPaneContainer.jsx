@@ -27,17 +27,21 @@ export function SplitPaneContainer({
   const [localLayout, setLocalLayout] = useState(null);
   const root = localLayout?.source === sourceRoot && localLayout.desktopId === currentDesktopId ? localLayout.root : sourceRoot;
   const activePaneId = paneLayout?.activePaneId || layout?.activePaneId;
-  const paneIds = getPaneIds(root);
+  const paneIds = useMemo(() => getPaneIds(root), [root]);
   const selectedFullscreenPaneId = paneIds.includes(fullscreenPaneId) ? fullscreenPaneId : null;
   const containerRef = useRef(null);
   const dragRef = useRef(null);
   const resizeRef = useRef(null);
   const hostOrder = useRef([]);
   const [dimensions, setDimensions] = useState({ width: 0, height: 0 });
-  const geometry = getPaneTreeGeometry(root, dimensions.width, dimensions.height);
+  const geometry = useMemo(() => getPaneTreeGeometry(root, dimensions.width, dimensions.height), [root, dimensions.width, dimensions.height]);
+  const leafById = useMemo(() => new Map(geometry.leaves.map(leaf => [leaf.pane.id, leaf])), [geometry.leaves]);
   // Keep DOM order independent of tree order so moving a split cannot blur an existing terminal.
   hostOrder.current = [...hostOrder.current.filter(id => paneIds.includes(id)), ...paneIds.filter(id => !hostOrder.current.includes(id))];
-  const topology = JSON.stringify([currentDesktopId, selectedFullscreenPaneId, geometry.dividers.map(({ path, direction, paneIds: ids }) => [path, direction, ids])]);
+  const topology = useMemo(
+    () => JSON.stringify([currentDesktopId, selectedFullscreenPaneId, geometry.dividers.map(({ path, direction, paneIds: ids }) => [path, direction, ids])]),
+    [currentDesktopId, selectedFullscreenPaneId, geometry.dividers]
+  );
 
   useLayoutEffect(() => {
     const container = containerRef.current;
@@ -80,7 +84,11 @@ export function SplitPaneContainer({
       if (!drag || (event.pointerId != null && event.pointerId !== drag.pointerId)) return;
       event.preventDefault();
       const coordinate = drag.divider.direction === 'horizontal' ? event.clientX : event.clientY;
-      resizeRef.current(drag.divider, drag.divider.value + (coordinate - drag.coordinate) / drag.divider.pairSize * 100);
+      const rawValue = drag.divider.value + (coordinate - drag.coordinate) / drag.divider.pairSize * 100;
+      const bounded = Math.max(drag.divider.min, Math.min(drag.divider.max, rawValue));
+      if (drag.lastValue === bounded) return;
+      drag.lastValue = bounded;
+      resizeRef.current(drag.divider, bounded);
     };
     window.addEventListener('pointermove', move, { passive: false });
     window.addEventListener('pointerup', stop);
@@ -102,7 +110,7 @@ export function SplitPaneContainer({
       style={{ position: 'relative', display: 'block', minWidth: 0, minHeight: 0, overflow: 'hidden' }}
     >
       {hostOrder.current.map(id => {
-        const { pane, rect } = geometry.leaves.find(leaf => leaf.pane.id === id);
+        const { pane, rect } = leafById.get(id);
         const hidden = Boolean(selectedFullscreenPaneId && pane.id !== selectedFullscreenPaneId);
         return (
           <div

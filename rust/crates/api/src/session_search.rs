@@ -235,129 +235,230 @@ fn structured_match(
         })
 }
 
+enum SearchCandidate {
+    Terminal {
+        session: terminal_v4_core::TerminalSessionSummary,
+        workspace_path: String,
+    },
+    Structured {
+        session: terminal_v4_core::StructuredSessionSnapshot,
+        workspace_path: String,
+    },
+}
+
+impl SearchCandidate {
+    fn updated_at(&self) -> &str {
+        match self {
+            Self::Terminal { session, .. } => &session.updated_at,
+            Self::Structured { session, .. } => &session.updated_at,
+        }
+    }
+
+    fn session_id(&self) -> &str {
+        match self {
+            Self::Terminal { session, .. } => &session.id,
+            Self::Structured { session, .. } => &session.id,
+        }
+    }
+}
+
+fn evaluate_terminal_candidate(
+    session: terminal_v4_core::TerminalSessionSummary,
+    workspace_path: String,
+    snapshot: Option<terminal_v4_core::TerminalSessionSnapshot>,
+    search_text: &str,
+) -> Option<SessionSearchResult> {
+    let body = snapshot
+        .map(|value| {
+            value
+                .history
+                .into_iter()
+                .map(|event| event.text)
+                .collect::<Vec<_>>()
+                .join("")
+        })
+        .unwrap_or_default();
+    let title = safe_history_text(&session.title);
+    let cleaned = safe_history_text(&body);
+    let body_match = (!cleaned.trim().is_empty())
+        .then(|| snippet(&cleaned, search_text))
+        .flatten();
+    let title_match = || snippet(&title, search_text);
+    let matched = if search_text.is_empty() {
+        body_match
+            .or_else(title_match)
+            .map(|found| (found, "recent"))
+    } else {
+        body_match
+            .map(|found| (found, "terminal_output"))
+            .or_else(|| title_match().map(|found| (found, "title")))
+    };
+    matched.map(|(found, match_type)| SessionSearchResult {
+        session_id: session.id,
+        kind: "terminal".into(),
+        title,
+        workspace_path,
+        updated_at: session.updated_at,
+        snippet: found,
+        match_type,
+        anchor: None,
+    })
+}
+
+fn evaluate_structured_candidate(
+    session: terminal_v4_core::StructuredSessionSnapshot,
+    workspace_path: String,
+    search_text: &str,
+) -> Option<SessionSearchResult> {
+    let title = safe_history_text(&session.title);
+    let body_match = structured_match(&session.events, search_text);
+    let matched = if search_text.is_empty() {
+        body_match
+            .map(|(found, _)| (found, "recent", None))
+            .or_else(|| snippet(&title, search_text).map(|found| (found, "recent", None)))
+    } else {
+        body_match
+            .map(|(found, anchor)| (found, "message", anchor))
+            .or_else(|| snippet(&title, search_text).map(|found| (found, "title", None)))
+    };
+    matched.map(|(found, match_type, anchor)| SessionSearchResult {
+        session_id: session.id,
+        kind: "structured".into(),
+        title,
+        workspace_path,
+        updated_at: session.updated_at,
+        snippet: found,
+        match_type,
+        anchor,
+    })
+}
+
 async fn search(
     State(state): State<AppState>,
     Extension(user): Extension<AuthenticatedUser>,
     Query(query): Query<SearchQuery>,
 ) -> Result<Json<Vec<SessionSearchResult>>, ApiError> {
     validate_query(&query)?;
-    let search_text = query.q.as_deref().unwrap_or("").trim();
-    let filter = query.path.as_deref().map(workspace_filter_key);
+    let search_text = query.q.as_deref().unwrap_or("").trim().to_string();
+    let limit = query.limit.unwrap_or(20);
+    let filter_path = query.path.clone();
+
     let state_for_io = state.clone();
     let owner = user.clone();
-    let terminals =
-        tokio::task::spawn_blocking(move || state_for_io.list_terminal_sessions(&owner))
-            .await
-            .map_err(|_| ApiError::internal("Unable to load saved conversations"))?
-            .map_err(|_| ApiError::internal("Unable to load saved conversations"))?;
-    let mut results = Vec::new();
-    for session in terminals {
-        let path = session
-            .thread
-            .as_ref()
-            .and_then(|thread| thread.project_path.as_deref())
-            .unwrap_or(&session.cwd);
-        if filter
-            .as_ref()
-            .is_some_and(|value| *value != workspace_filter_key(path))
-        {
-            continue;
-        }
-        let snapshot = state
-            .terminal_manager()
-            .get_session_history(
-                &user.user_id,
-                &session.id,
-                &crate::state::HistoryQuery::default(),
-            )
-            .await
-            .map_err(|_| ApiError::internal("Unable to load saved conversation"))?;
-        let body = snapshot
-            .map(|value| {
-                value
-                    .history
-                    .into_iter()
-                    .map(|event| event.text)
-                    .collect::<Vec<_>>()
-                    .join("")
-            })
-            .unwrap_or_default();
-        let title = safe_history_text(&session.title);
-        let cleaned = safe_history_text(&body);
-        let body_match = (!cleaned.trim().is_empty())
-            .then(|| snippet(&cleaned, search_text))
-            .flatten();
-        let title_match = || snippet(&title, search_text);
-        let matched = if search_text.is_empty() {
-            body_match
-                .or_else(title_match)
-                .map(|found| (found, "recent"))
-        } else {
-            body_match
-                .map(|found| (found, "terminal_output"))
-                .or_else(|| title_match().map(|found| (found, "title")))
-        };
-        if let Some((found, match_type)) = matched {
-            results.push(SessionSearchResult {
-                session_id: session.id,
-                kind: "terminal".into(),
-                title,
-                workspace_path: path.to_string(),
-                updated_at: session.updated_at,
-                snippet: found,
-                match_type,
-                anchor: None,
-            });
-        }
-    }
-    for session in state
-        .structured_session_manager()
-        .list_sessions(&user.user_id)
-        .await
+    let structured_manager = state.structured_session_manager();
+    let (terminals, structured) = tokio::join!(
+        tokio::task::spawn_blocking(move || state_for_io.list_terminal_sessions(&owner)),
+        structured_manager.list_sessions(&user.user_id),
+    );
+    let terminals = terminals
         .map_err(|_| ApiError::internal("Unable to load saved conversations"))?
-    {
-        let path = session
-            .thread
-            .as_ref()
-            .and_then(|thread| thread.project_path.as_deref())
-            .unwrap_or(&session.cwd);
-        if filter
-            .as_ref()
-            .is_some_and(|value| *value != workspace_filter_key(path))
-        {
-            continue;
-        }
-        let title = safe_history_text(&session.title);
-        let body_match = structured_match(&session.events, search_text);
-        let matched = if search_text.is_empty() {
-            body_match
-                .map(|(found, _)| (found, "recent", None))
-                .or_else(|| snippet(&title, search_text).map(|found| (found, "recent", None)))
-        } else {
-            body_match
-                .map(|(found, anchor)| (found, "message", anchor))
-                .or_else(|| snippet(&title, search_text).map(|found| (found, "title", None)))
+        .map_err(|_| ApiError::internal("Unable to load saved conversations"))?;
+    let structured =
+        structured.map_err(|_| ApiError::internal("Unable to load saved conversations"))?;
+
+    // Offload blocking std::fs::canonicalize and sort candidates by (updated_at DESC, session_id ASC)
+    // before loading terminal histories or running redaction/search regexes.
+    let candidates = tokio::task::spawn_blocking(move || {
+        let mut path_keys = std::collections::HashMap::<String, String>::new();
+        let mut key_for = |path: &str| -> String {
+            if let Some(cached) = path_keys.get(path) {
+                return cached.clone();
+            }
+            let key = workspace_filter_key(path);
+            path_keys.insert(path.to_string(), key.clone());
+            key
         };
-        if let Some((found, match_type, anchor)) = matched {
-            results.push(SessionSearchResult {
-                session_id: session.id,
-                kind: "structured".into(),
-                title,
-                workspace_path: path.to_string(),
-                updated_at: session.updated_at,
-                snippet: found,
-                match_type,
-                anchor,
+        let filter = filter_path.as_deref().map(&mut key_for);
+        let mut candidates = Vec::with_capacity(terminals.len() + structured.len());
+        for session in terminals {
+            let workspace_path = session
+                .thread
+                .as_ref()
+                .and_then(|thread| thread.project_path.as_deref())
+                .unwrap_or(&session.cwd)
+                .to_string();
+            if filter
+                .as_ref()
+                .is_some_and(|value| *value != key_for(&workspace_path))
+            {
+                continue;
+            }
+            candidates.push(SearchCandidate::Terminal {
+                session,
+                workspace_path,
             });
         }
+        for session in structured {
+            let workspace_path = session
+                .thread
+                .as_ref()
+                .and_then(|thread| thread.project_path.as_deref())
+                .unwrap_or(&session.cwd)
+                .to_string();
+            if filter
+                .as_ref()
+                .is_some_and(|value| *value != key_for(&workspace_path))
+            {
+                continue;
+            }
+            candidates.push(SearchCandidate::Structured {
+                session,
+                workspace_path,
+            });
+        }
+        candidates.sort_by(|left, right| {
+            right
+                .updated_at()
+                .cmp(left.updated_at())
+                .then_with(|| left.session_id().cmp(right.session_id()))
+        });
+        candidates
+    })
+    .await
+    .map_err(|_| ApiError::internal("Unable to load saved conversations"))?;
+
+    let mut results = Vec::with_capacity(limit.min(candidates.len()));
+    for candidate in candidates {
+        if results.len() >= limit {
+            break;
+        }
+        let found = match candidate {
+            SearchCandidate::Terminal {
+                session,
+                workspace_path,
+            } => {
+                let snapshot = state
+                    .terminal_manager()
+                    .get_session_history(
+                        &user.user_id,
+                        &session.id,
+                        &crate::state::HistoryQuery::default(),
+                    )
+                    .await
+                    .map_err(|_| ApiError::internal("Unable to load saved conversation"))?;
+                let query_text = search_text.clone();
+                tokio::task::spawn_blocking(move || {
+                    evaluate_terminal_candidate(session, workspace_path, snapshot, &query_text)
+                })
+                .await
+                .map_err(|_| ApiError::internal("Unable to load saved conversation"))?
+            }
+            SearchCandidate::Structured {
+                session,
+                workspace_path,
+            } => {
+                let query_text = search_text.clone();
+                tokio::task::spawn_blocking(move || {
+                    evaluate_structured_candidate(session, workspace_path, &query_text)
+                })
+                .await
+                .map_err(|_| ApiError::internal("Unable to load saved conversation"))?
+            }
+        };
+        if let Some(result) = found {
+            results.push(result);
+        }
     }
-    results.sort_by(|left, right| {
-        right
-            .updated_at
-            .cmp(&left.updated_at)
-            .then_with(|| left.session_id.cmp(&right.session_id))
-    });
-    results.truncate(query.limit.unwrap_or(20));
     Ok(Json(results))
 }
 
@@ -840,6 +941,85 @@ mod persisted_io_tests {
                 .unwrap()
                 .as_ref(),
             b"[]"
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_query_sorts_by_updated_at_and_short_circuits_at_limit() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path().to_string_lossy().into_owned();
+        let config = terminal_v4_core::AppConfig {
+            data_dir: directory.path().into(),
+            ..Default::default()
+        };
+        let sessions_dir = directory.path().join("users").join("owner").join("sessions");
+        let structured_dir = directory
+            .path()
+            .join("structured-sessions")
+            .join(hex::encode(Sha256::digest(b"owner")));
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        std::fs::create_dir_all(&structured_dir).unwrap();
+
+        for (id, date) in [
+            ("pty-oldest", "2026-10-10T10:00:00Z"),
+            ("pty-middle", "2026-10-12T10:00:00Z"),
+            ("pty-newest", "2026-10-15T10:00:00Z"),
+        ] {
+            let record = serde_json::json!({
+                "id": id, "title": id, "cwd": workspace, "createdAt": date, "updatedAt": date,
+                "shell": "pwsh", "history": [{"text": format!("body {id}"), "ts": 1, "seq": 1}]
+            });
+            std::fs::write(sessions_dir.join(format!("{id}.json")), record.to_string()).unwrap();
+        }
+        let ss_id = "ss-33333333333343338333333333333333";
+        let ss_record = serde_json::json!({
+            "version": 1,
+            "ownerId": "owner",
+            "snapshot": {
+                "id": ss_id,
+                "title": "structured recent",
+                "cwd": workspace,
+                "createdAt": "2026-10-14T10:00:00Z",
+                "updatedAt": "2026-10-14T10:00:00Z",
+                "provider": "claude",
+                "events": [{"type": "message_completed", "role": "assistant", "content": "recent reply", "ts": 1, "seq": 1}]
+            }
+        });
+        std::fs::write(
+            structured_dir.join(format!("{ss_id}.json")),
+            ss_record.to_string(),
+        )
+        .unwrap();
+
+        let state = AppState::new(config).unwrap();
+        let router = routes()
+            .layer(Extension(AuthenticatedUser {
+                user_id: "owner".into(),
+                username: "owner".into(),
+            }))
+            .with_state(state);
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/workspace/history?limit=2")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 100_000)
+            .await
+            .unwrap();
+        let records: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            records
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["sessionId"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["pty-newest", ss_id]
         );
     }
 }
