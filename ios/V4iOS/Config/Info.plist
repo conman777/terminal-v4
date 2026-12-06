@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	App Transport Security.
+	The V4 server is reached over plain HTTP: on the simulator at http://localhost:3030 and on a
+	phone through the private Tailscale gateway at http://<mac>.<tailnet>.ts.net:8080. Tailscale
+	already encrypts that hop (WireGuard), but iOS cannot know that, so ATS must allow HTTP.
+	NSAllowsLocalNetworking covers localhost and .local names; NSAllowsArbitraryLoads is needed for
+	the *.ts.net host because the tailnet name is user-editable in Settings. The app only talks to
+	the one server URL the user configures.
+	-->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>V4 connects to your Terminal V4 server on this network or your tailnet.</string>
+</dict>
+</plist>

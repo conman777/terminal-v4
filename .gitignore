@@ -78,3 +78,7 @@ macos/.build/
 
 # Staged by scripts/prepare-desktop-resources.cjs for the desktop bundle
 desktop/tauri/src-tauri/resources/
+
+# Xcode per-user state
+xcuserdata/
+*.xcuserstate
