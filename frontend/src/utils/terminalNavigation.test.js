@@ -6,7 +6,9 @@ import { describe, expect, it } from 'vitest';
 import { terminalNavigationCommand } from './terminalNavigation';
 
 describe('terminalNavigationCommand', () => {
-  it.each(['/bin/sh', '/bin/bash', '/bin/zsh'])('preserves literal metacharacters in %s', shell => {
+  it.for(['/bin/sh', '/bin/bash', '/bin/zsh'])('preserves literal metacharacters in %s', (shell, { skip }) => {
+    // Needs the POSIX shell itself and a filesystem that allows quotes in folder names.
+    if (process.platform === 'win32' || !existsSync(shell)) skip();
     const root = mkdtempSync(join(tmpdir(), 'terminal-navigation-'));
     try {
       const path = join(realpathSync(root), '$(touch SUBSTITUTION_MARKER)`touch BACKTICK_MARKER` $HOME "double" single\'quote');
