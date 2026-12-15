@@ -529,7 +529,12 @@ mod tests {
                 .as_str()
                 .unwrap(),
         )
-        .unwrap();
+        .unwrap_or_else(|error| {
+            panic!(
+                "tool result is not the saved schedule ({error}): {}",
+                requests[1]["messages"]
+            )
+        });
         assert_eq!(
             gate.requests.lock().unwrap()[0].tool_input["schedule"],
             tool_result
