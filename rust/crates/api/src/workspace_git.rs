@@ -4339,22 +4339,25 @@ mod checkpoint_integration_tests {
 
         let repo = super::integration_tests::repository();
         let path = repo.path().to_str().unwrap().to_owned();
-        let (first_branch, first_spawns) = REQUEST_GIT
-            .scope(RequestGit::default(), async {
+        let read = || {
+            REQUEST_GIT.scope(RequestGit::default(), async {
                 let before = git_spawns();
                 let top = repository(&path).await.unwrap();
                 let branch = current_branch_cached(&top).await.unwrap();
                 (branch, git_spawns() - before)
             })
-            .await;
-        let (cached_branch, cached_spawns) = REQUEST_GIT
-            .scope(RequestGit::default(), async {
-                let before = git_spawns();
-                let top = repository(&path).await.unwrap();
-                let branch = current_branch_cached(&top).await.unwrap();
-                (branch, git_spawns() - before)
-            })
-            .await;
+        };
+        // Mutations in concurrently running tests clear the whole read cache, so
+        // look for one undisturbed pair of reads rather than assuming the first.
+        let mut attempts = 0;
+        let ((first_branch, first_spawns), (cached_branch, cached_spawns)) = loop {
+            attempts += 1;
+            invalidate_git_read_cache();
+            let pair = (read().await, read().await);
+            if pair.1 .1 == 0 || attempts == 5 {
+                break pair;
+            }
+        };
         super::integration_tests::git(repo.path(), &["checkout", "-b", "feature/fresh-head"]);
         let updated_branch = REQUEST_GIT
             .scope(RequestGit::default(), async {
