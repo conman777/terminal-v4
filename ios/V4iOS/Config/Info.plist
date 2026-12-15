@@ -7,14 +7,11 @@
 	The V4 server is reached over plain HTTP: on the simulator at http://localhost:3030 and on a
 	phone through the private Tailscale gateway at http://<mac>.<tailnet>.ts.net:8080. Tailscale
 	already encrypts that hop (WireGuard), but iOS cannot know that, so ATS must allow HTTP.
-	NSAllowsLocalNetworking covers localhost and .local names; NSAllowsArbitraryLoads is needed for
-	the *.ts.net host because the tailnet name is user-editable in Settings. The app only talks to
-	the one server URL the user configures.
+	Do NOT combine NSAllowsLocalNetworking with NSAllowsArbitraryLoads: on iOS 10+, setting
+	NSAllowsLocalNetworking causes iOS to ignore NSAllowsArbitraryLoads and block *.ts.net HTTP.
 	-->
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>NSAllowsLocalNetworking</key>
-		<true/>
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>

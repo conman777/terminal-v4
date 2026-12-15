@@ -163,6 +163,14 @@ final class AuthStoreTests: XCTestCase {
         await store.bootstrap()
         XCTAssertEqual(store.phase, .signedOut)
     }
+
+    func testSavedComputersExpandBareTailscaleNamesAndPersist() {
+        let store = AuthStore(defaults: defaults, tokenStore: InMemoryTokenStore())
+        let added = store.addComputer(name: "MainWinPC", rawAddress: "mainwinpc", icon: "desktopcomputer")
+        XCTAssertEqual(added?.address?.origin, "http://mainwinpc.tail98a634.ts.net:8080")
+        let reloaded = AuthStore(defaults: defaults, tokenStore: InMemoryTokenStore())
+        XCTAssertTrue(reloaded.computers.contains { $0.name == "MainWinPC" && $0.address?.origin == "http://mainwinpc.tail98a634.ts.net:8080" })
+    }
 }
 
 final class KeychainTokenStoreTests: XCTestCase {

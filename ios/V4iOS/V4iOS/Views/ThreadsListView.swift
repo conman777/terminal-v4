@@ -66,6 +66,7 @@ struct ThreadsListView: View {
     @State private var showArchived = false
     @State private var showNewThread = false
     @State private var showSettings = false
+    @State private var showComputers = false
     @State private var pendingDelete: ThreadSummary?
 
     var body: some View {
@@ -113,12 +114,40 @@ struct ThreadsListView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Menu {
+                        Section("Computers") {
+                            ForEach(auth.computers) { computer in
+                                Button {
+                                    Task {
+                                        path = NavigationPath()
+                                        await auth.selectComputer(computer)
+                                        Haptics.light()
+                                    }
+                                } label: {
+                                    if computer.address == auth.address {
+                                        Label(computer.name, systemImage: "checkmark")
+                                    } else {
+                                        Label(computer.name, systemImage: computer.icon)
+                                    }
+                                }
+                            }
+                            Button("Manage computers…", systemImage: "plus.circle") { showComputers = true }
+                        }
+                        Divider()
                         Toggle("Show archived", isOn: $showArchived)
                         Button("Settings", systemImage: "gearshape") { showSettings = true }
                     } label: {
-                        Image(systemName: "ellipsis.circle")
+                        HStack(spacing: 5) {
+                            Image(systemName: auth.activeComputerIcon)
+                                .font(.subheadline)
+                            Text(auth.activeComputerName)
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                    .accessibilityLabel("More")
+                    .accessibilityLabel("Switch computer or open menu")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showNewThread = true } label: { Image(systemName: "square.and.pencil") }
@@ -135,6 +164,7 @@ struct ThreadsListView: View {
                 }
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
+            .sheet(isPresented: $showComputers) { ComputersSheet() }
             .confirmationDialog("Delete this thread?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible) {
                 Button("Delete", role: .destructive) {
                     if let thread = pendingDelete { Task { await store.delete(thread, using: auth) } }
@@ -143,7 +173,7 @@ struct ThreadsListView: View {
                 Text("The conversation is removed from V4 on all devices.")
             }
         }
-        .task { await store.load(using: auth) }
+        .task(id: auth.address.origin) { await store.load(using: auth) }
         .task(id: scenePhase) {
             // Keep the list fresh while it's on screen; the server has no list push.
             guard scenePhase == .active else { return }
