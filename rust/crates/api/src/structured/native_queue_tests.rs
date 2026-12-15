@@ -1572,6 +1572,7 @@ async fn abrupt_process_exit_holds_native_queues_without_replaying_them() {
                 "--ignored",
             ])
             .env_clear()
+            .env("RUST_MIN_STACK", "16777216")
             .env("V4_NATIVE_TEST_DATA", data.path())
             .env("V4_NATIVE_TEST_WORKSPACE", workspace.path())
             .env("V4_NATIVE_TEST_READY", &ready)

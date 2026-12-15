@@ -592,6 +592,7 @@ mod anthropic_endpoint_preview {
         command
             .args(["--exact", CHILD, "--nocapture"])
             .env_clear()
+            .env("RUST_MIN_STACK", "16777216")
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("HOME", &home)
             .env("USERPROFILE", &home)

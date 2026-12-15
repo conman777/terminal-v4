@@ -1285,6 +1285,7 @@ mod production {
         child
             .args(["--exact", FIXTURE, "--ignored", "--nocapture"])
             .env_clear()
+            .env("RUST_MIN_STACK", "16777216")
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", data.path())
             .env("V4_BG_DATA", data.path())

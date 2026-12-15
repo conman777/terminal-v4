@@ -5899,6 +5899,7 @@ async fn authenticated_http_turns_preserve_background_authority_and_revocation()
             "--nocapture",
         ])
         .env_clear()
+        .env("RUST_MIN_STACK", "16777216")
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", data.path())
         .env("V4_AUTH_FIXTURE_DATA", data.path())
