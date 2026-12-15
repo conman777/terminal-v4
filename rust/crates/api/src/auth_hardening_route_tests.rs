@@ -99,18 +99,26 @@ async fn five_wrong_passwords_lock_that_address_and_name_with_a_429_and_a_wait()
     )
     .await;
 
+    // The 30 second wait counts down while the slow password checks run.
+    let wait: u64 = locked
+        .retry_after
+        .as_deref()
+        .and_then(|seconds| seconds.parse().ok())
+        .unwrap_or(0);
     assert_eq!(
         (
             statuses,
             locked.status,
-            locked.retry_after.as_deref(),
-            locked.body.contains("Try again in 30 seconds"),
+            (25..=30).contains(&wait),
+            locked
+                .body
+                .contains(&format!("Try again in {wait} seconds")),
             elsewhere.status
         ),
         (
             vec![StatusCode::UNAUTHORIZED; 5],
             StatusCode::TOO_MANY_REQUESTS,
-            Some("30"),
+            true,
             true,
             StatusCode::OK
         )
