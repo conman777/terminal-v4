@@ -593,6 +593,16 @@ const OWNER_CLEANUP_BUSY_INTERVAL: std::time::Duration = std::time::Duration::fr
 /// holds written by another process.
 #[cfg(unix)]
 const OWNER_CLEANUP_IDLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+/// A cleanup job that keeps failing backs off to this, so a stuck check cannot spin.
+#[cfg(unix)]
+const OWNER_CLEANUP_MAX_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[cfg(unix)]
+fn owner_cleanup_retry_interval(failures: u32) -> std::time::Duration {
+    OWNER_CLEANUP_BUSY_INTERVAL
+        .saturating_mul(1u32 << failures.min(8))
+        .min(OWNER_CLEANUP_MAX_RETRY_INTERVAL)
+}
 
 const CLAUDE_EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// How long a Claude approval card waits for the user. It is only a memory
@@ -4493,13 +4503,14 @@ impl StructuredSessionManager {
             let mut jobs = tokio::task::JoinSet::new();
             let mut cursor = 0usize;
             let mut deadline = tokio::time::Instant::now();
+            let mut failures = 0u32;
             loop {
                 tokio::select! {
                     _ = async { tokio::select! { _ = tokio::time::sleep_until(deadline) => {}, _ = wake.notified() => {} } } => {
-                        deadline = tokio::time::Instant::now() + OWNER_CLEANUP_BUSY_INTERVAL;
+                        deadline = tokio::time::Instant::now() + owner_cleanup_retry_interval(failures);
                         let Some(inner) = manager.upgrade() else { break; };
                         let Some(cleanup) = inner.owner_cleanup.get() else { break; };
-                        let owners = match cleanup.pending_owners() { Ok(owners) => owners, Err(error) => { tracing::warn!(%error, "Owner cleanup monitor unavailable"); continue; } };
+                        let owners = match cleanup.pending_owners() { Ok(owners) => owners, Err(error) => { failures = failures.saturating_add(1); tracing::warn!(%error, "Owner cleanup monitor unavailable"); continue; } };
                         let len = owners.len();
                         if len == 0 && jobs.is_empty() {
                             deadline = tokio::time::Instant::now() + OWNER_CLEANUP_IDLE_INTERVAL;
@@ -4533,8 +4544,8 @@ impl StructuredSessionManager {
                     }
                     result = jobs.join_next_with_id(), if !jobs.is_empty() => {
                         match result {
-                            Some(Ok((_, (_, Err(error))))) => { tracing::debug!(%error, "Owner cleanup is not yet confirmed"); }
-                            Some(Ok((_, (_, Ok(_))))) => {}
+                            Some(Ok((_, (_, Err(error))))) => { failures = failures.saturating_add(1); tracing::debug!(%error, "Owner cleanup is not yet confirmed"); }
+                            Some(Ok((_, (_, Ok(_))))) => { failures = 0; }
                             Some(Err(error)) => { tracing::debug!(%error, "Owner cleanup monitor task stopped"); }
                             None => {}
                         }
@@ -4569,13 +4580,14 @@ impl StructuredSessionManager {
             let mut jobs = tokio::task::JoinSet::new();
             let mut cursor = 0usize;
             let mut deadline = tokio::time::Instant::now();
+            let mut failures = 0u32;
             loop {
                 tokio::select! {
                     _ = async { tokio::select! { _ = tokio::time::sleep_until(deadline) => {}, _ = wake.notified() => {} } } => {
-                        deadline = tokio::time::Instant::now() + OWNER_CLEANUP_BUSY_INTERVAL;
+                        deadline = tokio::time::Instant::now() + owner_cleanup_retry_interval(failures);
                         let Some(inner) = manager.upgrade() else { break; };
                         let Some(cleanup) = inner.owner_cleanup.get() else { break; };
-                        let requests = match cleanup.requests() { Ok(requests) => requests, Err(error) => { tracing::warn!(%error, "Delegation cleanup monitor unavailable"); continue; } };
+                        let requests = match cleanup.requests() { Ok(requests) => requests, Err(error) => { failures = failures.saturating_add(1); tracing::warn!(%error, "Delegation cleanup monitor unavailable"); continue; } };
                         let len = requests.len();
                         if len == 0 && jobs.is_empty() {
                             deadline = tokio::time::Instant::now() + OWNER_CLEANUP_IDLE_INTERVAL;
@@ -4610,8 +4622,8 @@ impl StructuredSessionManager {
                     }
                     result = jobs.join_next_with_id(), if !jobs.is_empty() => {
                         match result {
-                            Some(Ok((_, (_, Err(error))))) => { tracing::debug!(%error, "Delegation cleanup is not yet confirmed"); }
-                            Some(Ok((_, (_, Ok(_))))) => {}
+                            Some(Ok((_, (_, Err(error))))) => { failures = failures.saturating_add(1); tracing::debug!(%error, "Delegation cleanup is not yet confirmed"); }
+                            Some(Ok((_, (_, Ok(_))))) => { failures = 0; }
                             Some(Err(error)) => { tracing::debug!(%error, "Delegation cleanup monitor task stopped"); }
                             None => {}
                         }
@@ -10102,6 +10114,16 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::sync::atomic::AtomicUsize;
+
+    #[cfg(unix)]
+    #[test]
+    fn owner_cleanup_retry_interval_doubles_per_failure_up_to_the_cap() {
+        let millis = |failures| owner_cleanup_retry_interval(failures).as_millis();
+        assert_eq!(
+            [0, 1, 2, 3, 6, 7, 8, 40, u32::MAX].map(millis),
+            [250, 500, 1_000, 2_000, 16_000, 30_000, 30_000, 30_000, 30_000]
+        );
+    }
 
     #[tokio::test]
     async fn rewind_exclusion_blocks_structured_provider_spawn() {

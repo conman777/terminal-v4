@@ -211,12 +211,15 @@
         "label": "Claude Haiku 4.5",
         "default": false,
         "reasoningLevels": [],
+        "contextWindow": 200000,
+        "maxOutputTokens": 64000,
         "capabilitySources": [
+          "https://platform.claude.com/docs/en/about-claude/models/overview",
           "https://platform.claude.com/docs/en/about-claude/model-deprecations",
           "https://platform.claude.com/docs/en/build-with-claude/effort",
           "https://platform.claude.com/docs/en/build-with-claude/thinking"
         ],
-        "capabilityVerifiedAt": "2026-10-17",
+        "capabilityVerifiedAt": "2026-12-09",
         "reasoningStatus": "unknown"
       },
       {
@@ -230,13 +233,16 @@
           "xhigh",
           "max"
         ],
+        "contextWindow": 1000000,
+        "maxOutputTokens": 128000,
         "imageInput": true,
         "capabilitySources": [
+          "https://platform.claude.com/docs/en/about-claude/models/overview",
           "https://platform.claude.com/docs/en/build-with-claude/effort",
           "https://platform.claude.com/docs/en/about-claude/model-deprecations",
           "https://platform.claude.com/docs/en/build-with-claude/thinking"
         ],
-        "capabilityVerifiedAt": "2026-10-17",
+        "capabilityVerifiedAt": "2026-12-09",
         "reasoningStatus": "supported"
       }
     ],

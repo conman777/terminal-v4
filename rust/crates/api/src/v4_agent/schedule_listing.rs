@@ -10,7 +10,7 @@ const PROMPT_LIMIT: usize = 2_000;
 const SCHEDULE_LIMIT: usize = 20;
 
 pub(super) fn definition() -> Value {
-    json!({"name":"list_schedules","description":"List the schedules created from this conversation in its current workspace. Unix only; storage can be temporarily busy. Times are Unix milliseconds; prompt excerpts may be redacted or truncated.","parameters":{"type":"object","properties":{},"additionalProperties":false}})
+    json!({"name":"list_schedules","description":"List the schedules created from this conversation in its current workspace. Unix only; storage can be temporarily busy. Times are Unix milliseconds. The result also gives nowMs, the current time, and hostTimeZone when known; use them to work out times for create_schedule. Prompt excerpts may be redacted or truncated.","parameters":{"type":"object","properties":{},"additionalProperties":false}})
 }
 
 /// `read` must use the authenticated owner's task store and return a bounded
@@ -111,8 +111,19 @@ where
             }))
         })
         .collect::<Result<_, String>>()?;
-    serde_json::to_string(&json!({"schedules":schedules}))
-        .map_err(|_| "Cannot encode schedule list".into())
+    let mut result = json!({"schedules":schedules,"nowMs":super::interaction::now_ms()});
+    if let Some(zone) = host_time_zone() {
+        result["hostTimeZone"] = json!(zone);
+    }
+    serde_json::to_string(&result).map_err(|_| "Cannot encode schedule list".into())
+}
+
+/// The host's IANA time zone from the `/etc/localtime` link, when it names one.
+fn host_time_zone() -> Option<String> {
+    let target = std::fs::read_link("/etc/localtime").ok()?;
+    let target = target.to_string_lossy();
+    let zone = target.split("zoneinfo/").nth(1)?;
+    zone.parse::<chrono_tz::Tz>().ok().map(|_| zone.to_owned())
 }
 
 #[cfg(test)]
@@ -205,6 +216,8 @@ mod tests {
         .unwrap();
         let result: Value = serde_json::from_str(&json).unwrap();
         let schedules = result["schedules"].as_array().unwrap();
+        let now = super::super::interaction::now_ms() as i64;
+        assert!((now - result["nowMs"].as_i64().unwrap()).abs() < 60_000);
         assert_eq!(schedules.len(), 1);
         assert_eq!(schedules[0]["name"], "Current");
         assert_eq!(schedules[0]["at"]["timeZone"], "UTC");

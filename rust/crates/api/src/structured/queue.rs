@@ -721,6 +721,12 @@ async fn hold_session_inner(
     if !queue_supported(&state) || (stop && native_queue_has_nothing_waiting(manager, &state)) {
         return Ok(());
     }
+    // A deleted thread folder has no reachable queue, and a restart holds every queue anyway.
+    // Failing here would block shutdown from releasing session ownership.
+    if matches!(std::fs::symlink_metadata(&state.cwd), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(());
+    }
     store(manager)
         .hold(
             &scope(&state).map_err(|error| error.message)?,
@@ -4517,6 +4523,13 @@ mod tests {
             .unwrap();
         hold_session(&manager, "owner", &native.id).await.unwrap();
         assert!(!data.path().join("followup-queues").exists());
+    }
+
+    #[tokio::test]
+    async fn holding_a_session_whose_folder_was_deleted_succeeds() {
+        let (_data, workspace, manager, id) = setup(false).await;
+        std::fs::remove_dir_all(workspace.path()).unwrap();
+        assert_eq!(hold_session(&manager, "owner", &id).await, Ok(()));
     }
 
     #[tokio::test]

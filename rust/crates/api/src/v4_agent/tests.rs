@@ -1279,3 +1279,18 @@ async fn saved_on_demand_skills_are_read_by_scoped_reference_in_provider_turns()
     }
     server.abort();
 }
+
+#[test]
+fn long_workspace_instructions_are_marked_when_cut_and_turn_limits_are_stated() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::write(workspace.path().join("AGENTS.md"), "x".repeat(25_000)).unwrap();
+    let context = workspace_context(data.path(), "owner", workspace.path()).unwrap();
+    assert_eq!(
+        (
+            context.contains("[Workspace instructions truncated at 20000 of 25000 characters; read AGENTS.md for the rest.]"),
+            context.contains("Each turn allows up to 32 model requests and 64 tool calls, with at most 16 tool calls per response."),
+        ),
+        (true, true)
+    );
+}

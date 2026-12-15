@@ -165,7 +165,7 @@ impl StartOwnedResource for Action {
                 let result=runtime.block_on(async {
                     tokio::select!{biased;
                         _=worker_cancel.cancelled()=>Err(InferenceFailure::Cancelled),
-                        result=tokio::time::timeout(timeout,exchange(&plan,body,authorization,timeout,&worker_shared))=>result.unwrap_or(Err(InferenceFailure::Timeout)),
+                        result=tokio::time::timeout(REQUEST_BACKSTOP,exchange(&plan,body,authorization,timeout,&worker_shared))=>result.unwrap_or(Err(InferenceFailure::Timeout)),
                     }
                 });
                 drop(runtime);result
@@ -228,7 +228,21 @@ impl OwnedRunningResource for Owner {
         Ok(())
     }
 }
-async fn enqueue(shared: &Shared, event: Event) -> std::result::Result<(), InferenceFailure> {
+/// Waits for queue space, but no longer than `idle`: a consumer that stops reading times the
+/// request out just like a silent connection does.
+async fn enqueue(
+    shared: &Shared,
+    event: Event,
+    idle: Duration,
+) -> std::result::Result<(), InferenceFailure> {
+    tokio::time::timeout(idle, enqueue_waiting(shared, event))
+        .await
+        .unwrap_or(Err(InferenceFailure::Timeout))
+}
+async fn enqueue_waiting(
+    shared: &Shared,
+    event: Event,
+) -> std::result::Result<(), InferenceFailure> {
     let size = match &event {
         Event::Chunk(bytes) => bytes.len(),
         _ => 0,
@@ -257,6 +271,10 @@ fn classify(error: reqwest::Error) -> InferenceFailure {
         InferenceFailure::Transport
     }
 }
+/// `timeout` limits silence on the connection; this limits one whole request. Long replies can
+/// stream for many minutes, so it only stops a stream that keeps trickling.
+const REQUEST_BACKSTOP: Duration = Duration::from_secs(60 * 60);
+
 async fn exchange(
     plan: &InferencePlan,
     body: Vec<u8>,
@@ -267,7 +285,7 @@ async fn exchange(
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout)
+        .read_timeout(timeout)
         .connect_timeout(timeout)
         .pool_max_idle_per_host(0)
         .build()
@@ -317,7 +335,7 @@ async fn exchange(
     {
         return Err(InferenceFailure::ResponseTooLarge);
     }
-    enqueue(shared, Event::Head(streaming)).await?;
+    enqueue(shared, Event::Head(streaming), timeout).await?;
     let mut received = 0;
     while let Some(chunk) = response.chunk().await.map_err(classify)? {
         if chunk.len() > limit - received {
@@ -325,7 +343,7 @@ async fn exchange(
         }
         received += chunk.len();
         for bytes in chunk.chunks(CHUNK_BYTES) {
-            enqueue(shared, Event::Chunk(bytes.to_vec())).await?;
+            enqueue(shared, Event::Chunk(bytes.to_vec()), timeout).await?;
         }
     }
     Ok(())

@@ -223,6 +223,145 @@ mod provider_option_tests {
         assert!(body.get("include").is_none());
         assert_eq!(body["max_output_tokens"], 8192);
     }
+
+    #[test]
+    fn requests_use_the_selected_models_output_limit() {
+        let fable = request(
+            "anthropic-api",
+            "anthropic-messages",
+            "claude-fable-5",
+            "system",
+            &[],
+            &[],
+            Some("high"),
+        );
+        let gpt = request(
+            "openai-api",
+            "openai-responses",
+            "gpt-5.4",
+            "system",
+            &[],
+            &[],
+            None,
+        );
+        assert_eq!(
+            (
+                fable["max_tokens"].clone(),
+                gpt["max_output_tokens"].clone()
+            ),
+            (json!(128_000), json!(128_000))
+        );
+    }
+
+    #[test]
+    fn only_first_party_anthropic_requests_opt_into_prompt_caching() {
+        let cache = |provider: &str, model: &str| {
+            request(
+                provider,
+                "anthropic-messages",
+                model,
+                "system",
+                &[],
+                &[],
+                None,
+            )
+            .get("cache_control")
+            .cloned()
+        };
+        assert_eq!(
+            [
+                cache("anthropic-api", "claude-fable-5"),
+                cache("minimax", "MiniMax-M2.5"),
+                cache("opencode-go", "minimax-m3"),
+            ],
+            [Some(json!({"type":"ephemeral"})), None, None]
+        );
+    }
+
+    #[test]
+    fn abnormal_stops_report_what_actually_happened() {
+        let cases = [
+            (
+                "anthropic-messages",
+                json!({"stop_reason":"max_tokens","content":[]}),
+                OUTPUT_LIMIT_ERROR.to_owned(),
+            ),
+            (
+                "anthropic-messages",
+                json!({"stop_reason":"refusal","content":[]}),
+                REFUSAL_ERROR.to_owned(),
+            ),
+            (
+                "anthropic-messages",
+                json!({"stop_reason":"model_context_window_exceeded","content":[]}),
+                CONTEXT_WINDOW_ERROR.to_owned(),
+            ),
+            (
+                "anthropic-messages",
+                json!({"stop_reason":"pause_turn","content":[]}),
+                "Provider response did not complete (pause_turn)".to_owned(),
+            ),
+            (
+                "openai-responses",
+                json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[]}),
+                OUTPUT_LIMIT_ERROR.to_owned(),
+            ),
+            (
+                "openai-responses",
+                json!({"status":"incomplete","incomplete_details":{"reason":"content_filter"},"output":[]}),
+                REFUSAL_ERROR.to_owned(),
+            ),
+            (
+                "openai-responses",
+                json!({"status":"failed","output":[]}),
+                "Provider response did not complete (failed)".to_owned(),
+            ),
+            (
+                "openai-chat",
+                json!({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"cut"}}]}),
+                OUTPUT_LIMIT_ERROR.to_owned(),
+            ),
+            (
+                "openai-chat",
+                json!({"choices":[{"finish_reason":"content_filter","message":{"role":"assistant","content":""}}]}),
+                REFUSAL_ERROR.to_owned(),
+            ),
+            (
+                "openai-chat",
+                json!({"choices":[]}),
+                "Provider response did not complete (missing)".to_owned(),
+            ),
+        ];
+        let actual: Vec<_> = cases
+            .iter()
+            .map(|(transport, body, _)| response(transport, body.clone(), &mut vec![]).unwrap_err())
+            .collect();
+        let expected: Vec<_> = cases.iter().map(|(_, _, error)| error.clone()).collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn a_wide_batch_of_calls_is_accepted_up_to_the_turn_limit() {
+        let calls = |count: usize| json!({"stop_reason":"tool_use","content":(0..count).map(|i| json!({"type":"tool_use","id":format!("c{i}"),"name":"read_file","input":{"path":"a"}})).collect::<Vec<_>>()});
+        let accepted = response(
+            "anthropic-messages",
+            calls(MAX_CALLS_PER_RESPONSE + 1),
+            &mut vec![],
+        )
+        .map(|(_, calls)| calls.len());
+        let rejected = response(
+            "anthropic-messages",
+            calls(super::super::MAX_TURN_TOOL_CALLS + 1),
+            &mut vec![],
+        );
+        assert_eq!(
+            (accepted, rejected),
+            (
+                Ok(MAX_CALLS_PER_RESPONSE + 1),
+                Err("Provider returned more tool calls than one turn allows".to_owned())
+            )
+        );
+    }
 }
 
 pub(super) fn request(
@@ -238,7 +377,7 @@ pub(super) fn request(
     let output_tokens = selection
         .as_ref()
         .map(|selection| selection.output_tokens)
-        .unwrap_or(8192);
+        .unwrap_or(super::provider_config::DEFAULT_OUTPUT_TOKENS);
     let mut history = map_images(history, |image| {
         if selection
             .as_ref()
@@ -269,6 +408,11 @@ pub(super) fn request(
     match transport {
         "anthropic-messages" => {
             let mut body = json!({"model":model,"stream":true,"system":system,"max_tokens":output_tokens,"messages":history,"tools":tools});
+            // Prompt caching is opt-in on the Messages API. Only first-party Anthropic gets it:
+            // other hosts share this transport and are not assumed to accept the field.
+            if provider == "anthropic-api" {
+                body["cache_control"] = json!({"type":"ephemeral"});
+            }
             if let Some(effort) = reasoning {
                 body["output_config"] = json!({"effort":effort});
                 if let Some(thinking) = selection
@@ -312,6 +456,20 @@ pub(super) fn request(
     }
 }
 
+pub(super) const OUTPUT_LIMIT_ERROR: &str =
+    "The model's reply hit its output token limit before it finished";
+pub(super) const REFUSAL_ERROR: &str = "The provider declined this request";
+pub(super) const CONTEXT_WINDOW_ERROR: &str =
+    "The request exceeded the model's context window; compact the conversation and retry";
+/// Calls beyond this in one response are answered with an error instead of being run.
+pub(super) const MAX_CALLS_PER_RESPONSE: usize = 16;
+fn ended_early(reason: Option<&str>) -> String {
+    format!(
+        "Provider response did not complete ({})",
+        reason.unwrap_or("missing")
+    )
+}
+
 pub(super) fn response(
     transport: &str,
     body: Value,
@@ -324,11 +482,12 @@ pub(super) fn response(
     let mut texts = Vec::new();
     let items = match transport {
         "anthropic-messages" => {
-            if !matches!(
-                body["stop_reason"].as_str(),
-                Some("end_turn" | "tool_use" | "stop_sequence")
-            ) {
-                return Err("Provider response was incomplete or refused".into());
+            match body["stop_reason"].as_str() {
+                Some("end_turn" | "tool_use" | "stop_sequence") => {}
+                Some("max_tokens") => return Err(OUTPUT_LIMIT_ERROR.into()),
+                Some("refusal") => return Err(REFUSAL_ERROR.into()),
+                Some("model_context_window_exceeded") => return Err(CONTEXT_WINDOW_ERROR.into()),
+                other => return Err(ended_early(other)),
             }
             body["content"]
                 .as_array()
@@ -337,7 +496,11 @@ pub(super) fn response(
         }
         "openai-responses" => {
             if body["status"] != "completed" {
-                return Err("Provider response was incomplete or refused".into());
+                return Err(match body["incomplete_details"]["reason"].as_str() {
+                    Some("max_output_tokens") => OUTPUT_LIMIT_ERROR.into(),
+                    Some("content_filter") => REFUSAL_ERROR.into(),
+                    _ => ended_early(body["status"].as_str()),
+                });
             }
             body["output"]
                 .as_array()
@@ -346,11 +509,11 @@ pub(super) fn response(
         }
         _ => {
             let choice = &body["choices"][0];
-            if !matches!(
-                choice["finish_reason"].as_str(),
-                Some("stop" | "tool_calls")
-            ) {
-                return Err("Provider response was incomplete or refused".into());
+            match choice["finish_reason"].as_str() {
+                Some("stop" | "tool_calls") => {}
+                Some("length") => return Err(OUTPUT_LIMIT_ERROR.into()),
+                Some("content_filter") => return Err(REFUSAL_ERROR.into()),
+                other => return Err(ended_early(other)),
             }
             let mut message = choice["message"].clone();
             strip_host_evidence(&mut message);
@@ -411,8 +574,8 @@ fn strip_host_evidence(item: &mut Value) {
 }
 fn validate_calls(calls: &[Value]) -> Result<(), String> {
     let mut ids = std::collections::HashSet::new();
-    if calls.len() > 16 {
-        return Err("Provider exceeded the tool call limit".into());
+    if calls.len() > super::MAX_TURN_TOOL_CALLS {
+        return Err("Provider returned more tool calls than one turn allows".into());
     }
     for call in calls {
         let id = call["id"]

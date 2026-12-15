@@ -13,15 +13,45 @@ pub(crate) struct Selection {
     pub(crate) encrypted_response_state: bool,
 }
 
-pub(crate) fn definition(provider: &str) -> Option<&'static Value> {
+/// Used when the catalog has no published output limit for a model.
+pub(crate) const DEFAULT_OUTPUT_TOKENS: u64 = 8192;
+
+fn definitions() -> &'static [Value] {
     static DEFINITIONS: OnceLock<Vec<Value>> = OnceLock::new();
-    DEFINITIONS
-        .get_or_init(|| {
-            serde_json::from_str(include_str!("../agent_provider_definitions.json"))
-                .expect("checked provider metadata")
-        })
+    DEFINITIONS.get_or_init(|| {
+        serde_json::from_str(include_str!("../agent_provider_definitions.json"))
+            .expect("checked provider metadata")
+    })
+}
+
+pub(crate) fn definition(provider: &str) -> Option<&'static Value> {
+    definitions().iter().find(|entry| entry["id"] == provider)
+}
+
+/// The reply limit requested for a catalog model: its documented output limit, capped
+/// at a quarter of its context window so the conversation keeps room. Compaction
+/// reserves the same amount.
+pub(crate) fn model_output_tokens(entry: &Value) -> u64 {
+    let output = entry["maxOutputTokens"]
+        .as_u64()
+        .unwrap_or(DEFAULT_OUTPUT_TOKENS);
+    entry["contextWindow"]
+        .as_u64()
+        .filter(|window| *window >= 4_096)
+        .map_or(output, |window| output.min(window / 4))
+        .max(1)
+}
+
+/// The output limit for a model id listed under any provider, for saved profiles
+/// whose endpoint serves a catalog model.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn catalog_output_tokens(model: &str) -> u64 {
+    definitions()
         .iter()
-        .find(|entry| entry["id"] == provider)
+        .filter_map(|entry| entry["models"].as_array())
+        .flatten()
+        .find(|entry| entry["id"] == model)
+        .map_or(DEFAULT_OUTPUT_TOKENS, model_output_tokens)
 }
 
 pub(crate) fn select(provider: &str, model: &str) -> Result<Selection, String> {
@@ -37,7 +67,7 @@ pub(crate) fn select(provider: &str, model: &str) -> Result<Selection, String> {
             reasoning_levels: vec![],
             thinking_on_reasoning: None,
             image_input: Some(false),
-            output_tokens: 8192,
+            output_tokens: catalog_output_tokens(model),
             encrypted_response_state: false,
         });
     }
@@ -86,10 +116,7 @@ pub(crate) fn select(provider: &str, model: &str) -> Result<Selection, String> {
             .and_then(|entry| entry.get("thinkingOnReasoning"))
             .cloned(),
         image_input: selected.and_then(|entry| entry["imageInput"].as_bool()),
-        output_tokens: selected
-            .and_then(|entry| entry["maxOutputTokens"].as_u64())
-            .unwrap_or(8192)
-            .clamp(1, 8192),
+        output_tokens: selected.map_or(DEFAULT_OUTPUT_TOKENS, model_output_tokens),
         encrypted_response_state: definition["supportsEncryptedResponseState"] == true,
     })
 }
@@ -156,6 +183,32 @@ mod tests {
             .unwrap()
             .reasoning_levels
             .is_empty());
+    }
+
+    #[test]
+    fn output_tokens_follow_each_models_documented_limit() {
+        let limits = [
+            ("anthropic-api", "claude-fable-5", 128_000),
+            ("anthropic-api", "claude-opus-5", 128_000),
+            // 64,000 documented, capped at a quarter of the 200,000-token window.
+            ("anthropic-api", "claude-opus-4-5-20251101", 50_000),
+            ("anthropic-api", "claude-haiku-4-5-20251001", 50_000),
+            ("openai-api", "gpt-5.4", 128_000),
+            ("openai-api", "gpt-4.1", 32_768),
+            ("deepseek", "deepseek-v4-pro", 250_000),
+            ("anthropic-api", "custom-unverified-model", 8_192),
+        ];
+        let actual: Vec<_> = limits
+            .iter()
+            .map(|(provider, model, _)| {
+                (
+                    *provider,
+                    *model,
+                    select(provider, model).unwrap().output_tokens,
+                )
+            })
+            .collect();
+        assert_eq!(actual, limits);
     }
 
     #[test]

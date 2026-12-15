@@ -38,7 +38,7 @@ fn finish(owner: &mut Box<dyn OwnedRunningResource>, reader: &Reader) {
 }
 
 #[test]
-fn slow_consumers_have_bounded_queue_and_the_whole_exchange_still_times_out() {
+fn slow_consumers_have_bounded_queue_and_a_stalled_consumer_times_out() {
     let (server, base) = listener();
     let (action, reader) = prepared(&base, Duration::from_millis(350));
     let worker = std::thread::spawn(move || {
@@ -72,6 +72,44 @@ fn slow_consumers_have_bounded_queue_and_the_whole_exchange_still_times_out() {
     let state = reader.0.state.lock().unwrap();
     assert!(state.queue.is_empty());
     assert_eq!(state.queued_bytes, 0);
+}
+
+#[test]
+fn a_reply_that_keeps_streaming_outlives_the_idle_timeout() {
+    let (server, base) = listener();
+    let idle = Duration::from_millis(300);
+    let (action, reader) = prepared(&base, idle);
+    let worker = std::thread::spawn(move || {
+        let (mut stream, _) = server.accept().unwrap();
+        read_request(&mut stream);
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 6\r\n\r\n",
+            )
+            .unwrap();
+        for _ in 0..6 {
+            std::thread::sleep(Duration::from_millis(120));
+            stream.write_all(b"x").unwrap();
+            stream.flush().unwrap();
+        }
+    });
+    let started = Instant::now();
+    let mut owner = match Box::new(action).start() {
+        StartOutcome::Started(owner) => owner,
+        _ => panic!("worker unavailable"),
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !reader.ready() {
+        assert!(Instant::now() < deadline);
+        let _ = reader.next();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    finish(&mut owner, &reader);
+    worker.join().unwrap();
+    assert_eq!(
+        (started.elapsed() > idle, reader.outcome().unwrap()),
+        (true, Some(Ok(())))
+    );
 }
 
 #[test]

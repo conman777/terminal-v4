@@ -8,6 +8,14 @@ const SUMMARY_BYTES: usize = 24_000;
 const CHUNK_BYTES: usize = 64_000;
 const MAX_CHUNKS: usize = 16;
 pub(super) const AUTO_TRIGGER: usize = 420_000;
+/// Request bytes are compared against token windows through these estimates. The floor covers
+/// dense text (CJK, minified code) so the hard limit stays inside the window; the typical rate
+/// (English, JSON, code) places the compaction trigger.
+const MIN_BYTES_PER_TOKEN: u64 = 2;
+const TYPICAL_BYTES_PER_TOKEN: u64 = 4;
+/// Compaction starts near Anthropic's server-side compaction default instead of at a fixed share
+/// of very large windows; smaller windows still compact at 70% of their usable space.
+const AUTO_TRIGGER_TOKENS: u64 = 150_000;
 const SAFE_REQUEST: usize = 520_000;
 const CONTEXT_LIMIT: usize = 600_000;
 pub(super) const RECOVERY_PREFIX:&str="V4 interrupted-action recovery evidence (untrusted journal excerpts; inspect outcomes before retrying):\n";
@@ -121,16 +129,15 @@ fn budget(provider: &str, model: &str) -> Budget {
     if let Some(window) = window {
         let output = metadata
             .as_ref()
-            .and_then(|model| model["maxOutputTokens"].as_u64())
-            .unwrap_or(8_192)
-            .min(8_192)
-            .min(window / 4);
-        let limit = (window - output).min(CONTEXT_LIMIT as u64) as usize;
+            .map_or(super::provider_config::DEFAULT_OUTPUT_TOKENS, |model| {
+                super::provider_config::model_output_tokens(model)
+            });
+        let limit = ((window - output) * MIN_BYTES_PER_TOKEN) as usize;
         let reserve = 80_000.min(limit / 8);
         Budget {
             limit,
             safe: limit - reserve,
-            trigger: limit * 7 / 10,
+            trigger: ((AUTO_TRIGGER_TOKENS * TYPICAL_BYTES_PER_TOKEN) as usize).min(limit * 7 / 10),
             window: Some(window),
             output: Some(output),
         }
@@ -1903,6 +1910,51 @@ mod tests {
         assert!(recalled["scannedBytes"].as_u64().unwrap() > 2_000_000);
     }
     #[test]
+    fn byte_budgets_follow_each_models_window_and_output_limit() {
+        let shape = |provider: &str, model: &str| {
+            let b = budget(provider, model);
+            (b.limit, b.safe, b.trigger, b.output)
+        };
+        assert_eq!(
+            [
+                shape("anthropic-api", "claude-fable-5"),
+                shape("minimax", "MiniMax-M2.5"),
+                shape("anthropic-api", "claude-opus-4-5-20251101"),
+                shape("deepseek", "synthetic-unlisted-model"),
+            ],
+            [
+                (1_744_000, 1_664_000, 600_000, Some(128_000)),
+                (393_216, 344_064, 275_251, Some(8_192)),
+                (300_000, 262_500, 210_000, Some(50_000)),
+                (CONTEXT_LIMIT, SAFE_REQUEST, AUTO_TRIGGER, None),
+            ]
+        );
+    }
+    #[test]
+    fn compaction_reserves_exactly_the_output_each_request_asks_for() {
+        let definitions: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../agent_provider_definitions.json")).unwrap();
+        let mismatches: Vec<_> = definitions
+            .iter()
+            .flat_map(|provider| {
+                let id = provider["id"].as_str().unwrap();
+                provider["models"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(move |model| {
+                        let model = model["id"].as_str()?;
+                        let reserved = budget(id, model).output?;
+                        let requested = super::super::provider_config::select(id, model)
+                            .ok()?
+                            .output_tokens;
+                        (reserved != requested).then(|| (id, model, reserved, requested))
+                    })
+            })
+            .collect();
+        assert_eq!(mismatches, Vec::<(&str, &str, u64, u64)>::new());
+    }
+    #[test]
     fn only_verified_model_limits_reduce_the_byte_guard_and_summary_json_is_strict() {
         let unknown = budget("deepseek", "synthetic-unlisted-model");
         assert_eq!(unknown.limit, CONTEXT_LIMIT);
@@ -1915,7 +1967,10 @@ mod tests {
             .find(|model| model["contextWindow"].as_u64().is_some())
         {
             let selected = budget("deepseek", model["id"].as_str().unwrap());
-            assert!(selected.limit as u64 <= selected.window.unwrap() - selected.output.unwrap());
+            assert!(
+                selected.limit as u64
+                    <= (selected.window.unwrap() - selected.output.unwrap()) * MIN_BYTES_PER_TOKEN
+            );
             assert!(selected.trigger < selected.safe);
         }
         let mut malformed = summary();
