@@ -10,7 +10,8 @@ vi.mock('./components/SettingsModal', () => ({ SettingsModal: ({ isOpen, onOpenS
 vi.mock('./components/SystemResourcesView', () => ({ SystemResourcesView: () => <section aria-label="System resources" /> }));
 
 it('places the mobile server selector in navigation without a separate top bar', async () => {
-  const fixture = installSelectionPaneR1Fixture();
+  const linked = { id: 'host-a', label: 'Build host', url: 'https://build.example.test', expiresAt: 4102444800 };
+  const fixture = installSelectionPaneR1Fixture({ environments: [linked] });
   const width = Object.getOwnPropertyDescriptor(window, 'innerWidth');
   const viewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
