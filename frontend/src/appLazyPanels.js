@@ -71,6 +71,16 @@ export const ScreenshotGallery = lazyWithChunkRecovery(
   'ScreenshotGallery',
   (module) => module.ScreenshotGallery
 );
+export const ReportProblemSheet = lazyWithChunkRecovery(
+  () => import('./components/ReportProblemSheet'),
+  'ReportProblemSheet',
+  (module) => module.ReportProblemSheet
+);
+export const ProblemsPanel = lazyWithChunkRecovery(
+  () => import('./components/ProblemsPanel'),
+  'ProblemsPanel',
+  (module) => module.ProblemsPanel
+);
 export const CommandPalette = lazyWithChunkRecovery(
   () => import('./components/CommandPalette'),
   'CommandPalette',

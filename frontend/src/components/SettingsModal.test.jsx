@@ -221,6 +221,16 @@ describe('SettingsModal', () => {
     expect(onOpenProcessManager).toHaveBeenCalledTimes(1);
   });
 
+  it('opens bookmarks from the Terminal section', () => {
+    const onOpenBookmarks = vi.fn();
+
+    render(<SettingsModal {...buildProps({ onOpenBookmarks })} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Bookmarks' }));
+
+    expect(onOpenBookmarks).toHaveBeenCalledTimes(1);
+  });
+
   it('switches desktop input mode between composer-only and terminal-enabled', () => {
     const onDesktopTerminalInputChange = vi.fn();
 

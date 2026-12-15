@@ -1,3 +1,4 @@
+import { chooseThemeInSettings } from './test-helpers';
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 
@@ -507,8 +508,7 @@ test('desktop keeps the same thread and composer hierarchy in both themes', asyn
   await expect(page.getByRole('button', { name: 'Codex model GPT-6.1-Sol', exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1440);
   await page.screenshot({ path: testInfo.outputPath('desktop-dark.png') });
-  await page.locator('.pro-sidebar-footer').getByLabel('More options', { exact: true }).click();
-  await page.getByRole('button', { name: 'Toggle Theme', exact: true }).click();
+  await chooseThemeInSettings(page, 'Light');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await page.screenshot({ path: testInfo.outputPath('desktop-light.png') });
 });

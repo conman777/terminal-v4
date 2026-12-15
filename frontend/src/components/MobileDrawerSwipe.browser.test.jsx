@@ -128,7 +128,7 @@ describe.each([360, 390])('phone drawer row swipe in a real browser at %ipx', wi
         sample();
       });
       await touch(page, 'touchEnd');
-      await page.waitForFunction(() => !document.querySelector('[data-reorder-id="a"]'));
+      await page.waitForFunction(() => !document.querySelector('[data-reorder-id="a"]') && !document.querySelector('.thread-flight'));
       const heights = await page.evaluate(() => window.__heights);
       const full = Math.max(...heights);
       expect(heights.some(h => h > 0 && h < full)).toBe(true);
@@ -156,7 +156,7 @@ describe.each([360, 390])('phone drawer row swipe in a real browser at %ipx', wi
       expect(placement.undoSize[0]).toBeGreaterThanOrEqual(44);
       expect(placement.undoSize[1]).toBeGreaterThanOrEqual(44);
       await page.getByRole('button', { name: 'Undo' }).tap();
-      await page.waitForFunction(() => document.querySelector('.md-thread-row')?.dataset.reorderId === 'a');
+      await page.waitForFunction(() => document.querySelector('.md-thread-row')?.dataset.reorderId === 'a' && !document.querySelector('.thread-flight'));
       expect(await ids(page)).toEqual(['a', 'b', 'c', 'd']);
       expect((await log(page)).filter(entry => /^(unarchive|close)/.test(entry))).toEqual(['unarchive:a']);
     } finally { await context.close(); }
@@ -176,7 +176,7 @@ describe.each([360, 390])('phone drawer row swipe in a real browser at %ipx', wi
       expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(width + 1);
       expect(buttonBox.height).toBeGreaterThanOrEqual(44);
       expect(await log(page)).toEqual([]);
-      await page.locator('.mobile-drawer-header-copy h2').tap();
+      await page.locator('.mobile-drawer-header-copy').tap();
       await page.waitForFunction(() => !document.querySelector('.threads-swipe-action'));
 
       const c = await rowBox(page, 'c');
@@ -258,8 +258,9 @@ describe.each([360, 390])('phone drawer row swipe in a real browser at %ipx', wi
       await touchPath(page, line({ x: box.x + box.width * 0.9, y: box.y + box.height / 2 }, { x: box.x + box.width * 0.3, y: box.y + box.height / 2 }, 4), { stepMs: 8 });
       await settle(page, 400);
       expect((await log(page)).filter(entry => entry === 'close')).toEqual([]);
-      const header = await page.locator('.mobile-drawer-header-modern h2').boundingBox();
-      await touchPath(page, line({ x: header.x + 200, y: header.y + 5 }, { x: header.x + 40, y: header.y + 5 }, 4), { stepMs: 8 });
+      const header = await page.locator('.mobile-drawer-header-modern').boundingBox();
+      const headerY = header.y + header.height / 2;
+      await touchPath(page, line({ x: header.x + 200, y: headerY }, { x: header.x + 40, y: headerY }, 4), { stepMs: 8 });
       await page.waitForFunction(() => window.__log.includes('close'));
     } finally { await context.close(); }
   }, 60000);

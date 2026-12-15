@@ -98,7 +98,8 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 393, height: 684 }
         await page.screenshot({ path: testInfo.outputPath('direct-git.png') });
         await gitDialog.getByRole('button', { name: 'Close workspace tools' }).click();
         await expect(git).toBeFocused();
-        await header.getByRole('button', { name: 'Files', exact: true }).click();
+        await header.getByRole('button', { name: 'More actions', exact: true }).click();
+        await header.getByRole('group', { name: 'More actions', exact: true }).getByRole('button', { name: 'Files', exact: true }).click();
         await expect(page.getByRole('region', { name: 'Files', exact: true })).toBeVisible();
         await page.getByRole('button', { name: 'Close files', exact: true }).click();
         await header.getByRole('button', { name: 'More actions', exact: true }).click();

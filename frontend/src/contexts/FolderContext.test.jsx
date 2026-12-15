@@ -164,6 +164,24 @@ describe('FolderContext recent folders', () => {
     await act(async () => folders.addRecentFolder('/older'));
     expect(saves()).toEqual([{ recentFolders: ['/older', '/open'] }]);
   });
+
+  it('keeps Orchestra worker checkouts out of recent folders', async () => {
+    const checkout = '/data/workspace-git/aaa/bbb/checkouts/9db33e23-04ad-43b2-9736-f2837806976e';
+    const otherCheckout = '/data/workspace-git/aaa/bbb/checkouts/939558f2-51c2-47c0-85d8-67b6d223deed';
+    localStorage.setItem('recentFolders', JSON.stringify(['/repo', checkout]));
+    let folders;
+    function Consumer() { folders = useFolders(); return <TestConsumer />; }
+    apiFetch.mockImplementation(async (url, options = {}) => {
+      if (url === '/api/settings' && !options.method) return { ok: true, json: async () => ({ recentFolders: ['/repo', otherCheckout], pinnedFolders: [], sidebarProjects: [] }) };
+      return { ok: true, json: async () => ({ projects: [] }) };
+    });
+    render(<FolderProvider><Consumer /></FolderProvider>);
+    expect(folders.recentFolders).toEqual(['/repo']);
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith('/api/settings'));
+    await act(async () => folders.addRecentFolder(checkout));
+    const saves = apiFetch.mock.calls.filter(([url, options]) => url === '/api/settings' && options?.method === 'PATCH');
+    expect({ recent: folders.recentFolders, saves }).toEqual({ recent: ['/repo'], saves: [] });
+  });
 });
 
 describe('FolderContext pending hydration', () => {

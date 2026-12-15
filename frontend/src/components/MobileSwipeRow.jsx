@@ -3,6 +3,7 @@ import { useSwipeRow } from '../hooks/useSwipeRow';
 import { STOP_FIRST_NOTICE, threadSwipeEnd } from '../utils/threadSwipe';
 import { shelfTimeBadge } from '../utils/threadShelf';
 import ThreadSwipeActions from './ThreadSwipeActions';
+import { expectThreadReturn } from '../utils/threadFlight';
 import LaterMenu from './LaterMenu';
 
 const failed = result => result === false || result?.ok === false;
@@ -41,13 +42,13 @@ export default function MobileSwipeRow({
     if (end.kind === 'unarchive') return attempt('restore thread', () => onUnarchive(id));
     if (end.kind === 'bring-back') return attempt('bring thread back', () => onUpdateThreadMetadata(id, shelfKind === 'later' ? { wakeSnooze: true } : { settled: false }));
     if (end.kind === 'settle') {
-      return attempt('wrap up thread', () => onUpdateThreadMetadata(id, { settled: true }), () => onNotice?.({ message: 'Thread wrapped up', actionLabel: 'Undo', ms: 5000, onAction: () => onUpdateThreadMetadata(id, { settled: false }) }));
+      return attempt('wrap up thread', () => onUpdateThreadMetadata(id, { settled: true }), () => onNotice?.({ message: 'Thread wrapped up', actionLabel: 'Undo', ms: 5000, onAction: () => { expectThreadReturn(id, 'done'); return onUpdateThreadMetadata(id, { settled: false }); } }));
     }
-    return attempt('archive thread', () => onArchive(id), () => onNotice?.({ message: 'Thread archived', actionLabel: 'Undo', ms: 5000, onAction: () => onUnarchive?.(id) }));
+    return attempt('archive thread', () => onArchive(id), () => onNotice?.({ message: 'Thread archived', actionLabel: 'Undo', ms: 5000, onAction: () => { expectThreadReturn(id, 'done'); return onUnarchive?.(id); } }));
   };
 
   const sendLater = seconds => attempt('send thread to Later', () => onUpdateThreadMetadata(session.id, { snoozeForSeconds: seconds }),
-    () => onNotice?.({ message: `Back later · ${shelfTimeBadge(Date.now() + seconds * 1000)}`, actionLabel: 'Undo', ms: 5000, onAction: () => onUpdateThreadMetadata(session.id, { wakeSnooze: true }) }));
+    () => onNotice?.({ message: `Back later · ${shelfTimeBadge(Date.now() + seconds * 1000)}`, actionLabel: 'Undo', ms: 5000, onAction: () => { expectThreadReturn(session.id, 'later'); return onUpdateThreadMetadata(session.id, { wakeSnooze: true }); } }));
 
   const swipe = useSwipeRow({
     enabled,
@@ -56,6 +57,8 @@ export default function MobileSwipeRow({
     endBlocked: isBusy && end.kind !== 'unarchive' && end.kind !== 'bring-back',
     endWidth: end.width,
     resetKey: `${session.id}|${archived}|${pinned}|${lifecycle?.settled === true}|${lifecycle?.snoozed === true}|${end.kind}|${end.canLater}|${shelfKind || ''}`,
+    endDestination: end.kind === 'settle' || end.kind === 'archive' ? 'done' : null,
+    flightId: session.id,
     onSwipeStart,
     onBlocked: () => onNotice?.(STOP_FIRST_NOTICE),
     onCommit: commit,
@@ -63,7 +66,7 @@ export default function MobileSwipeRow({
 
   const chooseLater = seconds => {
     setLaterAnchor(null);
-    if (swipe.phase === 'open') swipe.activate('end', () => sendLater(seconds));
+    if (swipe.phase === 'open') swipe.activate('end', () => sendLater(seconds), 'later');
     else sendLater(seconds);
   };
   const swipeable = Boolean(end.handler || startHandler);

@@ -52,6 +52,7 @@ import { RawInputRecovery } from './components/RawInputRecovery';
 import { RawInputPending } from './components/RawInputPending';
 import { getComposerDraftStore } from './utils/composerDraftStore';
 import { openWorkspaceImageConversation, startWorkspacePrompt } from './utils/workspaceStart';
+import { buildProblemContext, captureScreen, problemPrompt, problemTitle, screenshotForAgent } from './utils/problemReport';
 import { environmentAllows } from './utils/runtimePermissions';
 import LoginPage from './components/LoginPage';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
@@ -100,7 +101,7 @@ import {
 import { resolveTerminalWebglEnabled } from './utils/terminalRendererPolicy';
 import { resolveDesktopTerminalInputPreference } from './utils/desktopTypingPreference';
 
-import { WorkspaceBrowser, PreviewPanel, SettingsModal, BookmarkModal, ApiSettingsModal, BrowserSettingsModal, ProcessManagerModal, DeviceRelayPanel, RemoteDesktopPanel, RemoteHostPanel, RemoteTunnelsPanel, FolderBrowserModal, AddScanFolderModal, FileManager, ScreenshotGallery, CommandPalette, FindInThread, SystemResourcesView } from './appLazyPanels';
+import { WorkspaceBrowser, PreviewPanel, SettingsModal, BookmarkModal, ApiSettingsModal, BrowserSettingsModal, ProcessManagerModal, DeviceRelayPanel, RemoteDesktopPanel, RemoteHostPanel, RemoteTunnelsPanel, FolderBrowserModal, AddScanFolderModal, FileManager, ScreenshotGallery, ReportProblemSheet, ProblemsPanel, CommandPalette, FindInThread, SystemResourcesView } from './appLazyPanels';
 import { browserAppFolder, publishBrowserAppFolder } from './utils/browserAppFolder';
 import { publishBrowserThread } from './utils/browserPick';
 import { isTextEntryElement } from './utils/isTextEntryElement';
@@ -125,6 +126,8 @@ function AppContent({ serverControl }) {
   const [findFocusRequest, setFindFocusRequest] = useState(null);
   const [pendingPaneFind, setPendingPaneFind] = useState(null);
   const [showScreenshots, setShowScreenshots] = useState(false);
+  const [problemReport, setProblemReport] = useState(null);
+  const [showProblems, setShowProblems] = useState(false);
 
   useEffect(() => {
     if (typeof document === 'undefined' || typeof window === 'undefined') return undefined;
@@ -299,7 +302,7 @@ function AppContent({ serverControl }) {
   }, [toolsRequest, exitFullscreen]);
   const toggleBrowser = () => {
     closeWorkspaceToolsPanel();
-    if (!browserVisible) browserOpenerRef.current = (isMobile && document.querySelector('[aria-label="Menu"]')) || document.activeElement;
+    if (!browserVisible) browserOpenerRef.current = (isMobile && document.activeElement?.closest?.('.mobile-drawer-modern') && document.querySelector('[aria-label="Menu"]')) || document.activeElement;
     setShowBrowser(!browserVisible);
     setBrowserExpanded(false);
     if (fullscreenPaneId) exitFullscreen();
@@ -976,6 +979,8 @@ function AppContent({ serverControl }) {
     }
   }, []);
 
+  const [sidebarMorph, setSidebarMorph] = useState(false);
+  const navigationPanelRef = useRef(null);
   const toggleSidebar = useCallback(() => {
     setSidebarCollapsed(prev => {
       const newValue = !prev;
@@ -994,6 +999,11 @@ function AppContent({ serverControl }) {
       return newValue;
     });
   }, []);
+  // The sidebar button, shortcut and command palette glide the threads panel open or shut; it falls back to a plain
+  // toggle where there is no desktop panel (phone) or motion is reduced.
+  const requestSidebarToggle = useCallback(() => {
+    if (!navigationPanelRef.current?.toggleCollapsed()) toggleSidebar();
+  }, [toggleSidebar]);
 
   // Sync active session into pane assignment.
   // In multi-pane mode, only initialize empty active panes to avoid overwriting
@@ -1290,6 +1300,29 @@ function AppContent({ serverControl }) {
       rememberProject: (cwd, session) => persistSidebarProject(addSidebarProject, cwd, session), addSessionToDesktop, sendToSession });
   }, [addSessionToDesktop, addSidebarProject, createStructuredSession, customAiProviders, sendToSession]);
 
+  const reportProblem = useCallback(() => {
+    const active = sessions.find(session => session.id === activeSessionId);
+    const context = buildProblemContext({
+      thread: active ? { id: active.id, title: active.thread?.topic || active.title || '', provider: active.provider || null } : null,
+    });
+    setShowProblems(false);
+    setProblemReport({ screenshot: 'pending', context });
+    const capture = () => captureScreen().catch(() => null).then(screenshot => {
+      setProblemReport(current => (current?.context === context ? { ...current, screenshot } : current));
+    });
+    // Let menus close before the picture is taken; the report sheet itself is left out of it.
+    requestAnimationFrame(() => requestAnimationFrame(capture));
+  }, [activeSessionId, sessions]);
+
+  const fixProblemWithAgent = useCallback(async (problem, sourceDir) => {
+    const screenshotPath = await screenshotForAgent(problem).catch(() => null);
+    const result = await handleSubmitWorkspaceStartPrompt(problemPrompt({ ...problem, screenshotPath }), {
+      path: sourceDir,
+      title: `Fix: ${problemTitle(problem)}`.slice(0, 80),
+    });
+    return result?.sessionId || null;
+  }, [handleSubmitWorkspaceStartPrompt]);
+
   const worktreeOrigin = useMemo(() => resolveWorktreeOrigin(sessions, activeSessionId), [activeSessionId, sessions]);
 
   const handleOpenWorkspaceImageConversation = useCallback(async (prompt, options = {}) => {
@@ -1386,7 +1419,7 @@ function AppContent({ serverControl }) {
   useKeyboardShortcuts({
     onCommandPalette: () => setCommandPaletteOpen(open => !open),
     onFindInThread: () => setFindInThreadOpen(true),
-    onToggleSidebar: toggleSidebar,
+    onToggleSidebar: requestSidebarToggle,
     onTogglePreview: toggleWorkspacePreview,
     onToggleFullScreen: () => {
       const pane = keyboardPane();
@@ -1400,6 +1433,7 @@ function AppContent({ serverControl }) {
       }
     },
     onNewTerminal: openNewTerminal,
+    onReportProblem: reportProblem,
     onCloseTerminal: () => {
       if (showWorkspaceStart) return;
       const pane = keyboardPane();
@@ -1433,10 +1467,12 @@ function AppContent({ serverControl }) {
     ...(activeSessionId && !showWorkspaceStart ? [{ id: 'ideas', label: 'Open Ideas', icon: 'notes', run: () => requestIdeasPad(activeSessionId) }] : []),
     { id: 'bookmarks', label: 'Open Bookmarks', icon: 'bookmark', run: () => setShowBookmarks(true) },
     { id: 'screenshots', label: 'Open Screenshots', icon: 'files', run: () => setShowScreenshots(true) },
-    { id: 'sidebar', label: 'Toggle sidebar', icon: 'sidebar', hint: formatBinding(loadBindings().toggleSidebar), run: toggleSidebar },
+    { id: 'report-problem', label: 'Report a problem', icon: 'notes', hint: formatBinding(loadBindings().reportProblem), keywords: ['bug', 'issue', 'feedback'], run: reportProblem },
+    { id: 'problems', label: 'Open Problems', icon: 'notes', keywords: ['bug', 'issue', 'reports'], run: () => setShowProblems(true) },
+    { id: 'sidebar', label: 'Toggle sidebar', icon: 'sidebar', hint: formatBinding(loadBindings().toggleSidebar), run: requestSidebarToggle },
     { id: 'theme', label: 'Switch light or dark theme', icon: 'theme', run: toggleTheme },
     { id: 'settings', label: 'Open Settings', icon: 'settings', run: () => setShowSettings(true) },
-  ], [activeSessionId, cancelHistoryNavigation, handleRequestNewSession, handleSelectHistorySession, isMobile, openNewTerminal, projectInfo?.cwd, setShowBookmarks, setShowFileManager, setShowSettings, showWorkspaceStart, startupWorkspacePath, toggleBrowser, toggleSidebar, toggleTheme, toggleWorkspacePreview, workspaceDraftPath]);
+  ], [activeSessionId, cancelHistoryNavigation, handleRequestNewSession, handleSelectHistorySession, isMobile, openNewTerminal, projectInfo?.cwd, reportProblem, setShowBookmarks, setShowFileManager, setShowSettings, showWorkspaceStart, startupWorkspacePath, toggleBrowser, requestSidebarToggle, toggleTheme, toggleWorkspacePreview, workspaceDraftPath]);
   const paletteThreads = useMemo(() => sessions
     .filter(session => !session.thread?.archived && !isCompanionSession(session))
     .map(session => ({ id: session.id, title: session.thread?.topic || session.title || 'Untitled', project: projectNameFromPath(session.thread?.projectPath || session.cwd || '') })),
@@ -1783,6 +1819,19 @@ function AppContent({ serverControl }) {
           <FindInThread open={findInThreadOpen} focusRequest={findFocusRequest} onClose={() => { setFindInThreadOpen(false); setFindFocusRequest(null); }} />
         </LazyPanel>
       </MountOnFirstOpen>
+      <MountOnFirstOpen isOpen={Boolean(problemReport)}>
+        <LazyPanel name="report a problem" resetKey={Boolean(problemReport)}>
+          <ReportProblemSheet open={Boolean(problemReport)} screenshot={problemReport?.screenshot ?? null} context={problemReport?.context}
+            onClose={() => setProblemReport(null)}
+            onOpenProblems={() => { setProblemReport(null); setShowProblems(true); }} />
+        </LazyPanel>
+      </MountOnFirstOpen>
+      <MountOnFirstOpen isOpen={showProblems}>
+        <LazyPanel name="problems" resetKey={showProblems}>
+          <ProblemsPanel open={showProblems} onClose={() => setShowProblems(false)} onFix={fixProblemWithAgent}
+            onOpenThread={id => { void handleSelectHistorySession(id); }} onReport={reportProblem} />
+        </LazyPanel>
+      </MountOnFirstOpen>
       <MountOnFirstOpen isOpen={showScreenshots}>
         <LazyPanel name="screenshots" resetKey={showScreenshots}>
           <ScreenshotGallery open={showScreenshots} onClose={() => setShowScreenshots(false)} />
@@ -1827,6 +1876,7 @@ function AppContent({ serverControl }) {
                 setShowSettings(false);
                 setShowProcessManager(true);
               }}
+              onOpenBookmarks={() => { setShowSettings(false); setShowBookmarks(true); }}
               onOpenSystemResources={() => {
                 setShowSettings(false);
                 setShowSystemResources(true);
@@ -1914,7 +1964,7 @@ function AppContent({ serverControl }) {
       {/* Desktop layout with sidebar */}
       {!isMobile && (
         <>
-          <WorkspacePanel kind="navigation" collapsed={sidebarCollapsed} reserveSpace={showBrowser && !browserExpanded && !fullscreenPaneId && (viewportWidth || window.innerWidth) > 980 ? 720 : 640} onResize={requestMainTerminalFit}>
+          <WorkspacePanel ref={navigationPanelRef} kind="navigation" collapsed={sidebarCollapsed} onToggleCollapsed={toggleSidebar} onMorphChange={setSidebarMorph} reserveSpace={showBrowser && !browserExpanded && !fullscreenPaneId && (viewportWidth || window.innerWidth) > 980 ? 720 : 640} onResize={requestMainTerminalFit}>
           <Suspense fallback={null}>
           <ThreadsSidebar
             sessionLoadError={Boolean(sessionLoadError)}
@@ -1931,8 +1981,8 @@ function AppContent({ serverControl }) {
             onSelectHistorySession={handleSelectHistorySession}
             onSelectHistoryResult={handleSelectHistoryResult}
             historyNavigationNotice={historyNavigationNotice}
-            isCollapsed={sidebarCollapsed}
-            onToggle={toggleSidebar}
+            isCollapsed={sidebarCollapsed && !sidebarMorph}
+            onToggle={requestSidebarToggle}
             sessionsGroupedByProject={scopedSidebarData.sessionsGroupedByProject}
             pinnedSessions={scopedSidebarData.pinnedSessions}
             archivedSessions={scopedSidebarData.archivedSessions}
@@ -1954,6 +2004,7 @@ function AppContent({ serverControl }) {
             onAddProject={openAddProjectModal}
             onOpenSettings={handleOpenSettings}
             onOpenScreenshots={() => setShowScreenshots(true)}
+            onOpenProblems={() => setShowProblems(true)}
             onOpenIdeas={openIdeasPad}
             showPreview={showPreview}
             onTogglePreview={toggleWorkspacePreview}
@@ -2158,6 +2209,8 @@ function AppContent({ serverControl }) {
             serverControl={serverControl}
             workspaceActions={projectNavigationActions}
             onFindInThread={() => setFindInThreadOpen(true)}
+            onReportProblem={reportProblem}
+            onOpenProblems={() => setShowProblems(true)}
             onCreateTerminal={openNewTerminal}
             threadTerminalOpen={mobileThreadTerminal?.sessionId === activeSessionId && mobileThreadTerminal.open}
             onToggleThreadTerminal={() => {
@@ -2182,6 +2235,7 @@ function AppContent({ serverControl }) {
             onUnpinSession={unpinSession}
             archivedSessions={scopedSidebarData.archivedSessions}
             onArchiveSession={archiveSession}
+            onRemoveProject={removeSidebarProject}
             onUnarchiveSession={unarchiveSession}
             onUpdateThreadMetadata={updateThreadMetadata}
             onCloseSession={closeSession}

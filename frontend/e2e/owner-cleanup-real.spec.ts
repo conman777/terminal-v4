@@ -135,7 +135,6 @@ for (const width of [393, 1200]) {
       ownedPid = null; ownedCommand = null;
       server = await startServer(data, port);
       await page.reload();
-      await page.getByLabel('More options', { exact: true }).click();
       const logout = page.waitForResponse(response => response.url().endsWith('/api/auth/logout'));
       await page.getByRole('button', { name: 'Logout' }).click();
       const logoutResult = await logout;
@@ -216,7 +215,6 @@ for (const width of [393, 1200]) {
       await page.getByLabel('Password', { exact: true }).fill('fixture-only-password');
       await page.getByRole('button', { name: 'Initialize Session' }).click();
       await page.waitForFunction(() => Boolean(localStorage.getItem('terminal_access_token')));
-      await page.getByLabel('More options', { exact: true }).click();
       const logout = page.waitForResponse(response => response.url().endsWith('/api/auth/logout'));
       await page.getByRole('button', { name: 'Logout' }).click();
       expect((await logout).status()).toBe(202);

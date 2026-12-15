@@ -274,13 +274,13 @@ describe('thread row mouse drag in a real browser', () => {
       expect(await page.evaluate(() => document.querySelectorAll('.thread-reorder-dragging').length)).toBe(0);
       await page.mouse.move(box.x + box.width * 0.8 - box.width * 0.7, y + 1, { steps: 20 });
       await page.mouse.up();
-      await page.waitForFunction(() => !document.querySelector('[data-thread-id="b"]'));
+      await page.waitForFunction(() => !document.querySelector('[data-thread-id="b"]') && !document.querySelector('.thread-flight'));
       expect(await ids(page)).toEqual(['a', 'c', 'd']);
       expect((await log(page)).filter(entry => /archive|select|pin/.test(entry))).toEqual(['archive:b']);
       expect(await page.evaluate(() => String(getSelection()))).toBe('');
       await page.getByRole('status').filter({ hasText: 'Thread archived' }).waitFor();
       await page.getByRole('button', { name: 'Undo' }).click();
-      await page.waitForFunction(() => document.querySelector('[data-thread-id="b"]'));
+      await page.waitForFunction(() => document.querySelector('[data-thread-id="b"]') && !document.querySelector('.thread-flight'));
       expect(await ids(page)).toEqual(['a', 'b', 'c', 'd']);
       expect((await log(page)).filter(entry => entry.startsWith('unarchive'))).toEqual(['unarchive:b']);
       expect(await cleanRows(page)).toEqual({ transforms: [], actions: 0, dragging: 0 });

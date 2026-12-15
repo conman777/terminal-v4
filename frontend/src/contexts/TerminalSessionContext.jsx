@@ -931,7 +931,7 @@ export function TerminalSessionProvider({ children }) {
           throw new Error('The server could not confirm this Later change. Reload the thread before retrying.');
         }
         if (isSettlementChange && (data.threadSettlementVersion !== 1
-          || (updates.settled && (!Number.isSafeInteger(nextThread?.settlement?.afterSeq) || !/^[a-f0-9]{64}$/.test(nextThread?.settlement?.queueFingerprint || '')))
+          || (updates.settled && (!Number.isSafeInteger(nextThread?.settlement?.afterSeq) || !/^(?:[a-f0-9]{64}|non-v4)$/.test(nextThread?.settlement?.queueFingerprint || '')))
           || (!updates.settled && nextThread?.settlement))) {
           throw new Error('The server could not confirm this wrap-up change. Reload the thread before retrying.');
         }

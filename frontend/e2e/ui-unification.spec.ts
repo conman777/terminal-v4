@@ -1,3 +1,4 @@
+import { chooseThemeInSettings } from './test-helpers';
 import { expect, test } from '@playwright/test';
 import { expectFits, fixtureDraft, installFixture, managedChromium, openUtility, settingsSections, shellCommand, toolTabs } from './ui-unification-fixture';
 
@@ -374,14 +375,7 @@ for (const profile of [
         await expect.soft(composer, 'Returning from System Resources must retain the Workspace Start draft').toHaveValue(fixtureDraft);
         await composer.fill(fixtureDraft);
 
-        if (profile.viewport.width <= 768) {
-          await page.getByRole('button', { name: 'Menu', exact: true }).click();
-          const menu = page.getByRole('dialog', { name: 'Mobile menu', exact: true });
-          await menu.getByRole('button', { name: 'Light mode', exact: true }).click();
-        } else {
-          await page.locator('.pro-sidebar-footer').getByLabel('More options', { exact: true }).click();
-          await page.getByRole('button', { name: 'Toggle Theme', exact: true }).filter({ visible: true }).click();
-        }
+        await chooseThemeInSettings(page, 'Light');
         await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
         await expect(composer).toHaveValue(fixtureDraft);
         await composer.focus();

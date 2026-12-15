@@ -2,6 +2,7 @@ import { getEnvironmentStorage, getActiveEnvironment } from '../utils/remoteEnvi
 import { createContext, useContext, useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import { apiFetch } from '../utils/api';
 import { normalizeProjectPath } from '../utils/projectPaths';
+import { isOrchestraCheckoutPath } from '../utils/projectBadge';
 import { useAuth } from './AuthContext';
 
 const FolderContext = createContext(null);
@@ -52,6 +53,11 @@ function sanitizeStringList(value, limit) {
   return next.slice(0, limit);
 }
 
+// Orchestra workers run in temporary checkouts named by id; they are not projects to reopen.
+function sanitizeRecentFolders(value) {
+  return sanitizeStringList(Array.isArray(value) ? value.filter(entry => !isOrchestraCheckoutPath(entry)) : value, 10);
+}
+
 function sanitizeSidebarProjects(value) {
   if (!Array.isArray(value)) return [];
   return value.reduce((projects, entry) => {
@@ -70,7 +76,7 @@ export function FolderProvider({ children }) {
   const modifiedSettingsRef = useRef(new Set());
 
   // Folder state
-  const [recentFolders, setRecentFolders] = useState(() => sanitizeStringList(readStoredJson(storage, 'recentFolders', []), 10));
+  const [recentFolders, setRecentFolders] = useState(() => sanitizeRecentFolders(readStoredJson(storage, 'recentFolders', [])));
 
   const [pinnedFolders, setPinnedFolders] = useState(() => sanitizeStringList(readStoredJson(storage, 'pinnedFolders', []), 20));
 
@@ -98,8 +104,8 @@ export function FolderProvider({ children }) {
 
   // Add a folder to recent list (max 10, no duplicates)
   const addRecentFolder = useCallback((folder) => {
-    if (!folder) return;
-    const recentWith = list => sanitizeStringList([folder, ...list.filter(f => f.toLowerCase() !== folder.toLowerCase())], 10);
+    if (!folder || isOrchestraCheckoutPath(folder)) return;
+    const recentWith = list => sanitizeRecentFolders([folder, ...list.filter(f => f.toLowerCase() !== folder.toLowerCase())]);
     const unchanged = (next, list) => next.length === list.length && next.every((entry, index) => entry === list[index]);
     // Opening the folder that is already first changes nothing, so nothing is saved and a pending hydration still applies.
     if (unchanged(recentWith(folderSettingsRef.current.recentFolders), folderSettingsRef.current.recentFolders)) return;
@@ -250,7 +256,7 @@ export function FolderProvider({ children }) {
           if (modifiedSettingsRef.current.has(key)) continue;
           if (Array.isArray(data[key])) {
             const next = key === 'sidebarProjects' ? sanitizeSidebarProjects(data[key])
-              : sanitizeStringList(data[key], key === 'recentFolders' ? 10 : 20);
+              : key === 'recentFolders' ? sanitizeRecentFolders(data[key]) : sanitizeStringList(data[key], 20);
             setters[key](next);
             writeStoredJson(storage, key, next);
           } else if (local.length > 0) {

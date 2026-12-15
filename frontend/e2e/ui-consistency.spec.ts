@@ -57,9 +57,8 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 393, height: 684 }
     await expect(start.getByRole('button', { name: 'Local API model local/my-model', exact: true })).toBeVisible();
     await expect(start.getByRole('button', { name: 'Start task', exact: true })).toBeEnabled();
 
-    if (viewport.width <= 768) await page.getByRole('button', { name: 'Menu', exact: true }).click();
     const navigation = viewport.width <= 768
-      ? page.getByRole('dialog', { name: 'Mobile menu', exact: true })
+      ? page.getByRole('banner')
       : page.getByRole('complementary', { name: 'Threads', exact: true });
     await navigation.getByRole('button', { name: 'New terminal', exact: true }).click();
     const launcher = page.getByRole('dialog', { name: 'New terminal', exact: true });

@@ -8,6 +8,7 @@ export const KEYBINDING_ACTIONS = [
   { id: 'toggleFullScreen', label: 'Full-screen pane', binding: 'mod+\\' },
   { id: 'newTerminal', label: 'New terminal', binding: 'mod+t' },
   { id: 'closeTerminal', label: 'Close terminal', binding: 'mod+w' },
+  { id: 'reportProblem', label: 'Report a problem', binding: 'mod+shift+e', inInputs: true },
 ];
 
 const MODIFIERS = ['Meta', 'Control', 'Shift', 'Alt'];

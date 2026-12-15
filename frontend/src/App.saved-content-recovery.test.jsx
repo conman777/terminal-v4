@@ -21,7 +21,7 @@ it.each(['bookmarks'])('exposes %s initial-load failure and retries through the 
     fireEvent.change(await screen.findByLabelText('Username'), { target: { value: R1.username } });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: R1.password } });
     fireEvent.click(screen.getByRole('button', { name: 'Initialize Session' }));
-    await screen.findByRole('button', { name: 'Workspace apps' });
+    await screen.findByRole('button', { name: /^(Hide|Show) threads$/ });
     fireEvent.keyDown(document, { key: 'k', [isMacPlatform() ? 'metaKey' : 'ctrlKey']: true });
     fireEvent.click(await screen.findByRole('option', { name: /Open Bookmarks/ }));
     expect(await screen.findByRole('alert')).toHaveTextContent(`Could not load ${kind}`);

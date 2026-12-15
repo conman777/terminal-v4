@@ -1,7 +1,6 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import ThreadsSessionItem from './ThreadsSessionItem';
 import ThreadNotice from './ThreadNotice';
-import { useTheme } from '../contexts/ThemeContext';
 import { apiFetch } from '../utils/api';
 import { captureAuthScope, isAuthScopeCurrent, subscribeAuth } from '../utils/auth';
 import { getActiveEnvironment, getEnvironmentSignal, subscribeEnvironment } from '../utils/remoteEnvironments';
@@ -18,15 +17,18 @@ import { useSidebarProjectFolders } from '../utils/sidebarPreferences';
 import { useSnoozeExpiry } from '../hooks/useSnoozeExpiry';
 import ThreadLineageDialog from './ThreadLineageDialog';
 import { AppCard } from './AppCards';
+import { removeProjectCard } from '../utils/removeProjectCard';
 import { useCollapsedApps } from '../utils/appCardPreferences';
 import { buildAppCards, homeDeviceName, machineColor, threadMachine } from '../utils/appCards';
 import './ThreadRelations.css';
 import './ThreadsSidebar.css';
 import { WorkspaceToolsButton } from './WorkspaceToolsButton';
-import { ThreadsAppsMenu, ThreadsProjectFilter } from './ThreadsSidebarMenus';
+import { ThreadsProjectFilter } from './ThreadsSidebarMenus';
 import { IdeasBulbIcon } from './OrchestraIdeasButton';
 import { HistoryNoticeLine } from './HistoryNoticeLine';
-import ThreadsShelf, { ThreadsShelfBar } from './ThreadsShelf';
+import { ShelfTabList } from './ThreadsShelf';
+import ThreadTabs from './ThreadTabs';
+import { expectThreadReturn } from '../utils/threadFlight';
 import { useThreadShelf } from '../hooks/useThreadShelf';
 
 function matchesSessionQuery(session, normalizedQuery) {
@@ -64,6 +66,8 @@ const APP_ICONS = {
   Preview: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" /><line x1="12" y1="3" x2="12" y2="21" /></svg>,
   Screenshots: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></svg>,
 };
+
+const PROBLEMS_ICON = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 21V4h11l-1.5 4L16 12H5" /></svg>;
 
 const siblingMapsByList = new WeakMap();
 
@@ -127,6 +131,7 @@ const ThreadsSidebar = memo(function ThreadsSidebar({
   onAddProject,
   onOpenSettings,
   onOpenScreenshots,
+  onOpenProblems,
   onOpenIdeas,
   showPreview,
   onTogglePreview,
@@ -140,28 +145,19 @@ const ThreadsSidebar = memo(function ThreadsSidebar({
 }) {
   const savedProjectFolders = useSidebarProjectFolders();
   const showProjectFolders = typeof projectFolders === 'boolean' ? projectFolders : savedProjectFolders;
-  const [showArchived, setShowArchived] = useState(false);
-  const [openShelves, setOpenShelves] = useState(() => ({ working: false, snoozed: true, settled: false }));
+  const [threadTab, setThreadTab] = useState('active');
+  const threadTabPanelId = useId();
+  const [openShelves, setOpenShelves] = useState(() => ({ working: false }));
   const [collapsedProjects, setCollapsedProjects] = useCollapsedApps();
   const environment = useSyncExternalStore(subscribeEnvironment, getActiveEnvironment, () => null);
   const homeName = useMemo(() => homeDeviceName(), []);
   const [searchQuery, setSearchQuery] = useState('');
   const [projectFilter, setProjectFilter] = useState(null);
   const [historySearch, setHistorySearch] = useState({ rows: [], loading: false, error: '' });
-  const accountMenuRef = useRef(null);
   const searchRef = useRef(null);
   const threadNodesRef = useRef(new Map());
   const projectTogglesRef = useRef(new Map());
   const restoreThreadFocusRef = useRef(null);
-  useEffect(() => {
-    const closeAccountMenu = event => {
-      const menu = accountMenuRef.current;
-      if (menu?.open && !menu.contains(event.target)) menu.open = false;
-    };
-    document.addEventListener('pointerdown', closeAccountMenu);
-    return () => document.removeEventListener('pointerdown', closeAccountMenu);
-  }, []);
-  const { theme, toggleTheme } = useTheme();
   const threadOrder = useThreadOrder();
   const [relatedFor, setRelatedFor] = useState(null);
   const [dragState, setDragState] = useState(null);
@@ -373,7 +369,7 @@ const ThreadsSidebar = memo(function ThreadsSidebar({
     settledSessions,
     filteredArchivedSessions,
     collapsedProjects,
-    showArchived,
+    threadTab,
     openShelves,
     relatedFor,
     moveAnnouncement,
@@ -409,18 +405,19 @@ const ThreadsSidebar = memo(function ThreadsSidebar({
     return registerThreadJumpTargets(jumpKey.split('\n'), id => selectSessionRef.current?.(id));
   }, [isCollapsed, jumpKey]);
 
-  const [shelfOpen, setShelfOpen] = useState(false);
-  const shelfBarRef = useRef(null);
   const shelfSessions = useMemo(() => [...pinnedSessions, ...sessionsGroupedByProject.flatMap(group => group.sessions)], [pinnedSessions, sessionsGroupedByProject]);
   const { groups: shelfGroups, dueSoon: shelfDueSoon } = useThreadShelf({ sessions: shelfSessions, archived: archivedSessions, activity: sessionActivity, sessionLoadError });
-  const shelfOpenState = { later: openShelves.snoozed, wrapped: openShelves.settled, archived: showArchived };
-  const toggleShelfSection = key => (key === 'archived' ? setShowArchived(current => !current) : setOpenShelves(previous => ({ ...previous, [key === 'later' ? 'snoozed' : 'settled']: !previous[key === 'later' ? 'snoozed' : 'settled'] })));
-  const closeShelf = useCallback(() => { setShelfOpen(false); shelfBarRef.current?.focus(); }, []);
-  const openFromShelf = useCallback(id => { setShelfOpen(false); onSelectSession?.(id); }, [onSelectSession]);
-  useEffect(() => { if (isCollapsed) setShelfOpen(false); }, [isCollapsed]);
-  // A shelved thread stays in the list while it is open, and shelved threads show up when you search for them.
-  const shelfListed = [...snoozedSessions, ...settledSessions, ...filteredArchivedSessions]
-    .filter(session => normalizedQuery || session.id === activeSessionId);
+  // Later and Done follow the search and the project filter, like the Active list.
+  const tabShelf = useMemo(() => ({
+    later: shelfGroups.later.filter(isVisible),
+    wrapped: shelfGroups.wrapped.filter(isVisible),
+    archived: shelfGroups.archived.filter(isVisible),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [shelfGroups, projectFilter, normalizedQuery, matchingProjects]);
+  // While you search on Active, matches from Later and Done show at the end, tagged with their tab.
+  const shelfListed = normalizedQuery ? [...snoozedSessions, ...settledSessions, ...filteredArchivedSessions] : [];
+  const activeCount = new Set([...visiblePinnedSessions, ...mainRecentSessions, ...workingSessions].map(session => session.id)).size;
+  const tabCounts = { active: activeCount, later: tabShelf.later.length, done: tabShelf.wrapped.length + tabShelf.archived.length };
 
   const activeProjectKey = (showProjectFolders ? appCards : groupedRecentProjects).find(group => group.sessions.some(session => session.id === activeSessionId))?.key;
   useLayoutEffect(() => {
@@ -452,13 +449,27 @@ const ThreadsSidebar = memo(function ThreadsSidebar({
   const dismissNotice = useCallback(() => setNotice(null), []);
   const handleArchive = async (id, options) => {
     const result = await onArchiveSession?.(id);
-    if (result !== false) setNotice({ message: 'Thread archived', actionLabel: 'Undo', ms: options?.via === 'swipe' ? 5000 : 8000, onAction: () => onUnarchiveSession?.(id) });
+    if (result !== false) {
+      setNotice({ message: 'Thread archived', actionLabel: 'Undo', ms: options?.via === 'swipe' ? 5000 : 8000, onAction: () => {
+        if (options?.via === 'swipe') expectThreadReturn(id, 'done');
+        return onUnarchiveSession?.(id);
+      } });
+    }
     return result;
   };
 
   const allKnownSessions = useMemo(() => [...new Map([
     ...visibleProjectGroups.flatMap(group => group.allSessions), ...pinnedSessions, ...archivedSessions,
   ].map(session => [session.id, session])).values()], [visibleProjectGroups, pinnedSessions, archivedSessions]);
+  const removeAppCard = async (group) => {
+    const { error } = await removeProjectCard({
+      card: group,
+      sessions: allKnownSessions.filter(session => sessionProjectPath(session) === group.key),
+      archiveSession: onArchiveSession,
+      removeProject: path => onCloseProject(path, []),
+    });
+    if (error) setNotice({ message: error, ms: 10000 });
+  };
   const allKnownSessionsById = useMemo(() => new Map(allKnownSessions.map(session => [session.id, session])), [allKnownSessions]);
   const relatedSession = relatedFor ? allKnownSessionsById.get(relatedFor) : undefined;
 
@@ -576,15 +587,75 @@ const ThreadsSidebar = memo(function ThreadsSidebar({
     { label: 'Preview', icon: APP_ICONS.Preview, active: showPreview, onSelect: onTogglePreview },
     ...(onOpenIdeas ? [{ label: 'Ideas', icon: <IdeasBulbIcon size={14} />, onSelect: onOpenIdeas }] : []),
     ...(onOpenScreenshots ? [{ label: 'Screenshots', icon: APP_ICONS.Screenshots, onSelect: onOpenScreenshots }] : []),
+    ...(onOpenProblems ? [{ label: 'Problems', icon: PROBLEMS_ICON, onSelect: onOpenProblems }] : []),
   ];
 
+  const railContent = (
+    <div className="pro-sidebar-rail">
+      <button className="pro-rail-brand" type="button" onClick={onOpenWorkspaceStart} aria-label="Terminal v4 home" title="Terminal v4">
+        <span className="pro-rail-brand-text" aria-hidden="true">V4</span>
+      </button>
+
+      <button
+        className={`pro-rail-item${isCollapsed ? '' : ' active'}`}
+        type="button"
+        onClick={onToggle}
+        aria-label={isCollapsed ? 'Show threads' : 'Hide threads'}
+        aria-expanded={!isCollapsed}
+        title={isCollapsed ? 'Show threads' : 'Hide threads'}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 6h16" />
+          <path d="M4 12h16" />
+          <path d="M4 18h16" />
+        </svg>
+      </button>
+
+      <button
+        className="pro-rail-item accent"
+        type="button"
+        onClick={() => (onOpenWorkspaceStart || onCreateSession)?.()}
+        aria-label="New thread"
+        title="New thread"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <line x1="12" y1="5" x2="12" y2="19" />
+          <line x1="5" y1="12" x2="19" y2="12" />
+        </svg>
+      </button>
+
+      {onCreateTerminal && <button className="pro-rail-item" type="button" onClick={onCreateTerminal} aria-label="New terminal" title="New terminal">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m4 6 6 6-6 6m9 1h7" /></svg>
+      </button>}
+      {apps.map(app => <button key={app.label} className={`pro-rail-item${app.active ? ' active' : ''}`} type="button" onClick={app.onSelect}
+        aria-label={app.label} title={app.label} {...(app.active === undefined ? {} : { 'aria-pressed': Boolean(app.active) })}>
+        {app.icon}
+      </button>)}
+      {!onOpenIdeas && <button className="pro-rail-item" type="button" disabled aria-label="Ideas" title="Open a project thread to use Ideas">
+        <IdeasBulbIcon size={14} />
+      </button>}
+      {workspacePath && <WorkspaceToolsButton iconOnly label="Project tools" aiOptions={aiOptions} onInsertContext={onInsertContext} workspacePath={workspacePath} currentSessionId={currentSessionId} latestAssistantText={latestAssistantText} readLatestAssistantText={readLatestAssistantText} onInsertPrompt={onInsertPrompt} onStartTask={onCreateSession} onSelectSession={onSelectHistorySession || onSelectSession} />}
+      <div className="pro-rail-spacer" />
+
+      <button className="pro-rail-item" type="button" onClick={onOpenSettings} aria-label="Settings" title="Settings">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      </button>
+
+      <button className="pro-rail-item" type="button" onClick={logout} aria-label="Logout" title="Logout">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+          <polyline points="16 17 21 12 16 7" />
+          <line x1="21" y1="12" x2="9" y2="12" />
+        </svg>
+      </button>
+    </div>
+  );
+
   return (
-    <aside className={`pro-sidebar threads-sidebar ${isCollapsed ? 'collapsed' : ''}`} aria-label="Threads">
-      {!isCollapsed && <ThreadNotice notice={notice} onDismiss={dismissNotice} />}
-      {threadOrder.error && !isCollapsed && <div className="thread-reorder-notice" role="status">
-        <span>{threadOrder.error}</span>
-        <button type="button" onClick={threadOrder.clearError}>Dismiss</button>
-      </div>}
+    <aside className={`pro-sidebar threads-sidebar has-fixed-rail${isCollapsed ? ' collapsed' : ''}`} aria-label="Threads">
       <div className="threads-sr-only" aria-live="polite">{moveAnnouncement}</div>
       {relatedFor && relatedSession && <ThreadLineageDialog
         session={relatedSession}
@@ -595,26 +666,21 @@ const ThreadsSidebar = memo(function ThreadsSidebar({
           setRelatedFor(null);
         }}
       />}
-      {!isCollapsed && (
+      {railContent}
+      {!isCollapsed && (<div className="threads-fold"><div className="threads-fold-inner">
+        <ThreadNotice notice={notice} onDismiss={dismissNotice} />
+        {threadOrder.error && <div className="thread-reorder-notice" role="status">
+          <span>{threadOrder.error}</span>
+          <button type="button" onClick={threadOrder.clearError}>Dismiss</button>
+        </div>}
         <div className="pro-sidebar-panel">
           <div className="pro-sidebar-header">
-            <button className="pro-sidebar-brand" type="button" aria-label="Terminal v4 home" onClick={onOpenWorkspaceStart}>
-              <span className="pro-sidebar-brand-mark" aria-hidden="true">V4</span>
-              <span className="pro-sidebar-kicker">Terminal v4</span>
-            </button>
-            <div className="pro-sidebar-header-actions">
-              {serverControl && <div className="pro-sidebar-server">{serverControl}</div>}
-              <button className="pro-sidebar-minimize" type="button" onClick={onToggle} aria-label="Minimize sidebar" aria-expanded={true} title="Hide sidebar">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <rect x="3" y="4" width="18" height="16" rx="2" />
-                  <line x1="9" y1="4" x2="9" y2="20" />
-                </svg>
-              </button>
-            </div>
+            <h2 className="pro-sidebar-title">Threads</h2>
+            {serverControl && <div className="pro-sidebar-header-actions"><div className="pro-sidebar-server">{serverControl}</div></div>}
           </div>
 
-          <div className="threads-list-region">
-          <div className="threads-list-body" inert={shelfOpen ? '' : undefined} aria-hidden={shelfOpen || undefined}>
+          <div className="threads-list-region threads-flight-layer" data-thread-flight-layer="">
+          <div className="threads-list-body">
           <div className="pro-sidebar-toolbar">
             <div className="pro-sidebar-toolbar-row">
               <div className="pro-sidebar-search">
@@ -638,11 +704,10 @@ const ThreadsSidebar = memo(function ThreadsSidebar({
               </div>
               <ThreadsProjectFilter projects={visibleProjectGroups} selectedPath={projectFilter} onSelectPath={setProjectFilter}
                 onCreateSession={onCreateSession} onCloseProject={onCloseProject} onAddProject={onAddProject} />
-              <button className="pro-toolbar-icon pro-sidebar-new-thread" type="button" onClick={() => (onOpenWorkspaceStart || onCreateSession)?.()} aria-label="New thread" title="New thread">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
-              </button>
             </div>
           </div>
+
+          <ThreadTabs tab={threadTab} onChange={setThreadTab} counts={tabCounts} dueSoon={shelfDueSoon} panelId={threadTabPanelId} />
 
           <div className="pro-sidebar-tree threads-card-list" aria-label={sessionLoadError ? 'Thread list may be incomplete' : `${visibleSessionCount} ${visibleSessionCount === 1 ? 'thread' : 'threads'}`}>
             {historyNavigationNotice && <div className="threads-history-navigation-notice" role="status">{historyNavigationNotice}</div>}
@@ -660,6 +725,10 @@ const ThreadsSidebar = memo(function ThreadsSidebar({
                 <span>{row.snippet || 'No saved messages yet.'}</span>
               </button>)}
             </section>}
+            {threadTab !== 'active' ? (
+              <ShelfTabList id={threadTabPanelId} kind={threadTab} groups={tabShelf} activeSessionId={activeSessionId} searching={Boolean(normalizedQuery || projectFilter)}
+                onOpenThread={onSelectSession} onUpdateThreadMetadata={onUpdateThreadMetadata} onUnarchiveSession={onUnarchiveSession} />
+            ) : <div id={threadTabPanelId} className="threads-tab-active" role="tabpanel" aria-label="Active threads">
             {!showProjectFolders && visiblePinnedSessions.length > 0 && (
               <div className="pro-tree-section threads-pinned">
                 <div className="pro-section-title">Pinned</div>
@@ -676,6 +745,10 @@ const ThreadsSidebar = memo(function ThreadsSidebar({
                   expanded={Boolean(normalizedQuery) || !collapsedProjects.has(group.key)}
                   onToggle={() => toggleProjectCollapsed(group.key)}
                   onAdd={group.projectPath && onCreateSession ? () => onCreateSession(group.projectPath) : undefined}
+                  onRemove={group.projectPath && onCloseProject && onArchiveSession ? () => { void removeAppCard(group); } : undefined}
+                  sessions={group.sessions}
+                  onUpdateThreadMetadata={onUpdateThreadMetadata}
+                  onNotice={setNotice}
                   toggleRef={node => {
                     if (node) projectTogglesRef.current.set(group.key, node);
                     else projectTogglesRef.current.delete(group.key);
@@ -685,6 +758,9 @@ const ThreadsSidebar = memo(function ThreadsSidebar({
                 </AppCard>
               ))}
               </> : mainRecentSessions.map((session, index) => renderCard(session, index, mainRecentSessions))}
+              {hasAnyThread && activeCount === 0 && !normalizedQuery && !projectFilter && !sessionLoadError && <div className="pro-empty-state threads-active-empty">
+                Nothing active. Start a thread, or bring one back from {tabCounts.later > 0 ? 'Later or Done' : 'Done'}.
+              </div>}
               {!hasAnyThread && !sessionLoadError && sessionsLoading && <div className="pro-empty-state" role="status">Loading threads…</div>}
               {!hasAnyThread && !sessionLoadError && !sessionsLoading && (normalizedQuery || projectFilter || !(onOpenWorkspaceStart || onCreateSession)
                 ? <div className="pro-empty-state">{normalizedQuery ? 'No matching thread names or projects' : projectFilter ? 'No matching threads' : 'No threads yet'}</div>
@@ -695,8 +771,8 @@ const ThreadsSidebar = memo(function ThreadsSidebar({
             </div>
 
             {shelfListed.length > 0 && (
-              <section className="pro-tree-section threads-shelf-listed" aria-label={normalizedQuery ? 'On the Shelf' : 'Open thread on the Shelf'}>
-                {normalizedQuery && <div className="pro-section-title">On the Shelf</div>}
+              <section className="pro-tree-section threads-shelf-listed" aria-label="In Later and Done">
+                <div className="pro-section-title">In Later and Done</div>
                 {shelfListed.map(session => renderCard(session))}
               </section>
             )}
@@ -728,171 +804,12 @@ const ThreadsSidebar = memo(function ThreadsSidebar({
                 )}
               </div>
             )}
+            </div>}
           </div>
-          <ThreadsShelfBar count={shelfGroups.count} dueSoon={shelfDueSoon} expanded={shelfOpen} buttonRef={shelfBarRef} onOpen={() => setShelfOpen(true)} />
           </div>
-          {shelfOpen && <ThreadsShelf groups={shelfGroups} open={shelfOpenState} onToggle={toggleShelfSection} onClose={closeShelf} onOpenThread={openFromShelf}
-            onUpdateThreadMetadata={onUpdateThreadMetadata} onUnarchiveSession={onUnarchiveSession} />}
           </div>
         </div>
-      )}
-
-      {!isCollapsed && <footer className="pro-sidebar-footer">
-        <button className="pro-toolbar-icon pro-sidebar-settings-btn" type="button" onClick={onOpenSettings} aria-label="Settings" title="Settings">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-            <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
-          </svg>
-        </button>
-        {workspacePath && <WorkspaceToolsButton iconOnly label="Project tools" aiOptions={aiOptions} onInsertContext={onInsertContext} workspacePath={workspacePath} currentSessionId={currentSessionId} latestAssistantText={latestAssistantText} readLatestAssistantText={readLatestAssistantText} onInsertPrompt={onInsertPrompt} onStartTask={onCreateSession} onSelectSession={onSelectHistorySession || onSelectSession} />}
-        <ThreadsAppsMenu apps={apps} />
-        <span className="pro-sidebar-footer-spacer" />
-        <details className="pro-sidebar-more" ref={accountMenuRef} onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}
-          onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); } }}>
-          <summary aria-label="More options" title="More options"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.5" /><circle cx="12" cy="12" r="1.5" /><circle cx="19" cy="12" r="1.5" /></svg></summary>
-          <div className="pro-sidebar-account-menu">
-            {onCreateTerminal && <button className="pro-sidebar-account-action" type="button" onClick={event => { event.currentTarget.closest('details').open = false; onCreateTerminal(); }} aria-label="New terminal" title="New terminal">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m4 6 6 6-6 6m9 1h7" /></svg>
-              <span>New terminal</span>
-            </button>}
-            <button className="pro-sidebar-account-action" type="button" onClick={event => { event.currentTarget.closest('details').open = false; toggleTheme(); }} aria-label="Toggle Theme" title="Toggle Theme">
-              {theme === 'dark' ? (
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                  <circle cx="12" cy="12" r="5" />
-                  <line x1="12" y1="1" x2="12" y2="3" />
-                  <line x1="12" y1="21" x2="12" y2="23" />
-                  <line x1="4.22" y1="4.22" x2="5.64" y2="5.64" />
-                  <line x1="18.36" y1="18.36" x2="19.78" y2="19.78" />
-                  <line x1="1" y1="12" x2="3" y2="12" />
-                  <line x1="21" y1="12" x2="23" y2="12" />
-                  <line x1="4.22" y1="19.78" x2="5.64" y2="18.36" />
-                  <line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
-                </svg>
-              ) : (
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-                </svg>
-              )}
-              <span>{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span>
-            </button>
-            <button className="pro-sidebar-account-action" type="button" onClick={event => { event.currentTarget.closest('details').open = false; logout(); }} aria-label="Logout" title="Logout">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-                <polyline points="16 17 21 12 16 7" />
-                <line x1="21" y1="12" x2="9" y2="12" />
-              </svg>
-              <span>Sign out</span>
-            </button>
-          </div>
-        </details>
-      </footer>}
-      {isCollapsed && (
-        <div className="pro-sidebar-rail">
-          <button className="pro-rail-brand" type="button" onClick={onOpenWorkspaceStart} aria-label="Terminal v4 home" title="Terminal v4">
-            <span className="pro-rail-brand-text" aria-hidden="true">V4</span>
-          </button>
-
-          <button
-            className="pro-rail-item"
-            type="button"
-            onClick={onToggle}
-            aria-label={isCollapsed ? 'Show threads' : 'Hide threads'}
-            aria-expanded={!isCollapsed}
-            title={isCollapsed ? 'Show threads' : 'Hide threads'}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M4 6h16" />
-              <path d="M4 12h16" />
-              <path d="M4 18h16" />
-            </svg>
-          </button>
-
-          <button
-            className="pro-rail-item accent"
-            type="button"
-            onClick={() => (onOpenWorkspaceStart || onCreateSession)?.()}
-            aria-label="New thread"
-            title="New thread"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <line x1="12" y1="5" x2="12" y2="19" />
-              <line x1="5" y1="12" x2="19" y2="12" />
-            </svg>
-          </button>
-
-          <button
-            className={`pro-rail-item ${showFileManager ? 'active' : ''}`}
-            type="button"
-            onClick={onToggleFileManager}
-            aria-label="Files"
-            aria-pressed={!!showFileManager}
-            title="Files"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-            </svg>
-          </button>
-
-          <button
-            className={`pro-rail-item ${showPreview ? 'active' : ''}`}
-            type="button"
-            onClick={onTogglePreview}
-            aria-label="Preview"
-            aria-pressed={!!showPreview}
-            title="Preview"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-              <rect x="3" y="3" width="18" height="18" rx="2" />
-              <line x1="12" y1="3" x2="12" y2="21" />
-            </svg>
-          </button>
-
-          <button className="pro-rail-item" type="button" onClick={onOpenIdeas} disabled={!onOpenIdeas} aria-label="Ideas" title={onOpenIdeas ? 'Ideas' : 'Open a project thread to use Ideas'}>
-            <IdeasBulbIcon size={14} />
-          </button>
-
-          {onToggleBrowser && <button className={`pro-rail-item ${showBrowser ? 'active' : ''}`} type="button" onClick={onToggleBrowser} aria-label="Browser" aria-pressed={showBrowser} title="Browser">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a18 18 0 0 1 0 18 18 18 0 0 1 0-18" /></svg>
-          </button>}
-          {workspacePath && <WorkspaceToolsButton iconOnly label="Project tools" aiOptions={aiOptions} onInsertContext={onInsertContext} workspacePath={workspacePath} currentSessionId={currentSessionId} latestAssistantText={latestAssistantText} readLatestAssistantText={readLatestAssistantText} onInsertPrompt={onInsertPrompt} onStartTask={onCreateSession} onSelectSession={onSelectHistorySession || onSelectSession} />}
-          <div className="pro-rail-spacer" />
-
-          <button className="pro-rail-item" type="button" onClick={toggleTheme} aria-label="Toggle Theme" title="Toggle Theme">
-            {theme === 'dark' ? (
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <circle cx="12" cy="12" r="5" />
-                <line x1="12" y1="1" x2="12" y2="3" />
-                <line x1="12" y1="21" x2="12" y2="23" />
-                <line x1="4.22" y1="4.22" x2="5.64" y2="5.64" />
-                <line x1="18.36" y1="18.36" x2="19.78" y2="19.78" />
-                <line x1="1" y1="12" x2="3" y2="12" />
-                <line x1="21" y1="12" x2="23" y2="12" />
-                <line x1="4.22" y1="19.78" x2="5.64" y2="18.36" />
-                <line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
-              </svg>
-            ) : (
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-              </svg>
-            )}
-          </button>
-
-          <button className="pro-rail-item" type="button" onClick={onOpenSettings} aria-label="Settings" title="Settings">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-              <circle cx="12" cy="12" r="3" />
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
-            </svg>
-          </button>
-
-          <button className="pro-rail-item" type="button" onClick={logout} aria-label="Logout" title="Logout">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-              <polyline points="16 17 21 12 16 7" />
-              <line x1="21" y1="12" x2="9" y2="12" />
-            </svg>
-          </button>
-        </div>
-      )}
+      </div></div>)}
     </aside>
   );
 });

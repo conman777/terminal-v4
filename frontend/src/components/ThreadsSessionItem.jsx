@@ -13,6 +13,7 @@ import { useSwipeRow } from '../hooks/useSwipeRow';
 import ThreadSwipeActions from './ThreadSwipeActions';
 import LaterMenu from './LaterMenu';
 import { STOP_FIRST_NOTICE, threadSwipeEnd } from '../utils/threadSwipe';
+import { expectThreadReturn } from '../utils/threadFlight';
 
 function formatRelativeTime(isoString) {
   if (!isoString) return '';
@@ -182,12 +183,12 @@ const ThreadsSessionItem = memo(function ThreadsSessionItem({
     if (endKind === 'unarchive') return swipeAction('Unarchive', () => onUnarchive(session.id));
     if (endKind === 'bring-back') return swipeAction('Bring back', () => onUpdateThreadMetadata(session.id, shelfKind === 'later' ? { wakeSnooze: true } : { settled: false }));
     return swipeAction('Wrap up', () => onUpdateThreadMetadata(session.id, { settled: true })).then(ok => {
-      if (ok) onNotice?.({ message: 'Thread wrapped up', actionLabel: 'Undo', ms: 5000, onAction: () => onUpdateThreadMetadata(session.id, { settled: false }) });
+      if (ok) onNotice?.({ message: 'Thread wrapped up', actionLabel: 'Undo', ms: 5000, onAction: () => { expectThreadReturn(session.id, 'done'); return onUpdateThreadMetadata(session.id, { settled: false }); } });
       return ok;
     });
   };
   const sendLater = seconds => swipeAction('Back later', () => onUpdateThreadMetadata(session.id, { snoozeForSeconds: seconds })).then(ok => {
-    if (ok) onNotice?.({ message: `Back later · ${shelfTimeBadge(Date.now() + seconds * 1000)}`, actionLabel: 'Undo', ms: 5000, onAction: () => onUpdateThreadMetadata(session.id, { wakeSnooze: true }) });
+    if (ok) onNotice?.({ message: `Back later · ${shelfTimeBadge(Date.now() + seconds * 1000)}`, actionLabel: 'Undo', ms: 5000, onAction: () => { expectThreadReturn(session.id, 'later'); return onUpdateThreadMetadata(session.id, { wakeSnooze: true }); } });
     return ok;
   });
   const swipe = useSwipeRow({
@@ -198,13 +199,15 @@ const ThreadsSessionItem = memo(function ThreadsSessionItem({
     endBlocked: resolvedIsBusy && endKind !== 'unarchive' && endKind !== 'bring-back',
     endWidth: end.width,
     resetKey: `${session.id}|${isArchived}|${isPinned}|${lifecycle?.settled === true}|${lifecycle?.snoozed === true}|${endKind}|${end.canLater}|${shelfKind || ''}`,
+    endDestination: endKind === 'settle' || endKind === 'archive' ? 'done' : null,
+    flightId: session.id,
     onSwipeStart: () => reorder?.onDragEnd?.(),
     onBlocked: () => onNotice?.(STOP_FIRST_NOTICE),
     onCommit: commitSwipe,
   });
   const chooseLater = seconds => {
     setLaterAnchor(null);
-    if (swipe.phase === 'open') swipe.activate('end', () => sendLater(seconds));
+    if (swipe.phase === 'open') swipe.activate('end', () => sendLater(seconds), 'later');
     else sendLater(seconds);
   };
   const settleBlockedReason = !isArchived && lifecycle?.requiresAttention !== true ? settlementUnavailableReason(session) : null;
@@ -310,7 +313,7 @@ const ThreadsSessionItem = memo(function ThreadsSessionItem({
             </div>
           )}
         </div>
-        {shelfKind && <span className="threads-shelf-tag" title="This thread is on the Shelf">Shelf</span>}
+        {shelfKind && <span className="threads-shelf-tag" title={`This thread is in ${shelfKind === 'later' ? 'Later' : 'Done'}`}>{shelfKind === 'later' ? 'Later' : 'Done'}</span>}
         {jumpHint !== null ? <JumpHint index={jumpHint} />
           : needsAttention || resolvedIsBusy || showReadyIndicator
           ? <span className={`threads-session-indicator ${needsAttention ? 'attention' : resolvedIsBusy ? 'busy' : 'ready'}`} role="img" aria-label={needsAttention ? 'Needs attention' : resolvedIsBusy ? workingLabel(busySince) : 'Ready to review'}>

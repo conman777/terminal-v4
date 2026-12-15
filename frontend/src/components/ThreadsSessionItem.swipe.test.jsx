@@ -192,10 +192,10 @@ describe('swiping a thread row', () => {
     await waitFor(() => expect(onUpdateThreadMetadata).toHaveBeenCalledWith('ss-work', { snoozeForSeconds: 10800 }));
   });
 
-  it('brings a shelved thread back with one button, and says so on the row', async () => {
+  it('brings a Later thread back with one button, and tags the row with its tab', async () => {
     const lifecycle = { supported: true, snoozed: true, snoozedUntilMs: Date.now() + 3600000, requiresAttention: false };
     const { onUpdateThreadMetadata } = renderItem({ shelfKind: 'later', session: session('ss-work', { runtime: 'claude', status: 'idle', threadLifecycle: lifecycle }) });
-    expect(screen.getByText('Shelf')).toBeInTheDocument();
+    expect(document.querySelector('.threads-shelf-tag').textContent).toBe('Later');
     drag(selectButton(), PARTIAL_LEFT);
     expect(screen.queryByRole('button', { name: 'Later' })).not.toBeInTheDocument();
     fireEvent.click(await screen.findByRole('button', { name: 'Bring back' }));

@@ -97,13 +97,8 @@ describe('App workspace retention while System Resources is open', () => {
     expect(conversation).toBeInTheDocument();
     expect(terminalHost).toBeInTheDocument();
     fireEvent.change(composer, { target: { value: draft } });
-    if (profile.width <= 768) {
-      fireEvent.click(screen.getByRole('button', { name: 'Menu', exact: true }));
-      fireEvent.click(await screen.findByRole('button', { name: 'More', exact: true }));
-    } else {
-      fireEvent.click(await screen.findByRole('button', { name: 'More pane actions', exact: true }));
-    }
-    fireEvent.click(await screen.findByRole('button', { name: profile.width <= 768 ? 'Browser' : 'Toggle browser pane', exact: true }));
+    if (profile.width > 768) fireEvent.click(await screen.findByRole('button', { name: 'More pane actions', exact: true }));
+    fireEvent.click(await screen.findByRole('button', { name: profile.width <= 768 ? 'Preview' : 'Toggle browser pane', exact: true }));
     const address = await screen.findByRole('textbox', { name: 'Browser address' });
     if (profile.width === 1440) fireEvent.click(screen.getByRole('button', { name: 'Expand browser pane' }));
     // The sheet normally makes Settings inaccessible. The same public settings
@@ -130,7 +125,6 @@ describe('App workspace retention while System Resources is open', () => {
 
   it.each([profiles[0], profiles[3]])('retains an open Preview across Resources at $width', async profile => {
     await openWorkspace(profile, true);
-    if (profile.width <= 768) fireEvent.click(screen.getByRole('button', { name: 'Menu', exact: true }));
     fireEvent.click(profile.width <= 768 ? await screen.findByRole('button', { name: 'Preview', exact: true }) : await openSidebarApp('Preview'));
     const location = await screen.findByRole('textbox', { name: 'Preview location' });
     fireEvent.change(location, { target: { value: 'https://synthetic.invalid/unsaved-location' } });

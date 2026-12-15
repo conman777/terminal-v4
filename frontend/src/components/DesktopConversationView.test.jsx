@@ -1140,9 +1140,9 @@ describe('DesktopConversationView', () => {
       <WorkspacePanel kind="navigation"><span>Navigation</span></WorkspacePanel>
     </>);
     const handle = screen.getByRole('separator', { name: 'Resize navigation' });
-    expect(handle).toHaveAttribute('aria-valuenow', '256');
+    expect(handle).toHaveAttribute('aria-valuenow', '304');
     fireEvent.keyDown(handle, { key: 'ArrowRight', code: 'ArrowRight' });
-    expect({ sent: onSendRaw.mock.calls, width: handle.getAttribute('aria-valuenow') }).toEqual({ sent: [], width: '280' });
+    expect({ sent: onSendRaw.mock.calls, width: handle.getAttribute('aria-valuenow') }).toEqual({ sent: [], width: '328' });
     localStorage.removeItem('terminal-workspace-navigation-width');
   });
 

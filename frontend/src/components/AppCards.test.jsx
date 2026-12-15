@@ -56,6 +56,16 @@ describe('AppCard heading', () => {
     const section = screen.getByRole('region', { name: 'No project' });
     expect([section.querySelector('.app-tile-empty') !== null, section.style.getPropertyValue('--app-c'), screen.queryByRole('button', { name: /Customize/ })]).toEqual([true, 'var(--text-muted)', null]);
   });
+
+  it('offers Remove from sidebar in the card menu only when the card can be removed', () => {
+    const onRemove = vi.fn();
+    const { rerender } = render(<AppCard card={card({ threadCount: 0 })} expanded onToggle={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Customize portal3' }));
+    const withoutHandler = screen.queryByRole('button', { name: 'Remove portal3 from sidebar' });
+    rerender(<AppCard card={card({ threadCount: 0 })} expanded onToggle={() => {}} onRemove={onRemove} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove portal3 from sidebar' }));
+    expect([withoutHandler, onRemove.mock.calls.length, screen.queryByRole('dialog', { name: 'Customize portal3' })]).toEqual([null, 1, null]);
+  });
 });
 
 describe('customising an app', () => {

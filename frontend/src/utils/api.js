@@ -3,6 +3,7 @@ import { resolveApiBase, resolveApiUrl, resolveHomeApiUrl } from './apiBase';
 import { getEnvironmentSignal, routeEnvironmentPath } from './remoteEnvironments';
 import { prepareTerminalInput } from './terminalCommandDelivery';
 import { sharedApiFetch } from './sharedReads';
+import { recordFailedRequest } from './problemCapture';
 
 export function apiFetch(url, options = {}) {
   return sharedApiFetch(url, options, sendApiRequest);
@@ -46,7 +47,15 @@ async function sendApiRequest(url, options = {}) {
     }
   };
   prepareInput();
-  let response = await fetch(fullUrl, requestOptions);
+  const method = requestOptions.method || 'GET';
+  let response;
+  try {
+    response = await fetch(fullUrl, requestOptions);
+  } catch (error) {
+    if (error?.name !== 'AbortError') recordFailedRequest(method, url, null);
+    throw error;
+  }
+  if (!response.ok && response.status !== 401) recordFailedRequest(method, url, response.status);
 
   // Handle 401 - try to refresh token
   if (response.status === 401 && accessToken) {
@@ -65,6 +74,7 @@ async function sendApiRequest(url, options = {}) {
       headers['Authorization'] = `Bearer ${result.accessToken}`;
       prepareInput();
       response = await fetch(fullUrl, requestOptions);
+      if (!response.ok) recordFailedRequest(method, url, response.status);
     } catch (err) {
       // Only clear tokens if it's actually an auth failure, not a network error
       // Network errors should not log out the user

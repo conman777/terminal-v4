@@ -1,11 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
+import { act, render, renderHook, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import ThreadsSidebar from './ThreadsSidebar';
-import { MobileShelfSheet } from './ThreadsShelf';
 import { useThreadShelf } from '../hooks/useThreadShelf';
 import { resetAppCardPreferences } from '../utils/appCardPreferences';
-import { groupShelf } from '../utils/threadShelf';
+import { doneRows, groupShelf } from '../utils/threadShelf';
 
 const apiFetch = vi.fn();
 vi.mock('../utils/api', () => ({ apiFetch: (...args) => apiFetch(...args) }));
@@ -42,7 +41,9 @@ const shelfProps = overrides => {
   ];
   return buildProps({ sessions, archivedSessions: [archived('ss-x', 'Archived work')], ...overrides });
 };
-const openShelf = async (name = /^Shelf,/) => { await userEvent.click(screen.getByRole('button', { name })); return screen.getByRole('region', { name: 'Shelf' }); };
+const tab = name => screen.getByRole('tab', { name: new RegExp(`^${name},`) });
+const openTab = async name => { await userEvent.click(tab(name)); return screen.getByRole('tabpanel', { name: `${name} threads` }); };
+const rowIds = panel => [...panel.querySelectorAll('.shelf-row')].map(row => row.dataset.threadId);
 
 beforeEach(() => {
   localStorage.clear();
@@ -51,137 +52,125 @@ beforeEach(() => {
   apiFetch.mockResolvedValue({ ok: true, json: async () => [] });
 });
 
-describe('the Shelf line', () => {
-  it('replaces the Snoozed, Settled and Archived sections with one line and a total', () => {
+describe('the Active, Later and Done tabs', () => {
+  it('sit above the list with a count each, Active selected, and no Shelf line, panel or old sections', () => {
     render(<ThreadsSidebar {...shelfProps()} />);
-    expect(screen.getByRole('button', { name: /^Shelf, 6 threads/ })).toHaveTextContent('Shelf6');
-    expect(['Snoozed threads', 'Settled threads', 'Archived threads'].map(name => screen.queryByRole('region', { name }))).toEqual([null, null, null]);
-    expect(screen.getByRole('button', { name: 'Select Live work' })).toBeVisible();
+    expect(screen.getAllByRole('tab').map(node => [node.getAttribute('aria-label'), node.getAttribute('aria-selected')])).toEqual([
+      ['Active, 1 thread', 'true'], ['Later, 3 threads, one is due back within the hour', 'false'], ['Done, 3 threads', 'false'],
+    ]);
+    expect([screen.queryByRole('button', { name: /^Shelf,/ }), screen.queryByRole('region', { name: 'Shelf' }), ...['Snoozed threads', 'Settled threads', 'Archived threads'].map(name => screen.queryByRole('region', { name }))]).toEqual([null, null, null, null, null]);
+    expect(screen.getByRole('tabpanel', { name: 'Active threads' })).toContainElement(screen.getByRole('button', { name: 'Select Live work' }));
   });
 
-  it('is absent when nothing is on the Shelf', () => {
+  it('show even when Later and Done are empty, and say what goes there', async () => {
     render(<ThreadsSidebar {...buildProps()} />);
-    expect(screen.queryByRole('button', { name: /^Shelf,/ })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('tab').map(node => node.getAttribute('aria-label'))).toEqual(['Active, 1 thread', 'Later, 0 threads', 'Done, 0 threads']);
+    expect(await openTab('Later')).toHaveTextContent('Nothing for later. Swipe a thread left and choose Later.');
+    expect(await openTab('Done')).toHaveTextContent('Nothing done yet. Swipe a thread left to wrap it up.');
   });
 
-  it('shows a small dot only when a Back later thread is due within the hour', () => {
+  it('show the due-back dot on Later only when something returns within the hour', () => {
     const view = render(<ThreadsSidebar {...shelfProps()} />);
-    expect(screen.getByRole('button', { name: /due back within the hour/ })).toBeVisible();
+    expect(document.querySelector('[data-thread-tab=later] .thread-tab-due')).not.toBeNull();
     view.rerender(<ThreadsSidebar {...shelfProps({ sessions: [later('ss-far', 'Far away', 5 * 3600 * 1000)], archivedSessions: [] })} />);
-    expect(screen.getByRole('button', { name: 'Shelf, 1 thread' })).toBeVisible();
-    expect(document.querySelector('.threads-shelf-bar-due')).toBeNull();
+    expect([tab('Later').getAttribute('aria-label'), document.querySelector('.thread-tab-due')]).toEqual(['Later, 1 thread', null]);
   });
 
-  it('keeps Working in the list, because it is live', () => {
+  it('move with the arrow keys', async () => {
+    render(<ThreadsSidebar {...shelfProps()} />);
+    tab('Active').focus();
+    await userEvent.keyboard('{ArrowRight}');
+    expect([tab('Later').getAttribute('aria-selected'), document.activeElement]).toEqual(['true', tab('Later')]);
+    await userEvent.keyboard('{ArrowLeft}{ArrowLeft}');
+    expect(tab('Done')).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('keep Working in Active, because it is live', () => {
     const working = base('ss-run', 'Running now', { status: 'running', isBusy: true, threadLifecycle: { supported: true, snoozed: false, requiresAttention: false } });
     render(<ThreadsSidebar {...shelfProps({ sessions: [plain('ss-live', 'Live work'), working], sessionActivity: { 'ss-run': { isBusy: true } } })} />);
-    expect(screen.getByRole('button', { name: 'Working (1)' })).toBeVisible();
+    expect([screen.getByRole('button', { name: 'Working (1)' }).closest('[role=tabpanel]').getAttribute('aria-label'), tab('Active').getAttribute('aria-label')]).toEqual(['Active threads', 'Active, 2 threads']);
   });
 });
 
-describe('the Shelf panel', () => {
-  it('covers the list with Back later open and the other two folded', async () => {
+describe('the Later and Done lists', () => {
+  it('Later is soonest back first with a time badge; Done is wrapped up and archived together, newest first', async () => {
     render(<ThreadsSidebar {...shelfProps()} />);
-    const panel = await openShelf();
-    expect(within(panel).getByRole('button', { name: 'Close Shelf' })).toHaveTextContent('Shelf');
-    expect([
-      within(panel).getByRole('button', { name: 'Back later (3)' }).getAttribute('aria-expanded'),
-      within(panel).getByRole('button', { name: 'Wrapped up (2)' }).getAttribute('aria-expanded'),
-      within(panel).getByRole('button', { name: 'Archived (1)' }).getAttribute('aria-expanded'),
-    ]).toEqual(['true', 'false', 'false']);
-    expect(document.querySelector('.threads-list-body')).toHaveAttribute('aria-hidden', 'true');
-    expect(document.querySelector('.threads-list-body')).toHaveAttribute('inert');
+    const laterPanel = await openTab('Later');
+    expect([rowIds(laterPanel), laterPanel.querySelector('.shelf-time').textContent]).toEqual([['ss-a', 'ss-c', 'ss-b'], 'in 42m']);
+    const donePanel = await openTab('Done');
+    expect([...donePanel.querySelectorAll('.shelf-row')].map(row => [row.dataset.threadId, row.dataset.shelfKind])).toEqual([['ss-w2', 'wrapped'], ['ss-x', 'archived'], ['ss-w1', 'wrapped']]);
+    expect(donePanel.querySelector('[data-thread-id=ss-x] .shelf-row-meta').textContent).toMatch(/^Archived · \d+d$/);
   });
 
-  it('lists Back later soonest first with a time badge, and Wrapped up newest first', async () => {
-    render(<ThreadsSidebar {...shelfProps()} />);
-    const panel = await openShelf();
-    const rows = () => [...panel.querySelectorAll('.shelf-row')].map(row => [row.dataset.threadId, row.querySelector('.shelf-time')?.textContent ?? null]);
-    expect(rows().map(([id]) => id)).toEqual(['ss-a', 'ss-c', 'ss-b']);
-    expect(rows()[0][1]).toBe('in 42m');
-    await userEvent.click(within(panel).getByRole('button', { name: 'Wrapped up (2)' }));
-    expect([...panel.querySelectorAll('[data-shelf-kind=wrapped]')].map(row => row.dataset.threadId)).toEqual(['ss-w2', 'ss-w1']);
-  });
-
-  it('opens a thread from its row and closes the panel', async () => {
+  it('open a thread from its row and stay on the tab, marking the open one', async () => {
     const props = shelfProps();
-    render(<ThreadsSidebar {...props} />);
-    const panel = await openShelf();
+    const view = render(<ThreadsSidebar {...props} />);
+    const panel = await openTab('Later');
     await userEvent.click(within(panel).getByRole('button', { name: 'Open Fix the login bug' }));
-    expect(props.onSelectSession.mock.calls).toEqual([['ss-a']]);
-    expect(screen.queryByRole('region', { name: 'Shelf' })).not.toBeInTheDocument();
+    view.rerender(<ThreadsSidebar {...props} activeSessionId="ss-a" />);
+    expect([props.onSelectSession.mock.calls, tab('Later').getAttribute('aria-selected'), screen.getByRole('button', { name: 'Open Fix the login bug' }).getAttribute('aria-current')]).toEqual([[['ss-a']], 'true', 'true']);
   });
 
   it.each([
-    ['Back later', 'Bring back Fix the login bug', ['ss-a', { wakeSnooze: true }], 'onUpdateThreadMetadata'],
-    ['Wrapped up', 'Bring back New wrapped', ['ss-w2', { settled: false }], 'onUpdateThreadMetadata'],
-    ['Archived', 'Restore Archived work', ['ss-x'], 'onUnarchiveSession'],
-  ])('%s has one small action', async (section, label, args, handler) => {
+    ['Later', 'Bring back Fix the login bug', ['ss-a', { wakeSnooze: true }], 'onUpdateThreadMetadata'],
+    ['Done', 'Bring back New wrapped', ['ss-w2', { settled: false }], 'onUpdateThreadMetadata'],
+    ['Done', 'Restore Archived work', ['ss-x'], 'onUnarchiveSession'],
+  ])('%s: %s is one small action', async (name, label, args, handler) => {
     const props = shelfProps();
     render(<ThreadsSidebar {...props} />);
-    const panel = await openShelf();
-    if (section !== 'Back later') await userEvent.click(within(panel).getByRole('button', { name: new RegExp(`^${section} \\(`) }));
+    const panel = await openTab(name);
     await userEvent.click(within(panel).getByRole('button', { name: label }));
     expect(props[handler].mock.calls).toEqual([args]);
   });
 
-  it('says so when bringing a thread back fails', async () => {
-    const props = shelfProps({ onUpdateThreadMetadata: vi.fn().mockRejectedValue(new Error('Server busy.')) });
-    render(<ThreadsSidebar {...props} />);
-    const panel = await openShelf();
+  it('say so when bringing a thread back fails', async () => {
+    render(<ThreadsSidebar {...shelfProps({ onUpdateThreadMetadata: vi.fn().mockRejectedValue(new Error('Server busy.')) })} />);
+    const panel = await openTab('Later');
     await userEvent.click(within(panel).getByRole('button', { name: 'Bring back Fix the login bug' }));
     expect(await within(panel).findByRole('alert')).toHaveTextContent('Could not bring back thread. Server busy.');
   });
 
-  it('closes with Esc or the ← Shelf button and puts focus back on the Shelf line', async () => {
+  it('follow the search, and the tab counts show the matches', async () => {
     render(<ThreadsSidebar {...shelfProps()} />);
-    await openShelf();
-    fireEvent.keyDown(document.body, { key: 'Escape' });
-    expect(screen.queryByRole('region', { name: 'Shelf' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^Shelf,/ })).toHaveFocus();
-    await openShelf();
-    await userEvent.click(screen.getByRole('button', { name: 'Close Shelf' }));
-    expect(screen.queryByRole('region', { name: 'Shelf' })).not.toBeInTheDocument();
-  });
-
-  it('says so when the last shelved thread comes back while it is open', async () => {
-    const props = shelfProps({ sessions: [later('ss-a', 'Only one', 3 * 3600 * 1000)], archivedSessions: [] });
-    const view = render(<ThreadsSidebar {...props} />);
-    await openShelf();
-    view.rerender(<ThreadsSidebar {...props} sessionsGroupedByProject={[{ projectName: 'repo', projectPath: '/repo', sessions: [plain('ss-a', 'Only one')] }]} />);
-    expect(screen.getByText('Nothing on the Shelf')).toBeVisible();
+    await userEvent.type(screen.getByRole('textbox', { name: 'Search threads' }), 'login');
+    expect(screen.getAllByRole('tab').map(node => node.getAttribute('aria-label'))).toEqual(['Active, 0 threads', 'Later, 1 thread, one is due back within the hour', 'Done, 0 threads']);
+    expect(rowIds(await openTab('Later'))).toEqual(['ss-a']);
+    expect(await openTab('Done')).toHaveTextContent('No matching threads');
   });
 });
 
-describe('the open thread and search', () => {
-  it('keeps the open thread in the list with a muted Shelf tag, until you switch away', () => {
-    const props = shelfProps({ activeSessionId: 'ss-a' });
-    const view = render(<ThreadsSidebar {...props} />);
-    const row = screen.getByRole('button', { name: 'Select Fix the login bug' });
-    expect(row.closest('.threads-card')).toHaveTextContent('Shelf');
-    expect(screen.queryByRole('button', { name: 'Select Dark mode previews' })).not.toBeInTheDocument();
-    view.rerender(<ThreadsSidebar {...props} activeSessionId="ss-live" />);
-    expect(screen.queryByRole('button', { name: 'Select Fix the login bug' })).not.toBeInTheDocument();
+describe('Active, the open thread and search', () => {
+  it('drops a thread from Active once it is in Later or Done, even while it is open', () => {
+    render(<ThreadsSidebar {...shelfProps({ activeSessionId: 'ss-a' })} />);
+    expect([screen.queryByRole('button', { name: 'Select Fix the login bug' }), screen.queryByRole('button', { name: 'Select Archived work' })]).toEqual([null, null]);
   });
 
-  it('keeps an open archived thread in the list too', () => {
-    render(<ThreadsSidebar {...shelfProps({ activeSessionId: 'ss-x' })} />);
-    expect(screen.getByRole('button', { name: 'Select Archived work' }).closest('.threads-card')).toHaveTextContent('Shelf');
-  });
-
-  it('finds shelved threads by name, tagged Shelf', async () => {
+  it('while searching on Active, lists matches from Later and Done at the end, tagged with their tab', async () => {
     render(<ThreadsSidebar {...shelfProps()} />);
     await userEvent.type(screen.getByRole('textbox', { name: 'Search threads' }), 'o');
-    const found = screen.getByRole('region', { name: 'On the Shelf' });
+    const found = screen.getByRole('region', { name: 'In Later and Done' });
     const tagged = [...found.querySelectorAll('.threads-card')].map(card => [card.dataset.threadId, card.querySelector('.threads-shelf-tag')?.textContent]);
-    expect(tagged).toEqual(expect.arrayContaining([['ss-b', 'Shelf'], ['ss-x', 'Shelf'], ['ss-w1', 'Shelf']]));
-    expect(screen.queryByRole('region', { name: 'Shelf' })).not.toBeInTheDocument();
+    expect(tagged).toEqual(expect.arrayContaining([['ss-b', 'Later'], ['ss-x', 'Done'], ['ss-w1', 'Done']]));
   });
 
-  it('does not list shelved threads that do not match the search', async () => {
+  it('does not list Later or Done threads that do not match the search', async () => {
     render(<ThreadsSidebar {...shelfProps()} />);
     await userEvent.type(screen.getByRole('textbox', { name: 'Search threads' }), 'login');
-    expect([...screen.getByRole('region', { name: 'On the Shelf' }).querySelectorAll('.threads-card')].map(card => card.dataset.threadId)).toEqual(['ss-a']);
+    expect([...screen.getByRole('region', { name: 'In Later and Done' }).querySelectorAll('.threads-card')].map(card => card.dataset.threadId)).toEqual(['ss-a']);
+  });
+});
+
+describe('doneRows', () => {
+  it('merges wrapped up and archived newest first, grouped by project in order of each project newest thread', () => {
+    const other = (id, title, at) => base(id, title, { cwd: '/other', thread: { projectPath: '/other', lastActivityAt: at } });
+    const groups = groupShelf({
+      sessions: [wrapped('ss-w1', 'Old wrapped', '2026-03-01T00:00:00.000Z'), wrapped('ss-w2', 'New wrapped', '2026-03-05T00:00:00.000Z')],
+      archived: [archived('ss-x', 'Archived work'), { ...other('ss-o', 'Other archived', '2026-03-02T00:00:00.000Z'), thread: { ...other('ss-o', '', '').thread, topic: 'Other archived', archived: true, lastActivityAt: '2026-03-02T00:00:00.000Z' } }],
+    });
+    expect(doneRows(groups).map(section => [section.name, section.rows.map(row => `${row.session.id}:${row.kind}`)])).toEqual([
+      ['repo', ['ss-w2:wrapped', 'ss-x:archived', 'ss-w1:wrapped']],
+      ['other', ['ss-o:archived']],
+    ]);
   });
 });
 
@@ -207,64 +196,5 @@ describe('useThreadShelf', () => {
       renderHook(() => useThreadShelf({ sessions: [], archived: [], activity: {} }));
       expect(vi.getTimerCount()).toBe(0);
     } finally { vi.useRealTimers(); }
-  });
-});
-
-describe('MobileShelfSheet', () => {
-  const groups = () => groupShelf({
-    sessions: [later('ss-a', 'Fix the login bug', 41 * MIN + 30000), later('ss-b', 'Dark mode previews', 3 * 3600 * 1000), wrapped('ss-w', 'Old wrapped', '2026-03-01T00:00:00.000Z')],
-    archived: [archived('ss-x', 'Archived work')],
-  });
-  const mount = (overrides = {}) => {
-    const props = { groups: groups(), onClose: vi.fn(), onOpenThread: vi.fn(), onUpdateThreadMetadata: vi.fn().mockResolvedValue({}), onUnarchiveSession: vi.fn().mockResolvedValue({}), ...overrides };
-    render(<MobileShelfSheet {...props} />);
-    return props;
-  };
-  const pointer = (node, type, clientY, extra = {}) => fireEvent(node, new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 3, pointerType: 'touch', isPrimary: true, button: 0, clientY, ...extra }));
-
-  it('is a dialog with the same three sections, Back later open', () => {
-    mount();
-    const sheet = screen.getByRole('dialog', { name: 'Shelf' });
-    expect([...sheet.querySelectorAll('.shelf-section-head')].map(head => [head.getAttribute('aria-label'), head.getAttribute('aria-expanded')])).toEqual([
-      ['Back later (2)', 'true'], ['Wrapped up (1)', 'false'], ['Archived (1)', 'false'],
-    ]);
-    expect([...sheet.querySelectorAll('.shelf-row')].map(row => row.dataset.threadId)).toEqual(['ss-a', 'ss-b']);
-  });
-
-  it('opens a thread and brings one back', async () => {
-    const props = mount();
-    await userEvent.click(screen.getByRole('button', { name: 'Open Fix the login bug' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Bring back Dark mode previews' }));
-    expect([props.onOpenThread.mock.calls, props.onUpdateThreadMetadata.mock.calls]).toEqual([[['ss-a']], [['ss-b', { wakeSnooze: true }]]]);
-  });
-
-  it('closes by tapping outside, with Esc, or with Close', async () => {
-    const props = mount();
-    await userEvent.click(screen.getByTestId('shelf-backdrop'));
-    fireEvent.keyDown(document.body, { key: 'Escape' });
-    await userEvent.click(screen.getByRole('button', { name: 'Close Shelf' }));
-    expect(props.onClose).toHaveBeenCalledTimes(3);
-  });
-
-  it('closes when the header is dragged down far enough, and springs back when it is not', () => {
-    const props = mount();
-    const top = document.querySelector('.threads-shelf-sheet-top');
-    pointer(top, 'pointerdown', 100);
-    pointer(top, 'pointermove', 120);
-    pointer(top, 'pointerup', 120);
-    expect(props.onClose).not.toHaveBeenCalled();
-    expect(document.querySelector('.threads-shelf-sheet').style.transform).toBe('');
-    pointer(top, 'pointerdown', 100);
-    pointer(top, 'pointermove', 220);
-    pointer(top, 'pointerup', 220);
-    expect(props.onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps touches on the sheet away from the drawer behind it', () => {
-    const reached = vi.fn();
-    render(<div onTouchStart={reached} onTouchEnd={reached}><MobileShelfSheet groups={groups()} onClose={vi.fn()} onOpenThread={vi.fn()} /></div>);
-    fireEvent.touchStart(screen.getByRole('dialog', { name: 'Shelf' }), { touches: [{ clientX: 10, clientY: 10 }] });
-    fireEvent.touchEnd(screen.getByRole('dialog', { name: 'Shelf' }), { changedTouches: [{ clientX: -80, clientY: 10 }] });
-    expect(reached).not.toHaveBeenCalled();
   });
 });

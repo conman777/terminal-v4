@@ -116,4 +116,25 @@ describe('LoginPage', () => {
     expect(screen.getByLabelText('Password')).toHaveAccessibleDescription(alert.textContent);
     expect(login).not.toHaveBeenCalled();
   });
+
+  it('auto-enters local-testing mode from ?user= query param and remembers the user', async () => {
+    const previousFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ mode: 'local-testing' }) }));
+    window.history.replaceState({}, '', '/?user=conor');
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    login.mockResolvedValue({ id: 'local-testing-1', username: 'conor' });
+    try {
+      render(<LoginPage />);
+      await waitFor(() => {
+        expect(login).toHaveBeenCalledWith('conor', undefined, 'local-testing');
+      });
+      expect(window.localStorage.getItem('v4:lastLocalTestingUser')).toBe('conor');
+      expect(window.location.search).toBe('');
+    } finally {
+      globalThis.fetch = previousFetch;
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+    }
+  });
 });

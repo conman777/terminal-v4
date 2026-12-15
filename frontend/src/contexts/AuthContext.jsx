@@ -203,6 +203,7 @@ export function AuthProvider({ children }) {
       notice = 'Signed out on this device, but server cleanup could not be confirmed. Sign back in to check.';
     } finally {
       if (isAuthScopeCurrent(scope)) {
+        try { window.sessionStorage.setItem('v4:signedOutExplicitly', '1'); } catch { /* ignore */ }
         clearTokens(true);
         if (liveRef.current) { setUserState(null); setLoading(false); setCleanupNotice(notice); }
         setAuthInitializing(false);

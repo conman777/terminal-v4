@@ -276,3 +276,18 @@ export async function selectMobileDrawerView(page: Page, label: string): Promise
     }
   }, label);
 }
+
+export async function chooseThemeInSettings(page: Page, mode: 'Light' | 'Dark'): Promise<void> {
+  const menu = page.getByRole('button', { name: 'Menu', exact: true });
+  if (await menu.isVisible()) {
+    await menu.click();
+    await page.getByRole('dialog', { name: 'Mobile menu', exact: true }).getByRole('button', { name: 'Settings', exact: true }).click();
+  } else {
+    await page.locator('.pro-sidebar-rail').getByRole('button', { name: 'Settings', exact: true }).click();
+  }
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
+  await settings.getByRole('button', { name: 'Interface', exact: true }).click();
+  await settings.getByRole('group', { name: 'Light or dark', exact: true }).getByRole('button', { name: mode, exact: true }).click();
+  await settings.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(settings).toBeHidden();
+}

@@ -34,7 +34,7 @@ for (const width of [320, 390]) {
     const title = page.getByRole('button', { name: 'Show full thread title: Terminal fixture conversation', exact: true });
     const headerControls = [page.getByRole('button', { name: 'Menu', exact: true }), title,
       page.getByRole('button', { name: 'Show thread terminal', exact: true }),
-      page.getByRole('button', { name: 'Files', exact: true }), page.getByRole('button', { name: 'Git', exact: true }),
+      page.getByRole('button', { name: 'Preview', exact: true }), page.getByRole('button', { name: 'Git', exact: true }),
       page.getByRole('button', { name: 'More actions', exact: true })];
     for (const control of headerControls) {
       const bounds = await control.boundingBox();

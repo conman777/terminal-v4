@@ -1628,6 +1628,23 @@ describe('TerminalSessionContext', () => {
     } finally { log.mockRestore(); }
   });
 
+  it('accepts the fixed settlement fingerprint the server gives Claude and Codex threads', async () => {
+    const originalFetch = apiFetch.getMockImplementation();
+    let settled = false;
+    apiFetch.mockImplementation(async (url, options = {}) => {
+      if (url === '/api/structured/sessions?view=inventory') return { ok: true, json: async () => [structuredSnapshot({ provider: 'codex', status: 'idle', threadLifecycle: { supported: true, snoozed: false, settlementSupported: true, settled, canSettle: !settled, requiresAttention: false } })] };
+      if (url === '/api/structured/sessions/ss-structured/thread' && options.method === 'PATCH') {
+        settled = true;
+        return { ok: true, json: async () => ({ threadLifecycleVersion: 1, threadSettlementVersion: 1, thread: { settlement: { afterSeq: 743, queueFingerprint: 'non-v4' } } }) };
+      }
+      return originalFetch(url, options);
+    });
+    const { result } = renderHook(() => useTerminalSession(), { wrapper: ({ children }) => <TerminalSessionProvider>{children}</TerminalSessionProvider> });
+    await waitFor(() => expect(result.current.sessions.some(session => session.id === 'ss-structured')).toBe(true));
+    await act(async () => { await result.current.updateThreadMetadata('ss-structured', { settled: true }); });
+    expect(result.current.sessions.find(session => session.id === 'ss-structured').threadLifecycle.settled).toBe(true);
+  });
+
   it('refreshes the authoritative settlement after a thread rename', async () => {
     const originalFetch = apiFetch.getMockImplementation();
     const lifecycle = { supported: true, snoozed: false, settlementSupported: true, settled: true, canSettle: false, requiresAttention: false };

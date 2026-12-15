@@ -1,7 +1,7 @@
-import { fireEvent, screen } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 
-// Workspace apps (Browser, Files, Preview, Ideas) live in the sidebar footer menu.
+// Workspace apps (Browser, Files, Preview, Ideas, ...) are buttons on the sidebar's icon rail.
 export async function openSidebarApp(name) {
-  fireEvent.click(await screen.findByRole('button', { name: 'Workspace apps' }));
-  return screen.getByRole('menuitem', { name });
+  const rail = await screen.findByRole('button', { name: /^(Hide|Show) threads$/ }).then(toggle => toggle.closest('.pro-sidebar-rail'));
+  return within(rail).getByRole('button', { name });
 }

@@ -8,17 +8,9 @@ import { jumpToThread } from '../utils/threadJump';
 import { resetAppCardPreferences } from '../utils/appCardPreferences';
 import { homeDeviceName } from '../utils/appCards';
 
-const toggleTheme = vi.fn();
 const downloadProjectArchiveMock = vi.fn();
 const apiFetch = vi.fn();
 vi.mock('../utils/api', () => ({ apiFetch: (...args) => apiFetch(...args) }));
-
-vi.mock('../contexts/ThemeContext', () => ({
-  useTheme: () => ({
-    theme: 'dark',
-    toggleTheme
-  })
-}));
 
 vi.mock('../utils/projectArchiveDownload', () => ({
   downloadProjectArchive: (...args) => downloadProjectArchiveMock(...args)
@@ -63,10 +55,7 @@ function buildSession(id, title, overrides = {}) {
 
 const historyCalls = () => apiFetch.mock.calls.filter(([url]) => String(url).startsWith('/api/workspace/history'));
 
-function openApps() {
-  fireEvent.click(screen.getByRole('button', { name: 'Workspace apps' }));
-  return screen.getByRole('menu', { name: 'Workspace apps' });
-}
+const railLabels = rail => [...rail.querySelectorAll('button[aria-label]')].map(node => node.getAttribute('aria-label'));
 
 function openProjects() {
   fireEvent.click(screen.getByRole('button', { name: 'Filter threads by project' }));
@@ -165,7 +154,7 @@ describe('ThreadsSidebar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Working (2)' }));
     expect(screen.getByRole('button', { name: 'Select Current work' })).toBeVisible();
   });
-  it('moves wrapped-up threads onto the Shelf and keeps everything else in the list', () => {
+  it('moves wrapped-up threads into Done and keeps everything else in Active', () => {
     const lifecycle = { supported: true, settlementSupported: true, settled: true, requiresAttention: false, snoozed: false };
     const done = buildSession('ss-done', 'Finished work', { runtime: 'claude', status: 'completed', threadLifecycle: lifecycle });
     const pending = buildSession('ss-pending', 'Needs a response', { runtime: 'claude', status: 'completed', threadLifecycle: { ...lifecycle, requiresAttention: true } });
@@ -174,13 +163,28 @@ describe('ThreadsSidebar', () => {
     expect(screen.queryByRole('button', { name: 'Select Finished work' })).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Settled threads' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Select Needs a response' })).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Shelf, 1 thread' })).toBeVisible();
+    expect(screen.getByRole('tab', { name: /^Done,/ }).getAttribute('aria-label')).toBe('Done, 1 thread');
     const awakened = { ...done, threadLifecycle: { ...lifecycle, settled: false } };
     view.rerender(<ThreadsSidebar {...props} sessionsGroupedByProject={[{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [awakened, pending] }]} />);
-    expect(screen.queryByRole('button', { name: /^Shelf,/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^Done,/ }).getAttribute('aria-label')).toBe('Done, 0 threads');
     expect(screen.getByRole('button', { name: 'Select Finished work' })).toBeVisible();
   });
-  it('auto-expands Settled when the active thread settles and preserves focus', () => {
+  it('removes an app card whose only thread is wrapped up, moving that thread to Done first', async () => {
+    const lifecycle = { supported: true, settlementSupported: true, settled: true, requiresAttention: false, snoozed: false };
+    const done = buildSession('ss-done', 'Finished work', { runtime: 'claude', status: 'completed', threadLifecycle: lifecycle });
+    const props = buildProps({
+      activeSessionId: null, sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [done] }],
+      pinnedSessions: [], archivedSessions: [], onArchiveSession: vi.fn().mockResolvedValue(true),
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<ThreadsSidebar {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: /^Customize / }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Remove .* from sidebar$/ })); });
+    expect([confirm.mock.calls.length, props.onArchiveSession.mock.calls, props.onCloseProject.mock.calls]).toEqual([1, [['ss-done']], [['C:\\repo', []]]]);
+    confirm.mockRestore();
+  });
+
+  it('keeps keyboard focus in the list when the open thread is wrapped up and leaves Active', () => {
     const lifecycle = { supported: true, settlementSupported: true, settled: false, canSettle: true, requiresAttention: false, snoozed: false };
     const session = buildSession('ss-focus', 'Focused work', { runtime: 'v4', status: 'completed', threadLifecycle: lifecycle });
     const group = current => [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [current] }];
@@ -188,9 +192,7 @@ describe('ThreadsSidebar', () => {
     const view = render(<ThreadsSidebar {...props} />);
     screen.getByRole('button', { name: 'Select Focused work' }).focus();
     view.rerender(<ThreadsSidebar {...props} sessionsGroupedByProject={group({ ...session, threadLifecycle: { ...lifecycle, settled: true } })} />);
-    expect(screen.getByRole('button', { name: 'Select Focused work' })).toHaveFocus();
-    view.rerender(<ThreadsSidebar {...props} sessionsGroupedByProject={group(session)} />);
-    expect(screen.getByRole('button', { name: 'Select Focused work' })).toHaveFocus();
+    expect([screen.queryByRole('button', { name: 'Select Focused work' }), document.activeElement]).toEqual([null, screen.getByRole('button', { name: 'Project', exact: true })]);
   });
   it('returns cached settled threads to the main list when inventory is unavailable', () => {
     const lifecycle = { supported: true, settlementSupported: true, settled: true, requiresAttention: false, snoozed: false };
@@ -199,38 +201,31 @@ describe('ThreadsSidebar', () => {
     expect(screen.queryByRole('region', { name: 'Settled threads' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Select Stale work' })).toBeVisible();
   });
-  it('moves Back later threads onto the Shelf and returns attention threads to the main list', () => {
+  it('moves Back later threads into Later and returns attention threads to Active', () => {
     const snoozed = buildSession('ss-a', 'Snoozed work', { threadLifecycle: { supported: true, snoozed: true, requiresAttention: false, snoozedUntilMs: Date.now() + 7200000 } });
     const props = buildProps({ activeSessionId: null, sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [snoozed] }], pinnedSessions: [], archivedSessions: [] });
     const view = render(<ThreadsSidebar {...props} />);
     expect(screen.queryByRole('button', { name: 'Select Snoozed work' })).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Snoozed threads' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Shelf, 1 thread' })).toBeVisible();
+    expect(screen.getByRole('tab', { name: /^Later,/ }).getAttribute('aria-label')).toBe('Later, 1 thread');
     view.rerender(<ThreadsSidebar {...props} sessionsGroupedByProject={[{ ...props.sessionsGroupedByProject[0], sessions: [{ ...snoozed, threadLifecycle: { supported: true, snoozed: false, requiresAttention: true } }] }]} />);
     expect(screen.getByRole('button', { name: 'Select Snoozed work' })).toBeVisible();
-    expect(screen.queryByRole('button', { name: /^Shelf,/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^Later,/ }).getAttribute('aria-label')).toBe('Later, 0 threads');
   });
-  it('names the app on rows shown outside a card, and leaves that to the card heading inside one', () => {
+  it('names the app on rows shown outside a card, and leaves that to the card heading inside one', async () => {
     const snoozed = buildSession('ss-a', 'Snoozed work', { threadLifecycle: { supported: true, snoozed: true, requiresAttention: false, snoozedUntilMs: Date.now() + 7200000 } });
-    const props = buildProps({ activeSessionId: 'ss-a', sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [snoozed, buildSession('plain', 'Plain work')] }], pinnedSessions: [], archivedSessions: [] });
+    const props = buildProps({ activeSessionId: null, sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [snoozed, buildSession('plain', 'Plain work')] }], pinnedSessions: [], archivedSessions: [] });
     render(<ThreadsSidebar {...props} />);
-    const shelfRow = screen.getByRole('region', { name: 'Open thread on the Shelf' }).querySelector('.threads-card-foot');
+    await userEvent.type(screen.getByRole('textbox', { name: 'Search threads' }), 'work');
+    const shelfRow = screen.getByRole('region', { name: 'In Later and Done' }).querySelector('.threads-card-foot');
     const cardRow = document.querySelector('.app-card .threads-card-foot');
     expect([shelfRow.querySelector('.threads-card-project').textContent, shelfRow.querySelector('.app-machine'), cardRow.querySelector('.threads-card-project'), cardRow.querySelector('.app-machine').textContent]).toEqual(['Project', null, null, homeDeviceName()]);
-  });
-  it('preserves keyboard focus when a snoozed thread wakes', () => {
-    const session = buildSession('ss-a', 'Snoozed work', { threadLifecycle: { supported: true, snoozed: true, requiresAttention: false } });
-    const props = buildProps({ activeSessionId: session.id, sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [session] }], pinnedSessions: [], archivedSessions: [] });
-    const view = render(<ThreadsSidebar {...props} />);
-    screen.getByRole('button', { name: 'Select Snoozed work' }).focus();
-    view.rerender(<ThreadsSidebar {...props} sessionsGroupedByProject={[{ ...props.sessionsGroupedByProject[0], sessions: [{ ...session, threadLifecycle: { supported: true, snoozed: false, requiresAttention: true } }] }]} />);
-    expect(screen.getByRole('button', { name: 'Select Snoozed work' })).toHaveFocus();
   });
   it('does not wake a snoozed running thread merely because it has unread output', () => {
     const session = buildSession('ss-a', 'Snoozed work', { threadLifecycle: { supported: true, snoozed: true, requiresAttention: false, snoozedUntilMs: Date.now() + 7200000 } });
     render(<ThreadsSidebar {...buildProps({ activeSessionId: null, sessionsGroupedByProject: [{ projectName: 'Project', projectPath: 'C:\\repo', sessions: [session] }], pinnedSessions: [], archivedSessions: [], sessionActivity: { 'ss-a': { isBusy: true, needsAttention: true } } })} />);
     expect(screen.queryByRole('button', { name: 'Select Snoozed work' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Shelf, 1 thread' })).toBeVisible();
+    expect(screen.getByRole('tab', { name: /^Later,/ }).getAttribute('aria-label')).toBe('Later, 1 thread');
   });
   it('does not present a failed session inventory as an empty thread list', () => {
     const props = buildProps({ sessionsGroupedByProject: [], pinnedSessions: [], archivedSessions: [], sessionLoadError: true });
@@ -272,39 +267,38 @@ describe('ThreadsSidebar', () => {
     const toolbar = document.querySelector('.pro-sidebar-toolbar');
     const flat = {
       rows: toolbar.querySelectorAll('.pro-sidebar-toolbar-row').length,
-      toolbar: ['Search threads', 'Filter threads by project', 'New thread'].map(name => toolbar.contains(screen.getByRole(name === 'Search threads' ? 'textbox' : 'button', { name, exact: true }))),
+      toolbar: [screen.getByRole('textbox', { name: 'Search threads' }), screen.getByRole('button', { name: 'Filter threads by project' })].map(node => toolbar.contains(node)),
+      newThreadInRail: document.querySelector('.pro-sidebar-rail').contains(screen.getByRole('button', { name: 'New thread', exact: true })),
       folders: document.querySelectorAll('.threads-project-group').length,
       titles: [...document.querySelectorAll('.threads-recent .threads-session-topic')].map(node => node.textContent),
     };
     view.unmount();
-    expect(flat).toEqual({ rows: 1, toolbar: [true, true, true], folders: 0, titles: ['Implement feature', 'Fix layout'] });
+    expect(flat).toEqual({ rows: 1, toolbar: [true, true], newThreadInRail: true, folders: 0, titles: ['Implement feature', 'Fix layout'] });
   });
 
   it('renders one collapsible card per app with pinned threads on top', () => {
     const onCreateSession = vi.fn();
     render(<ThreadsSidebar {...buildProps({ onCreateSession })} />);
-    const cards = [...document.querySelectorAll('.threads-card-list > .threads-recent .app-card')];
+    const cards = [...document.querySelectorAll('.threads-card-list .threads-recent .app-card')];
     expect(cards.map(card => [card.getAttribute('aria-label'), [...card.querySelectorAll('.threads-session-topic')].map(node => node.textContent)])).toEqual([['terminal v4', ['Pinned work', 'Implement feature', 'Fix layout']]]);
     expect(document.querySelector('.threads-pinned')).toBeNull();
     const groupToggle = screen.getByRole('button', { name: 'terminal v4', exact: true });
     expect(groupToggle).toHaveAttribute('aria-expanded', 'true');
     fireEvent.click(groupToggle);
     expect(groupToggle).toHaveAttribute('aria-expanded', 'false');
-    expect(document.querySelectorAll('.threads-card-list > .threads-recent .threads-card')).toHaveLength(0);
+    expect(document.querySelectorAll('.threads-card-list .threads-recent .threads-card')).toHaveLength(0);
     expect(screen.getByRole('img', { name: '3 threads' })).toBeInTheDocument();
     fireEvent.click(groupToggle);
-    expect(document.querySelectorAll('.threads-card-list > .threads-recent .threads-card')).toHaveLength(3);
+    expect(document.querySelectorAll('.threads-card-list .threads-recent .threads-card')).toHaveLength(3);
     fireEvent.click(screen.getByRole('button', { name: 'Start thread in terminal v4' }));
     expect(onCreateSession).toHaveBeenCalledWith('C:\\repo');
   });
 
-  it('keeps settings, project tools and apps in one footer icon row, with knowledge inside project tools', async () => {
-    render(<ThreadsSidebar {...buildProps({ onToggleBrowser: vi.fn() })} />);
-    const footer = screen.getByRole('button', { name: 'Settings' }).closest('footer');
-    expect(['Project tools', 'Workspace apps', 'More options'].map(name => footer.contains(screen.getByLabelText(name)))).toEqual([true, true, true]);
+  it('keeps every app, project tools and account action in the rail, with knowledge inside project tools', () => {
+    render(<ThreadsSidebar {...buildProps({ onToggleBrowser: vi.fn(), onCreateTerminal: vi.fn() })} />);
+    const rail = document.querySelector('.pro-sidebar-rail');
+    expect(railLabels(rail)).toEqual(['Terminal v4 home', 'Hide threads', 'New thread', 'New terminal', 'Browser', 'Files', 'Preview', 'Ideas', 'Project tools', 'Settings', 'Logout']);
     expect(screen.queryByLabelText('Workspace knowledge')).not.toBeInTheDocument();
-    const apps = openApps();
-    expect([...apps.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['Browser', 'Files', 'Preview', 'Ideas']);
   });
 
   it('passes current conversation context and insertion actions from sidebar project tools', async () => {
@@ -363,21 +357,18 @@ describe('ThreadsSidebar', () => {
     expect(onCreateSession).not.toHaveBeenCalled();
   });
 
-  it('opens each workspace app from the apps menu and closes the menu', async () => {
+  it('opens each workspace app from its rail button', () => {
     const onOpenIdeas = vi.fn();
     const onToggleFileManager = vi.fn();
     const onTogglePreview = vi.fn();
     render(<ThreadsSidebar {...buildProps({ onOpenIdeas, onToggleFileManager, onTogglePreview })} />);
-    for (const name of ['Ideas', 'Files', 'Preview']) {
-      fireEvent.click(openApps().querySelector(`[aria-label="${name}"]`));
-      expect(screen.queryByRole('menu', { name: 'Workspace apps' })).not.toBeInTheDocument();
-    }
+    for (const name of ['Ideas', 'Files', 'Preview']) fireEvent.click(screen.getByRole('button', { name }));
     expect([onOpenIdeas, onToggleFileManager, onTogglePreview].map(fn => fn.mock.calls.length)).toEqual([1, 1, 1]);
   });
 
-  it('leaves Ideas out of the apps menu until a project thread can host it', () => {
+  it('keeps Ideas disabled in the rail until a project thread can host it', () => {
     render(<ThreadsSidebar {...buildProps({ onOpenIdeas: undefined })} />);
-    expect([...openApps().querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).not.toContain('Ideas');
+    expect(screen.getByRole('button', { name: 'Ideas' })).toBeDisabled();
   });
 
   it('offers Add project inside the project filter', () => {
@@ -400,36 +391,34 @@ describe('ThreadsSidebar', () => {
   it('keeps New terminal available before a workspace has been selected', () => {
     const onCreateTerminal = vi.fn();
     render(<ThreadsSidebar {...buildProps({ workspacePath: '', projects: [], sessionsGroupedByProject: [], pinnedSessions: [], archivedSessions: [], onCreateTerminal })} />);
-    fireEvent.click(screen.getByLabelText('More options'));
     const terminal = screen.getByRole('button', { name: 'New terminal', exact: true });
-    expect(terminal.closest('.pro-sidebar-footer')).not.toBeNull();
+    expect(terminal.closest('.pro-sidebar-rail')).not.toBeNull();
     fireEvent.click(terminal);
     expect(onCreateTerminal).toHaveBeenCalledTimes(1);
   });
 
-  it('renders settings button', () => {
+  it('renders settings and sign out in the rail, leaving light and dark to Settings', () => {
     render(<ThreadsSidebar {...buildProps()} />);
-
-    expect(screen.getByRole('button', { name: 'Settings' })).toBeInTheDocument();
-    fireEvent.click(screen.getByLabelText('More options'));
-    expect(screen.getByRole('button', { name: 'Toggle Theme' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Logout' })).toBeInTheDocument();
+    const rail = document.querySelector('.pro-sidebar-rail');
+    expect([...['Settings', 'Logout'].map(name => rail.contains(screen.getByRole('button', { name }))), screen.queryByRole('button', { name: 'Toggle Theme' })]).toEqual([true, true, null]);
   });
 
-  it('labels every workspace app and keeps account actions in the footer', async () => {
+  it('titles the open panel Threads, with no header or footer controls of its own', () => {
     render(<ThreadsSidebar {...buildProps()} />);
-    const apps = openApps();
-    expect(['Files', 'Preview', 'Ideas'].every(name => apps.textContent.includes(name))).toBe(true);
-    expect(screen.getByRole('button', { name: 'Settings' }).closest('footer')).toBeInTheDocument();
-    expect(document.querySelector('.pro-sidebar-rail')).not.toBeInTheDocument();
+    const panel = document.querySelector('.threads-fold');
+    expect({
+      heading: screen.getByRole('heading', { name: 'Threads' }).closest('.threads-fold') === panel,
+      footer: panel.querySelector('footer'),
+      buttonsOutsideRail: ['Minimize sidebar', 'Settings', 'New thread', 'More options'].filter(name => screen.queryAllByLabelText(name).some(node => !node.closest('.pro-sidebar-rail'))),
+    }).toEqual({ heading: true, footer: null, buttonsOutsideRail: [] });
   });
 
-  it('minimizes the expanded sidebar from the panel header', () => {
+  it('hides the threads panel from the rail toggle, which shows it is open', () => {
     const onToggle = vi.fn();
     render(<ThreadsSidebar {...buildProps({ onToggle })} />);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Minimize sidebar' }));
-
+    const toggle = screen.getByRole('button', { name: 'Hide threads' });
+    expect([toggle.getAttribute('aria-expanded'), toggle.classList.contains('active')]).toEqual(['true', true]);
+    fireEvent.click(toggle);
     expect(onToggle).toHaveBeenCalledTimes(1);
   });
 
@@ -439,27 +428,16 @@ describe('ThreadsSidebar', () => {
     expect(screen.getByRole('button', { name: 'Show threads' })).toBeInTheDocument();
   });
 
-  it('keeps archived threads off the list and on the Shelf, where Archived folds with Enter and Space', async () => {
+  it('keeps archived threads out of Active and in Done, reachable from the keyboard', async () => {
     const user = userEvent.setup();
     const props = buildProps({ activeSessionId: null });
     render(<ThreadsSidebar {...props} />);
     expect(screen.queryByRole('button', { name: 'Select Archived work' })).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Shelf, 1 thread' }));
-    const disclosure = screen.getByRole('button', { name: 'Archived (1)' });
-    expect(disclosure).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByRole('button', { name: 'Open Archived work' })).not.toBeInTheDocument();
-    disclosure.focus();
-    await user.keyboard('{Enter}');
-    expect(disclosure).toHaveAttribute('aria-expanded', 'true');
+    screen.getByRole('tab', { name: /^Active,/ }).focus();
+    await user.keyboard('{End}');
+    expect(screen.getByRole('tab', { name: /^Done,/ })).toHaveAttribute('aria-selected', 'true');
     await user.click(screen.getByRole('button', { name: 'Open Archived work' }));
-    expect(props.onSelectSession.mock.calls).toEqual([['session-4']]);
-    expect(screen.queryByRole('region', { name: 'Shelf' })).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Shelf, 1 thread' }));
-    const again = screen.getByRole('button', { name: 'Archived (1)' });
-    again.focus();
-    await user.keyboard(' ');
-    expect(again).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByRole('button', { name: 'Open Archived work' })).not.toBeInTheDocument();
+    expect([props.onSelectSession.mock.calls, screen.getByRole('button', { name: 'Restore Archived work' }).tagName]).toEqual([[['session-4']], 'BUTTON']);
   });
 
   it('keeps named collapsed controls reachable by Tab and activates them with Enter', async () => {
@@ -473,12 +451,11 @@ describe('ThreadsSidebar', () => {
       ['Terminal v4 home', props.onOpenWorkspaceStart],
       ['Show threads', props.onToggle],
       ['New thread', props.onOpenWorkspaceStart],
+      ['Browser', props.onToggleBrowser],
       ['Files', props.onToggleFileManager],
       ['Preview', props.onTogglePreview],
       ['Ideas', props.onOpenIdeas],
-      ['Browser', props.onToggleBrowser],
       ['Project tools', null],
-      ['Toggle Theme', toggleTheme],
       ['Settings', props.onOpenSettings],
       ['Logout', props.logout],
     ];
@@ -775,10 +752,10 @@ describe('ThreadsSidebar', () => {
     expect(props.onCreateSession).toHaveBeenCalledWith('C:\\repo');
   });
 
-  it('lists threads before the footer tools', () => {
+  it('puts the rail before the threads list, so the list is the last stop when tabbing', () => {
     render(<ThreadsSidebar {...buildProps()} />);
     const list = document.querySelector('.threads-card-list');
-    expect(list.compareDocumentPosition(screen.getByRole('button', { name: 'Workspace apps' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.querySelector('.pro-sidebar-rail').compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('renders pinned section when pinned sessions exist', () => {

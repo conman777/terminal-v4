@@ -1,7 +1,7 @@
 .pro-sidebar.threads-sidebar {
   display: flex;
   flex-direction: column;
-  width: 250px;
+  width: 298px;
   min-width: 0;
   height: 100%;
   min-height: 0;
@@ -15,7 +15,7 @@
   font: 14px var(--font-ui);
 }
 
-.pro-sidebar.threads-sidebar.collapsed { width: 48px; min-width: 48px; }
+.pro-sidebar.threads-sidebar.collapsed { width: 40px; min-width: 40px; }
 .pro-sidebar.threads-sidebar :is(button, input, summary) { font-family: var(--font-ui); }
 .pro-sidebar.threads-sidebar :is(button, summary) { cursor: pointer; }
 .pro-sidebar.threads-sidebar :is(button, summary):focus-visible,
@@ -329,12 +329,12 @@
 .pro-sidebar.threads-sidebar .pro-sidebar-server { display: flex; min-width: 0; max-width: 120px; }
 
 aside.pro-sidebar.threads-sidebar.collapsed .pro-sidebar-rail { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: flex-start; gap: 4px; min-height: 0; overflow-y: auto; padding: 8px 4px; border: 0; background: transparent; }
-.pro-sidebar.threads-sidebar .pro-sidebar-rail :is(.pro-rail-brand, .pro-rail-item) { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; box-sizing: border-box; width: 36px; min-width: 36px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text-secondary); box-shadow: none; transform: none; }
+.pro-sidebar.threads-sidebar .pro-sidebar-rail :is(.pro-rail-brand, .pro-rail-item) { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; box-sizing: border-box; width: 32px; min-width: 32px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text-secondary); box-shadow: none; transform: none; }
 .pro-sidebar.threads-sidebar .pro-rail-brand-text { font: 500 12px var(--font-ui); letter-spacing: 0; }
 .pro-sidebar.threads-sidebar .pro-sidebar-rail :is(.pro-rail-brand, .pro-rail-item):hover { background: var(--bg-hover); color: var(--text-primary); transform: none; }
 .pro-sidebar.threads-sidebar .pro-sidebar-rail .pro-rail-item.active { border-color: var(--border-default); background: var(--bg-hover); color: var(--text-primary); }
 .pro-sidebar.threads-sidebar .pro-rail-spacer { flex: 1; min-height: 8px; }
-.pro-sidebar.threads-sidebar .pro-sidebar-rail .workspace-tools-button-icon-only { width: 36px; height: 32px; border-radius: 6px; }
+.pro-sidebar.threads-sidebar .pro-sidebar-rail .workspace-tools-button-icon-only { width: 32px; height: 32px; border-radius: 6px; }
 
 @keyframes threads-working { to { transform: rotate(360deg); } }
 @media (pointer: coarse), (max-width: 768px) {
@@ -343,9 +343,9 @@ aside.pro-sidebar.threads-sidebar.collapsed .pro-sidebar-rail { display: flex; f
   .pro-sidebar.threads-sidebar .threads-project-row-actions { opacity: 1; }
   .pro-sidebar.threads-sidebar .threads-card .threads-action-btn { position: static; width: 44px; height: 44px; opacity: 1; background: transparent; }
   .pro-sidebar.threads-sidebar :is(.pro-sidebar-search input, .threads-session-edit) { min-height: 42px; font-size: 16px; }
-  .pro-sidebar.threads-sidebar.collapsed { width: 48px; min-width: 48px; }
+  .pro-sidebar.threads-sidebar.collapsed { width: 40px; min-width: 40px; }
   aside.pro-sidebar.threads-sidebar.collapsed .pro-sidebar-rail { padding: 4px 2px; gap: 4px; }
-  .pro-sidebar.threads-sidebar .pro-sidebar-rail :is(.pro-rail-brand, .pro-rail-item) { width: 44px; min-width: 44px; height: 44px; }
+  .pro-sidebar.threads-sidebar .pro-sidebar-rail :is(.pro-rail-brand, .pro-rail-item, .workspace-tools-button-icon-only) { width: 36px; min-width: 36px; height: 44px; }
   .threads-session-menu button { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -378,3 +378,48 @@ aside.pro-sidebar.threads-sidebar.collapsed .pro-sidebar-rail { display: flex; f
 .pro-sidebar.threads-sidebar .threads-empty-start-button:hover { background: var(--accent-fill-hover, var(--accent-fill, var(--accent-primary))); }
 .pro-sidebar.threads-sidebar .threads-empty-start-button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
 
+
+
+/* Fixed rail: the icon rail never moves; the threads panel sits beside it and slides under it to close. */
+.environment-workspace aside.pro-sidebar.threads-sidebar.has-fixed-rail,
+aside.pro-sidebar.threads-sidebar.has-fixed-rail { flex-direction: row; border-right: 0; }
+.environment-workspace aside.pro-sidebar.threads-sidebar.has-fixed-rail .pro-sidebar-rail,
+aside.pro-sidebar.threads-sidebar.has-fixed-rail .pro-sidebar-rail {
+  order: 0; position: relative; z-index: 2; display: flex; flex: 0 0 40px; flex-direction: column; align-items: center; justify-content: flex-start; gap: 4px;
+  box-sizing: border-box; width: 40px; min-width: 40px; min-height: 0; overflow-y: auto; scrollbar-width: none; padding: 8px 0; border: 0;
+  background: var(--sidebar-bg, var(--bg-surface)); box-shadow: inset -1px 0 0 var(--border-subtle);
+}
+.environment-workspace aside.pro-sidebar.threads-sidebar.has-fixed-rail .pro-sidebar-rail > :is(.pro-rail-brand, .pro-rail-item) { display: inline-flex; }
+.environment-workspace aside.pro-sidebar.threads-sidebar.has-fixed-rail .pro-sidebar-rail > .pro-rail-spacer { display: block; }
+.pro-sidebar.threads-sidebar .threads-fold { position: relative; z-index: 1; display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; box-sizing: border-box; border-right: 1px solid var(--border-subtle); }
+.pro-sidebar.threads-sidebar .threads-fold-inner { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
+.pro-sidebar.threads-sidebar .pro-sidebar-title { margin: 0; overflow: hidden; color: var(--text-primary); font: 600 14px var(--font-ui); letter-spacing: -.01em; text-overflow: ellipsis; white-space: nowrap; }
+/* While the edge moves, the panel shrinks with it beside the rail: search, tabs and thread rows narrow and shorten their
+   text instead of being covered or sliding under the rail. */
+.workspace-panel.is-morphing .pro-sidebar.threads-sidebar .threads-fold-inner { min-width: 0; }
+
+/* Narrowing in stages. As the threads panel gets narrower (by dragging, the rail toggle, or just being left narrow) the
+   least important details go first, so what stays always looks deliberate rather than squeezed. Widths are of the panel
+   beside the 40px rail: below ~250 row footers and tab counts go, below ~200 search becomes an icon, tabs tighten, badges
+   become dots and times and card buttons go, below ~160 rows keep icon and title and project cards keep their tile; the last stretch fades. */
+.pro-sidebar.threads-sidebar .threads-fold { container: threads-fold / inline-size; }
+@container threads-fold (max-width: 199px) {
+  .pro-sidebar.threads-sidebar .threads-card-foot, .pro-sidebar.threads-sidebar .thread-tab .rolling-count, .pro-sidebar.threads-sidebar .thread-tab-due { display: none; }
+}
+@container threads-fold (max-width: 151px) {
+  .pro-sidebar.threads-sidebar .threads-session-indicator > span[aria-hidden="true"] { display: none; }
+  .pro-sidebar.threads-sidebar .threads-session-indicator { min-width: 0; padding: 0 2px; }
+  .pro-sidebar.threads-sidebar .thread-tab { padding: 3px 2px; font-size: 11px; }
+  .pro-sidebar.threads-sidebar .threads-session-time, .pro-sidebar.threads-sidebar .app-card-actions, .pro-sidebar.threads-sidebar .app-counters { display: none; }
+  .pro-sidebar.threads-sidebar .pro-sidebar-search { position: relative; flex: 0 0 auto; width: 30px; padding: 0; justify-content: center; cursor: text; }
+  .pro-sidebar.threads-sidebar .pro-sidebar-search input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: text; }
+  .pro-sidebar.threads-sidebar .pro-sidebar-search:is(:focus-within, :has(input:not(:placeholder-shown))) { flex: 1 1 auto; width: auto; padding: 0 8px; justify-content: flex-start; }
+  .pro-sidebar.threads-sidebar .pro-sidebar-search:is(:focus-within, :has(input:not(:placeholder-shown))) input { position: static; opacity: 1; }
+}
+@container threads-fold (max-width: 111px) {
+  .pro-sidebar.threads-sidebar .thread-tabs { display: none; }
+  .pro-sidebar.threads-sidebar .app-card-name, .pro-sidebar.threads-sidebar .app-card-count { display: none; }
+  .pro-sidebar.threads-sidebar .threads-session-indicator, .pro-sidebar.threads-sidebar .threads-session-more { display: none; }
+}
+/* The final stretch to the rail fades out (and back in when opening), tied to where the edge is. */
+.workspace-panel.is-morphing .pro-sidebar.threads-sidebar .threads-fold-inner { opacity: var(--workspace-panel-reveal, 1); }

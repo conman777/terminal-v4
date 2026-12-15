@@ -250,14 +250,12 @@ test('start image originals stay with the authenticated account', async ({ page 
   await start.getByRole('button', { name: 'Add image', exact: true }).click();
   await (await picker).setFiles({ name: 'owner-only.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQNI0GAAD8AKKX/vJMAAAAAElFTkSuQmCC', 'base64') });
   await expect(start.getByText('owner-only.png')).toBeVisible();
-  await page.locator('.pro-sidebar-footer').getByLabel('More options', { exact: true }).click();
   await page.getByRole('button', { name: 'Logout', exact: true }).click();
   await page.getByLabel('Username', { exact: true }).fill(`${username}-other`);
   await page.getByRole('button', { name: 'Open workspace', exact: true }).click();
   start = page.getByRole('region', { name: 'Workspace start' });
   await expect(start.getByText('owner-only.png')).toHaveCount(0);
   await expect(start.getByRole('textbox', { name: 'Command composer' })).not.toHaveValue('Owner-only draft');
-  await page.locator('.pro-sidebar-footer').getByLabel('More options', { exact: true }).click();
   await page.getByRole('button', { name: 'Logout', exact: true }).click();
   await page.getByLabel('Username', { exact: true }).fill(username);
   await page.getByRole('button', { name: 'Open workspace', exact: true }).click();
@@ -293,7 +291,6 @@ test('an account switch fences a delayed image start and retains the original re
   await expect(start.getByText('private.png')).toBeVisible();
   await start.getByRole('button', { name: 'Start task' }).click();
   await expect.poll(() => started).toBe(true);
-  await page.locator('.pro-sidebar-footer').getByLabel('More options', { exact: true }).click();
   await page.getByRole('button', { name: 'Logout', exact: true }).click();
   await page.getByLabel('Username', { exact: true }).fill(`${username}-other`);
   await page.getByRole('button', { name: 'Open workspace', exact: true }).click();
@@ -301,7 +298,6 @@ test('an account switch fences a delayed image start and retains the original re
   start = page.getByRole('region', { name: 'Workspace start' });
   await expect(start.getByText('private.png')).toHaveCount(0);
   await expect(start.getByRole('textbox', { name: 'Command composer' })).not.toHaveValue('Private delayed image');
-  await page.locator('.pro-sidebar-footer').getByLabel('More options', { exact: true }).click();
   await page.getByRole('button', { name: 'Logout', exact: true }).click();
   await page.getByLabel('Username', { exact: true }).fill(username);
   await page.getByRole('button', { name: 'Open workspace', exact: true }).click();

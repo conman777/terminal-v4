@@ -150,9 +150,10 @@ describe('swiping a drawer thread row', () => {
     expect(props.onArchiveSession).toHaveBeenCalledTimes(1);
   });
 
-  it('unarchives an archived row on a swipe', async () => {
+  it('unarchives an archived search match on a swipe', async () => {
     const archived = thread('z', { archived: true });
-    const { props } = await mount([thread('a'), thread('b')], { archivedSessions: [archived], activeSessionId: 'z' });
+    const { props } = await mount([thread('a'), thread('b')], { archivedSessions: [archived] });
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search threads' }), { target: { value: 'z' } });
     const row = screen.getByRole('button', { name: 'Restore z' });
     drag(row, FAR_LEFT);
     await waitFor(() => expect(props.onUnarchiveSession).toHaveBeenCalledWith('z'));

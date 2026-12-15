@@ -109,6 +109,8 @@
 .app-customize-reset { min-height: 30px; border: 0; border-radius: 8px; background: transparent; color: var(--text-secondary); font: inherit; text-align: left; cursor: pointer; }
 .app-customize-reset:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
 .app-customize-reset:disabled { opacity: .45; cursor: default; }
+.app-customize-remove { border-top: 1px solid var(--border-subtle); border-radius: 0 0 8px 8px; color: var(--error); }
+.app-customize-reset.app-customize-remove:hover { color: var(--error); }
 @media (pointer: coarse) {
   .app-swatch, .app-glyph-choice { height: 40px; }
   .app-customize-reset { min-height: 44px; }
@@ -117,3 +119,6 @@
 .app-card-sidebar .threads-session-indicator.ready .threads-session-ready-dot { display: none; }
 .app-spacer { flex: 1 1 0; min-width: 0; }
 .mobile-drawer-modern.mobile-ui .app-card-drawer .thread-item-meta-modern { color: var(--text-muted); }
+
+/* A project heading swipes like a thread row (see SwipeableAppCardHeading); vertical scrolling stays with the list. */
+.app-card-swipe { position: relative; min-width: 0; touch-action: pan-y; }

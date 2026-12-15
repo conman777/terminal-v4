@@ -18,12 +18,10 @@ test('username-only testing reopens the same account and separates different nam
   await page.reload();
   await expect(page.getByRole('button',{name:'New thread',exact:true})).toBeVisible();
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('terminal_user') || 'null').id)).toBe(first.id);
-  await page.locator('.pro-sidebar-footer').getByLabel('More options', { exact: true }).click();
   await page.getByRole('button',{name:'Logout',exact:true}).click();
   await expect(page.getByRole('heading', {name:'Choose your username'})).toBeVisible();
   const reopened = await enter(username.toUpperCase());
   expect(reopened.id).toBe(first.id);
-  await page.locator('.pro-sidebar-footer').getByLabel('More options', { exact: true }).click();
   await page.getByRole('button',{name:'Logout',exact:true}).click();
   await expect(page.getByRole('heading', {name:'Choose your username'})).toBeVisible();
   const other = await enter(username+'-other');

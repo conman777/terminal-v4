@@ -55,6 +55,7 @@ export default defineConfig({
           if (id.includes('katex')) return 'vendor-katex';
           if (id.includes('react') || id.includes('scheduler')) return 'vendor-react';
           if (id.includes('@webcontainer') || id.includes('comlink')) return 'vendor-webcontainer';
+          if (id.includes('modern-screenshot')) return 'vendor-screenshot';
           return 'vendor-misc';
         }
       }

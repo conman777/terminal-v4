@@ -31,7 +31,6 @@ it.each([1440])('opens an empty Preview and its explicit terminal launcher at %i
     const start = await screen.findByRole('region', { name: 'Workspace start' });
     const composer = within(start).getByRole('textbox', { name: 'Command composer' });
     fireEvent.change(composer, { target: { value: 'Keep this unsent project prompt' } });
-    if (width <= 768) fireEvent.click(screen.getByRole('button', { name: 'Menu', exact: true }));
     fireEvent.click(width <= 768 ? await screen.findByRole('button', { name: 'Preview', exact: true }) : await openSidebarApp('Preview'));
     const openTerminal = await screen.findByRole('button', { name: 'Open terminal', exact: true });
     expect(view.container.querySelector('.browser-terminal-section')).toBeNull();

@@ -116,6 +116,7 @@ export function SettingsModal({
   onDesktopTerminalInputChange,
   onOpenApiSettings,
   onOpenProcessManager,
+  onOpenBookmarks,
   onOpenSystemResources,
   onLaunchProviderTerminal,
   showTabStatusLabels,
@@ -555,6 +556,23 @@ export function SettingsModal({
                   <small>{webglGuardReason || 'Use WebGL for GPU acceleration; switch to Canvas if you see glitches.'}</small>
                 </div>
               </div>
+
+              {onOpenBookmarks && (
+                <div className="session-settings-panel session-settings-panel-compact">
+                  <div className="form-group session-settings-field">
+                    <label>Bookmarks</label>
+                    <div className="settings-inline-actions">
+                      <div>
+                        <div className="settings-inline-title">Saved terminal commands</div>
+                        <small>Save, edit and run the commands you use often.</small>
+                      </div>
+                      <button type="button" className="btn-secondary btn-small" onClick={onOpenBookmarks}>
+                        Open Bookmarks
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           </section>
 

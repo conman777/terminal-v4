@@ -88,7 +88,7 @@ it.each([{ wasOpen: false, mode: 'fullscreen' }, { wasOpen: true, mode: 'fullscr
   } finally { cleanup(); host.remove(); fixture.restore(); }
 });
 
-it('returns focus to the mobile menu trigger after its Browser item has unmounted', async () => {
+it('returns focus to the header Preview button after the Browser it opened is closed', async () => {
   const fixture = installSelectionPaneR1Fixture();
   const viewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
@@ -100,12 +100,10 @@ it('returns focus to the mobile menu trigger after its Browser item has unmounte
     fireEvent.change(await screen.findByLabelText('Username'), { target: { value: R1.username } });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: R1.password } });
     fireEvent.click(screen.getByRole('button', { name: 'Initialize Session' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Menu', exact: true }));
-    fireEvent.click(await screen.findByRole('button', { name: 'More', exact: true }));
-    const item = await screen.findByRole('button', { name: 'Browser', exact: true });
+    const item = await screen.findByRole('button', { name: 'Preview', exact: true });
     item.focus(); fireEvent.click(item);
     fireEvent.click(await screen.findByRole('button', { name: 'Close browser pane', exact: true }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Menu', exact: true })).toHaveFocus());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Preview', exact: true })).toHaveFocus());
     expect(fixture.sendCalls()).toEqual([]);
   } finally {
     cleanup(); host.remove(); fixture.restore();
@@ -154,7 +152,6 @@ it('opens the Browser from the phone Preview item before any app is running', as
     fireEvent.change(await screen.findByLabelText('Username'), { target: { value: R1.username } });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: R1.password } });
     fireEvent.click(screen.getByRole('button', { name: 'Initialize Session' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Menu', exact: true }));
     fireEvent.click(await screen.findByRole('button', { name: 'Preview', exact: true }));
     expect(await screen.findByRole('region', { name: 'Workspace browser' })).toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Preview panel' })).toBeNull();

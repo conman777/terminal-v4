@@ -1,3 +1,4 @@
+import { chooseThemeInSettings } from './test-helpers';
 import { test, expect } from '@playwright/test';
 
 test.skip(process.env.E2E_LOCAL_TESTING !== '1', 'Requires an isolated username-only local testing server.');
@@ -28,17 +29,11 @@ for (const viewport of [{ width: 1221, height: 1023 }, { width: 1024, height: 76
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     if (viewport.width > 768) {
       await expect(page.locator('header.desktop-header')).toHaveCount(0);
-      const panel = await page.locator('.pro-sidebar-panel').boundingBox();
-      const utilities = await page.locator('.pro-sidebar-footer').boundingBox();
-      expect(utilities!.y).toBeGreaterThan(panel!.y + panel!.height - 1);
-      expect(Math.abs(utilities!.x - panel!.x)).toBeLessThan(1);
+      const rail = page.locator('.pro-sidebar-rail');
       const sidebar = await page.locator('.pro-sidebar').boundingBox();
-      const settings = await page.locator('.pro-sidebar').getByRole('button', { name: 'Settings', exact: true }).boundingBox();
+      const settings = await rail.getByRole('button', { name: 'Settings', exact: true }).boundingBox();
       expect(settings!.x + settings!.width).toBeLessThanOrEqual(sidebar!.x + sidebar!.width);
-      await page.getByRole('button', { name: 'Workspace apps' }).click();
-      await expect(page.getByRole('menu', { name: 'Workspace apps' })).toBeVisible();
-      await page.keyboard.press('Escape');
-      await expect(page.locator('.pro-sidebar-rail')).toHaveCount(0);
+      for (const name of ['Browser', 'Files', 'Preview']) await expect(rail.getByRole('button', { name, exact: true })).toBeVisible();
       const composer = await start.locator('.status-composer-shell').boundingBox();
       const surface = await start.boundingBox();
       expect(Math.abs(composer!.x + composer!.width / 2 - surface!.x - surface!.width / 2)).toBeLessThan(2);
@@ -85,17 +80,15 @@ for (const viewport of [{ width: 1221, height: 1023 }, { width: 1024, height: 76
     await page.screenshot({ path: `/tmp/terminal-v4-project-menu-${viewport.width}.png`, fullPage: true, animations: 'disabled' });
     await page.keyboard.press('Escape');
     if (viewport.width > 768) {
-      await page.getByRole('button', { name: 'Minimize sidebar', exact: true }).click();
+      await page.getByRole('button', { name: 'Hide threads', exact: true }).click();
       await expect(page.locator('.pro-sidebar')).toHaveClass(/collapsed/);
       await page.locator('.pro-sidebar').getByRole('button', { name: 'Show threads', exact: true }).click();
       await expect(page.locator('.pro-sidebar-panel')).toBeVisible();
-      await page.locator('.pro-sidebar-footer').getByLabel('More options', { exact: true }).click();
-      await page.getByRole('button', { name: 'Toggle Theme', exact: true }).click();
+      await chooseThemeInSettings(page, 'Light');
       await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.screenshot({ path: '/tmp/terminal-v4-start-light.png', fullPage: true, animations: 'disabled' });
-      await page.locator('.pro-sidebar-footer').getByLabel('More options', { exact: true }).click();
-      await page.getByRole('button', { name: 'Toggle Theme', exact: true }).click();
+      await chooseThemeInSettings(page, 'Dark');
     } else {
       catalog.agents.push({ id: 'lmstudio', label: 'LM Studio', runtime: 'v4', capabilities: { structured: true }, available: true, status: 'ready', help: '', models: [{ id: 'fixture-model', label: 'Fixture model', default: true }], reasoningLevels: [] });
       await page.reload();

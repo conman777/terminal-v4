@@ -1,3 +1,4 @@
+import { chooseThemeInSettings } from './test-helpers';
 import { expect, test } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 
@@ -50,7 +51,7 @@ for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 844 });
     await page.getByRole('button', { name: 'Menu', exact: true }).click();
     const drawer = page.getByRole('dialog', { name: 'Mobile menu' });
-    await expect(drawer.getByRole('heading', { name: 'Workspace', exact: true })).toBeVisible();
+    await expect(drawer.getByRole('button', { name: 'New thread', exact: true })).toBeVisible();
     await expect(page.locator('.remote-environment-bar')).toHaveCount(0);
     await expect(drawer.getByRole('button', { name: 'Close menu', exact: true })).toBeInViewport({ ratio: 1 });
     await page.screenshot({ path: testInfo.outputPath('mobile-drawer.png') });
@@ -61,6 +62,35 @@ for (const width of [320, 390]) {
     await expect.poll(async () => (await page.locator('.mobile-keybar').boundingBox())!.y)
       .toBeGreaterThanOrEqual(header!.y + header!.height);
     await page.screenshot({ path: testInfo.outputPath('mobile-keybar.png') });
+  });
+
+  test(`a right swipe from the screen edge over the thread opens the menu at ${width}px`, async ({ page, context }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(page.getByRole('button', { name: 'Menu', exact: true })).toBeVisible();
+    const drawer = page.getByRole('dialog', { name: 'Mobile menu' });
+    await expect(drawer).toBeHidden();
+    const cdp = await context.newCDPSession(page);
+    const y = 420;
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 6, y }] });
+    for (const x of [40, 80, 130]) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect(drawer).toBeVisible();
+  });
+
+  test(`removing a project card from the menu moves its thread to Done at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.getByRole('button', { name: 'Menu', exact: true }).click();
+    const drawer = page.getByRole('dialog', { name: 'Mobile menu' });
+    const shownTitle = fixtureTitle.slice(0, 50);
+    const card = drawer.locator('section.app-card').filter({ hasText: shownTitle });
+    const customize = card.getByRole('button', { name: /^Customize / });
+    const project = (await customize.getAttribute('aria-label'))!.replace(/^Customize /, '');
+    await customize.click();
+    page.once('dialog', dialog => { expect(dialog.message()).toBe(`Remove ${project}? Its 1 thread moves to Done.`); void dialog.accept(); });
+    await page.getByRole('button', { name: `Remove ${project} from sidebar`, exact: true }).click();
+    await expect(card).toHaveCount(0);
+    await drawer.getByRole('tab', { name: /^Done/ }).click();
+    await expect(drawer.getByText(shownTitle)).toBeVisible();
   });
 
   test(`mobile composer has readable input and reachable actions at ${width}px`, async ({ page }, testInfo) => {
@@ -113,8 +143,7 @@ for (const width of [320, 390]) {
     const header = await page.locator('.mobile-header').boundingBox();
     expect((await compactMenu.boundingBox())!.y).toBeGreaterThanOrEqual(header!.y + header!.height);
     await actions.press('Escape');
-    await page.getByRole('button', { name: 'Menu', exact: true }).click();
-    await page.getByRole('button', { name: 'Light mode', exact: true }).click();
+    await chooseThemeInSettings(page, 'Light');
     await expect(page.getByRole('dialog', { name: 'Mobile menu', exact: true })).toBeHidden();
     await expect(composer).toHaveCSS('font-size', '16px');
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);

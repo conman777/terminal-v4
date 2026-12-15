@@ -359,6 +359,64 @@ describe('MobileHeader', () => {
     expect(screen.getByRole('dialog', { name: /mobile menu/i })).toBeInTheDocument();
   });
 
+  describe('left-edge swipe below the header', () => {
+    const swipe = (target, from, to) => {
+      fireEvent.touchStart(target, { touches: [{ clientX: from.x, clientY: from.y }] });
+      fireEvent.touchEnd(target, { changedTouches: [{ clientX: to.x, clientY: to.y }] });
+    };
+    const renderWithThreadBody = (extra = null) => render(<>
+      <MobileHeader {...buildProps()} />
+      <main data-testid="thread-body"><p>Conversation text</p>{extra}</main>
+    </>);
+
+    it('opens the drawer when the swipe starts at the screen edge inside the thread', () => {
+      renderWithThreadBody();
+      swipe(screen.getByText('Conversation text'), { x: 8, y: 400 }, { x: 120, y: 410 });
+      expect(screen.getByRole('dialog', { name: 'Mobile menu' })).toBeInTheDocument();
+    });
+
+    it('ignores swipes that start away from the edge, go left, or are mostly vertical', () => {
+      renderWithThreadBody();
+      const body = screen.getByText('Conversation text');
+      swipe(body, { x: 120, y: 400 }, { x: 260, y: 400 });
+      swipe(body, { x: 8, y: 400 }, { x: 2, y: 400 });
+      swipe(body, { x: 8, y: 300 }, { x: 70, y: 420 });
+      expect(screen.queryByRole('dialog', { name: 'Mobile menu' })).not.toBeInTheDocument();
+    });
+
+    it('leaves edge swipes on controls and open modal dialogs alone', () => {
+      renderWithThreadBody(<>
+        <button type="button">Message action</button>
+        <div role="dialog" aria-modal="true" aria-label="Settings"><p>Modal body</p></div>
+      </>);
+      swipe(screen.getByRole('button', { name: 'Message action' }), { x: 8, y: 400 }, { x: 120, y: 400 });
+      swipe(screen.getByText('Modal body'), { x: 8, y: 400 }, { x: 120, y: 400 });
+      expect(screen.queryByRole('dialog', { name: 'Mobile menu' })).not.toBeInTheDocument();
+    });
+  });
+
+  describe('Preview button', () => {
+    it('opens Preview from the thread header and returns to the thread on a second tap', () => {
+      const props = buildProps();
+      const { rerender } = render(<MobileHeader {...props} />);
+      const preview = within(screen.getByRole('banner')).getByRole('button', { name: 'Preview' });
+      expect(preview).toHaveAttribute('aria-pressed', 'false');
+      fireEvent.click(preview);
+      rerender(<MobileHeader {...props} mobileView="preview" />);
+      const pressed = within(screen.getByRole('banner')).getByRole('button', { name: 'Preview' });
+      expect(pressed).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(pressed);
+      expect(props.onViewChange.mock.calls).toEqual([['preview'], ['terminal']]);
+    });
+
+    it('is offered on the new-thread screen and hidden when preview navigation is off', () => {
+      const { rerender } = render(<MobileHeader {...buildProps({ isWorkspaceStart: true })} />);
+      expect(within(screen.getByRole('banner')).getByRole('button', { name: 'Preview' })).toBeVisible();
+      rerender(<MobileHeader {...buildProps({ showPreviewNavigation: false })} />);
+      expect(within(screen.getByRole('banner')).queryByRole('button', { name: 'Preview' })).not.toBeInTheDocument();
+    });
+  });
+
   it('toggles keybar on vertical swipe in terminal view', () => {
     const onToggleKeybar = vi.fn();
     const { container, rerender } = render(
@@ -494,11 +552,11 @@ describe('MobileHeader', () => {
     const props = buildProps({ activeSessions: [{ id: 'ss-phone', title: 'A long thread title', runtime: 'codex' }], activeSessionId: 'ss-phone' });
     render(<MobileHeader {...props} />);
     fireEvent.click(screen.getByRole('button', { name: 'Show full thread title: A long thread title' }));
-    const files = screen.getByRole('button', { name: 'Files' });
-    fireEvent.pointerDown(files);
-    fireEvent.click(files);
+    const preview = within(screen.getByRole('banner')).getByRole('button', { name: 'Preview' });
+    fireEvent.pointerDown(preview);
+    fireEvent.click(preview);
     expect(screen.queryByRole('dialog', { name: 'Thread title' })).not.toBeInTheDocument();
-    expect(props.onToggleFileManager).toHaveBeenCalledOnce();
+    expect(props.onViewChange).toHaveBeenCalledExactlyOnceWith('preview');
   });
 
   it('keeps a single row with thread actions and puts the server selector in navigation', () => {
@@ -508,7 +566,7 @@ describe('MobileHeader', () => {
     })} />);
     const header = container.querySelector('header');
     expect(within(header).getAllByRole('button').map(button => button.textContent || button.getAttribute('aria-label')))
-      .toEqual(['Menu', 'Terminal 1', 'Show terminal', 'Files', 'Git', 'More actions']);
+      .toEqual(['Menu', 'Terminal 1', 'Show terminal', 'Preview', 'Git', 'More actions']);
     expect(container.querySelector('.mobile-header-title-block')).toHaveTextContent('Terminal 1');
     expect(container.querySelector('.mobile-header-session-row')).toBeNull();
     expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
@@ -517,10 +575,11 @@ describe('MobileHeader', () => {
     expect(within(screen.getByRole('dialog', { name: 'Mobile menu' })).getByRole('button', { name: 'Servers' })).toBeVisible();
   });
 
-  it('routes Files and Git without selecting another thread', () => {
+  it('routes Files (from More actions) and Git without selecting another thread', () => {
     const props = buildProps({ onOpenGit: vi.fn(), showFileManager: true });
     render(<MobileHeader {...props} />);
-    const files = within(screen.getByRole('banner')).getByRole('button', { name: 'Files' });
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+    const files = within(screen.getByRole('group', { name: 'More actions' })).getByRole('button', { name: 'Files' });
     expect(files).toHaveAttribute('aria-pressed', 'true');
     fireEvent.click(files);
     fireEvent.click(screen.getByRole('button', { name: 'Git' }));
@@ -535,7 +594,7 @@ describe('MobileHeader', () => {
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
     const overflow = screen.getByRole('group', { name: 'More actions' });
     expect(within(overflow).getAllByRole('button').map(button => button.textContent))
-      .toEqual(['New thread', 'Rename thread', 'Wrap up unavailableTerminal sessions cannot be wrapped up: Terminal V4 cannot verify their running processes.', 'Close thread', 'Show keyboard bar']);
+      .toEqual(['New thread', 'Files', 'Rename thread', 'Wrap up unavailableTerminal sessions cannot be wrapped up: Terminal V4 cannot verify their running processes.', 'Close thread', 'Show keyboard bar']);
     fireEvent.click(within(overflow).getByRole('button', { name: 'New thread' }));
     expect(props.onCreateSession).toHaveBeenCalledWith();
   });
@@ -587,7 +646,7 @@ describe('MobileHeader', () => {
     expect(screen.queryByRole('group', { name: 'More actions' })).not.toBeInTheDocument();
   });
 
-  it('makes Browser, global settings, and project actions reachable in the drawer', () => {
+  it('keeps global settings and project actions in the drawer and leaves Browser to the Preview button', () => {
     const props = buildProps({
       onOpenWorkspaceBrowser: vi.fn(),
       workspaceActions: <button type="button">Project knowledge</button>,
@@ -595,16 +654,18 @@ describe('MobileHeader', () => {
     render(<MobileHeader {...props} />);
     fireEvent.click(screen.getByRole('button', { name: 'Menu' }));
     const drawer = screen.getByRole('dialog', { name: 'Mobile menu' });
-    for (const name of ['New thread', 'Light mode', 'Settings', 'More']) {
+    for (const name of ['New thread', 'Settings', 'More']) {
       expect(within(drawer).getByRole('button', { name })).toBeInTheDocument();
     }
-    expect(within(drawer).queryByRole('button', { name: 'Browser' })).not.toBeInTheDocument();
     fireEvent.click(within(drawer).getByRole('button', { name: 'More' }));
-    for (const name of ['Browser', 'Browser settings', 'API settings', 'Bookmarks', 'Ideas', 'Process Manager', 'Project knowledge']) {
+    for (const name of ['Browser settings', 'API settings', 'Ideas', 'Project knowledge']) {
       expect(within(drawer).getByRole('button', { name })).toBeInTheDocument();
     }
-    fireEvent.click(within(drawer).getByRole('button', { name: 'Browser' }));
-    expect(props.onOpenWorkspaceBrowser).toHaveBeenCalledWith();
+    for (const name of ['Browser', 'Bookmarks', 'Process Manager', 'New terminal']) {
+      expect(within(drawer).queryByRole('button', { name })).not.toBeInTheDocument();
+    }
+    fireEvent.click(within(drawer).getByRole('button', { name: 'API settings' }));
+    expect(props.onOpenApiSettings).toHaveBeenCalledWith();
     expect(screen.queryByRole('dialog', { name: 'Mobile menu' })).not.toBeInTheDocument();
   });
 
@@ -622,15 +683,15 @@ describe('MobileHeader', () => {
     expect(terminalBtn).toHaveAttribute('aria-pressed', 'true');
     expect(terminalBtn).toHaveClass('active');
 
-    const filesBtn = screen.getByRole('button', { name: 'Files' });
-    expect(filesBtn).toHaveAttribute('aria-pressed', 'true');
-    expect(filesBtn).toHaveClass('active');
-
     const moreBtn = screen.getByRole('button', { name: 'More actions' });
     expect(moreBtn).not.toHaveClass('active');
     fireEvent.click(moreBtn);
     expect(moreBtn).toHaveClass('active');
     expect(moreBtn).toHaveAttribute('aria-expanded', 'true');
+
+    const filesBtn = within(screen.getByRole('group', { name: 'More actions' })).getByRole('button', { name: 'Files' });
+    expect(filesBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(filesBtn).toHaveClass('active');
 
     const titleBtn = screen.getByRole('button', { name: 'Show full thread title: Active thread' });
     fireEvent.click(titleBtn);
@@ -653,15 +714,14 @@ describe('MobileHeader', () => {
     expect(props.onSelectSession).toHaveBeenCalledWith('two');
   });
 
-  it('keeps keyboard entry and preview compact with navigation in the drawer', () => {
+  it('keeps keyboard entry and preview compact and leaves Preview from the header', () => {
     const props = buildProps({ compactForTextEntry: true });
     const { container, rerender } = render(<MobileHeader {...props} />);
     expect(container.querySelector('.mobile-header')).toHaveClass('single-row', 'keyboard-compact');
     rerender(<MobileHeader {...props} mobileView="preview" previewUrl="https://example.com" />);
     expect(container.querySelector('.mobile-header-current-thread')).toHaveTextContent('Preview');
     expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Menu' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Workspace' }));
+    fireEvent.click(within(screen.getByRole('banner')).getByRole('button', { name: 'Preview' }));
     expect(props.onViewChange).toHaveBeenCalledWith('terminal');
   });
 });
@@ -769,9 +829,9 @@ describe('MobileHeader rename recovery', () => {
     expect(onRenameSession.mock.calls).toEqual([['session-1', 'Bound to first session']]);
   });
 
-  it('keeps focus inside the form, cancels without writing, and preserves drawer Browser navigation', async () => {
+  it('keeps focus inside the form, cancels without writing, and preserves drawer navigation', async () => {
     const user = userEvent.setup();
-    const props = buildProps({onOpenWorkspaceBrowser: vi.fn()});
+    const props = buildProps();
     render(<MobileHeader {...props} />);
     const dialog = openRename();
     await user.tab({shift: true});
@@ -784,8 +844,8 @@ describe('MobileHeader rename recovery', () => {
     await user.click(screen.getByRole('button', {name: 'Menu'}));
     const drawer = screen.getByRole('dialog', {name: 'Mobile menu'});
     await user.click(within(drawer).getByRole('button', {name: 'More', exact: true}));
-    await user.click(within(drawer).getByRole('button', {name: 'Browser', exact: true}));
-    expect(props.onOpenWorkspaceBrowser).toHaveBeenCalledWith();
+    await user.click(within(drawer).getByRole('button', {name: 'API settings', exact: true}));
+    expect(props.onOpenApiSettings).toHaveBeenCalledWith();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
@@ -952,8 +1012,8 @@ describe('MobileHeader close recovery', () => {
     expect(onCloseSession.mock.calls).toEqual([['session-1'], ['session-2']]);
   });
 
-  it('dismisses close feedback, returns focus, and preserves rename and drawer Browser actions', async () => {
-    const props = buildProps({onCloseSession: vi.fn().mockResolvedValue({ok: false, error: new Error('Synthetic close failure')}), onOpenWorkspaceBrowser: vi.fn()});
+  it('dismisses close feedback, returns focus, and preserves rename and drawer actions', async () => {
+    const props = buildProps({onCloseSession: vi.fn().mockResolvedValue({ok: false, error: new Error('Synthetic close failure')})});
     render(<MobileHeader {...props} />);
     closeFromMenu();
     await screen.findByRole('alert');
@@ -966,8 +1026,8 @@ describe('MobileHeader close recovery', () => {
     fireEvent.click(screen.getByRole('button', {name: 'Menu', exact: true}));
     const drawer = screen.getByRole('dialog', {name: 'Mobile menu'});
     fireEvent.click(within(drawer).getByRole('button', {name: 'More', exact: true}));
-    fireEvent.click(within(drawer).getByRole('button', {name: 'Browser', exact: true}));
-    expect(props.onOpenWorkspaceBrowser).toHaveBeenCalledWith();
+    fireEvent.click(within(drawer).getByRole('button', {name: 'API settings', exact: true}));
+    expect(props.onOpenApiSettings).toHaveBeenCalledWith();
     expect(props.onCloseSession.mock.calls).toEqual([['session-1']]);
   });
 

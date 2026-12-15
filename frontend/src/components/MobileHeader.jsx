@@ -2,7 +2,6 @@ import { useState, useRef, useEffect, useLayoutEffect, useCallback, useId } from
 import { createPortal } from 'react-dom';
 import { MobileDrawer } from './MobileDrawer';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
-import { useTheme } from '../contexts/ThemeContext';
 import { getSessionDisplayInfo } from '../utils/sessionDisplay';
 import { isStructuredSessionId } from '../utils/structuredSessions';
 import { useThreadLinkCopy } from '../hooks/useThreadLinkCopy';
@@ -12,7 +11,7 @@ import { settlementUnavailableReason } from '../utils/snoozeChoices';
 import LaterMenu from './LaterMenu';
 import './MobileUI.css';
 
-const EDGE_SWIPE_ZONE_PX = 28;
+const EDGE_SWIPE_ZONE_PX = 32;
 const HORIZONTAL_SWIPE_THRESHOLD_PX = 56;
 const VERTICAL_SWIPE_THRESHOLD_PX = 64;
 const SWIPE_AXIS_BIAS_PX = 18;
@@ -125,16 +124,14 @@ export function MobileHeader({
   onPinSession,
   onUnpinSession,
   onArchiveSession,
+  onRemoveProject,
   onUnarchiveSession,
   onUpdateThreadMetadata,
   archivedSessions = [],
   onOpenSettings,
   onOpenApiSettings,
   onOpenBrowserSettings,
-  onOpenWorkspaceBrowser,
-  onOpenBookmarks,
   onOpenIdeas,
-  onOpenProcessManager,
   onLogout,
   keybarOpen,
   onToggleKeybar,
@@ -145,7 +142,6 @@ export function MobileHeader({
   onAddScanFolder = null,
   mobileView = 'terminal',
   onViewChange,
-  previewUrl,
   showFileManager,
   onToggleFileManager,
   onOpenGit,
@@ -153,6 +149,8 @@ export function MobileHeader({
   onCreateTerminal,
   onToggleThreadTerminal,
   onFindInThread,
+  onReportProblem,
+  onOpenProblems,
   threadTerminalOpen = false,
   serverControl = null,
   workspaceActions = null,
@@ -165,10 +163,8 @@ export function MobileHeader({
   onToggleChatMode,
   showPreviewNavigation = true,
   showConversationToggle = true,
-  showDrawerViewTabs = true,
   compactForTextEntry = false,
 }) {
-  const { theme, toggleTheme } = useTheme();
   const visibleActiveSessions = activeSessions.filter((session) => !session.thread?.archived);
   const activeVisibleSession = isWorkspaceStart ? null : activeSessions.find((session) => session.id === activeSessionId) || null;
   const activeSessionDisplay = getSessionDisplayInfo(activeVisibleSession, 'New terminal');
@@ -503,13 +499,7 @@ export function MobileHeader({
     if (elapsed > MAX_GESTURE_DURATION_MS) return;
 
     const horizontalSwipe = absX >= HORIZONTAL_SWIPE_THRESHOLD_PX && absX > absY + SWIPE_AXIS_BIAS_PX;
-    if (horizontalSwipe) {
-      const fromLeftEdge = gesture.x <= EDGE_SWIPE_ZONE_PX;
-      if (!showDrawer && fromLeftEdge && deltaX > 0) {
-        setShowDrawer(true);
-      }
-      return;
-    }
+    if (horizontalSwipe) return;
 
     if (mobileView === 'preview' || chatMode) {
       return;
@@ -525,11 +515,40 @@ export function MobileHeader({
     if (deltaY < 0 && keybarOpen) {
       onToggleKeybar?.();
     }
-  }, [chatMode, keybarOpen, mobileView, onToggleKeybar, showDrawer]);
+  }, [chatMode, keybarOpen, mobileView, onToggleKeybar]);
 
   const handleTopRowTouchCancel = useCallback(() => {
     topRowGestureRef.current = null;
   }, []);
+
+  useEffect(() => {
+    if (showDrawer) return undefined;
+    let gesture = null;
+    const handleStart = (event) => {
+      gesture = null;
+      const touch = event.touches?.length === 1 ? event.touches[0] : null;
+      if (!touch || touch.clientX > EDGE_SWIPE_ZONE_PX || isInteractiveGestureTarget(event.target)) return;
+      if (document.querySelector('[aria-modal="true"]:not([aria-hidden="true"])')) return;
+      gesture = { x: touch.clientX, y: touch.clientY, startedAt: Date.now() };
+    };
+    const handleEnd = (event) => {
+      const start = gesture;
+      gesture = null;
+      const touch = event.changedTouches?.[0];
+      if (!start || !touch || Date.now() - start.startedAt > MAX_GESTURE_DURATION_MS) return;
+      const deltaX = touch.clientX - start.x;
+      if (deltaX >= HORIZONTAL_SWIPE_THRESHOLD_PX && deltaX > Math.abs(touch.clientY - start.y) + SWIPE_AXIS_BIAS_PX) setShowDrawer(true);
+    };
+    const handleCancel = () => { gesture = null; };
+    document.addEventListener('touchstart', handleStart, { passive: true });
+    document.addEventListener('touchend', handleEnd, { passive: true });
+    document.addEventListener('touchcancel', handleCancel, { passive: true });
+    return () => {
+      document.removeEventListener('touchstart', handleStart);
+      document.removeEventListener('touchend', handleEnd);
+      document.removeEventListener('touchcancel', handleCancel);
+    };
+  }, [showDrawer]);
 
   useEffect(() => {
     if (!showOverflow) return;
@@ -575,6 +594,12 @@ export function MobileHeader({
 
   const overflowItems = [
     { label: newSessionLabel, onClick: () => onCreateSession?.() },
+    onToggleFileManager ? {
+      label: 'Files',
+      active: Boolean(showFileManager),
+      icon: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" /></svg>,
+      onClick: () => onToggleFileManager(),
+    } : null,
     activeVisibleSession && isStructuredSessionId(activeVisibleSession.id) && !isPreviewView && onFindInThread ? {
       label: 'Find in thread',
       onClick: onFindInThread,
@@ -649,6 +674,8 @@ export function MobileHeader({
       onClick: () => onToggleKeybar?.(),
       active: keybarOpen
     } : null,
+    onReportProblem ? { label: 'Report a problem', onClick: onReportProblem } : null,
+    onOpenProblems ? { label: 'Problems', onClick: onOpenProblems } : null,
   ].filter(Boolean);
 
   return (
@@ -700,17 +727,16 @@ export function MobileHeader({
             >
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5" /><line x1="12" y1="19" x2="20" y2="19" /></svg>
             </button>
-            <button
+            {showPreviewNavigation && onViewChange && <button
               type="button"
-              className={`mobile-header-btn-modern${showFileManager ? ' active' : ''}`}
-              aria-label="Files"
-              title="Files"
-              aria-pressed={Boolean(showFileManager)}
-              disabled={!onToggleFileManager}
-              onClick={() => onToggleFileManager?.()}
+              className={`mobile-header-btn-modern${isPreviewView ? ' active' : ''}`}
+              aria-label="Preview"
+              title={isPreviewView ? 'Back to thread' : 'Preview'}
+              aria-pressed={isPreviewView}
+              onClick={() => onViewChange(isPreviewView ? 'terminal' : 'preview')}
             >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" /></svg>
-            </button>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" /><line x1="12" y1="3" x2="12" y2="21" /></svg>
+            </button>}
             {gitControl || <button
               type="button"
               className="mobile-header-btn-modern"
@@ -834,21 +860,15 @@ export function MobileHeader({
         isOpen={showDrawer}
         onClose={() => setShowDrawer(false)}
         onCreateSession={onCreateSession}
-        onCreateTerminal={onCreateTerminal}
         serverControl={serverControl}
         newSessionLabel={newSessionLabel}
         workspaceActions={workspaceActions}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-        onOpenWorkspaceBrowser={onOpenWorkspaceBrowser}
         chatMode={chatMode}
         onToggleChatMode={showConversationToggle ? onToggleChatMode : undefined}
         onOpenSettings={onOpenSettings}
         onOpenApiSettings={onOpenApiSettings}
         onOpenBrowserSettings={onOpenBrowserSettings}
-        onOpenBookmarks={onOpenBookmarks}
         onOpenIdeas={onOpenIdeas}
-        onOpenProcessManager={onOpenProcessManager}
         onLogout={onLogout}
         projects={projects}
         projectsLoading={projectsLoading}
@@ -856,8 +876,6 @@ export function MobileHeader({
         currentPath={currentPath}
         onAddScanFolder={onAddScanFolder}
         mobileView={mobileView}
-        onViewChange={onViewChange}
-        previewUrl={previewUrl}
         activeSessions={visibleActiveSessions}
         sessionLoadError={sessionLoadError}
         sessionsLoading={sessionsLoading}
@@ -866,13 +884,13 @@ export function MobileHeader({
         onPinSession={onPinSession}
         onUnpinSession={onUnpinSession}
         onArchiveSession={onArchiveSession}
+        onRemoveProject={onRemoveProject}
         onUpdateThreadMetadata={onUpdateThreadMetadata}
         activeSessionId={isWorkspaceStart ? null : activeSessionId}
         sessionActivity={sessionActivity}
         onSelectSession={onSelectSession}
         onSelectHistoryResult={onSelectHistoryResult}
         sessionsGroupedByProject={sessionsGroupedByProject}
-        showViewTabs={showDrawerViewTabs && showPreviewNavigation}
       />
     </>
   );

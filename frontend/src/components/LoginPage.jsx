@@ -5,6 +5,20 @@ import { beginAuthChange, isAuthScopeCurrent } from '../utils/auth';
 import { resolveHomeApiUrl } from '../utils/apiBase';
 import './LoginPage.css';
 
+const LAST_LOCAL_USER_KEY = 'v4:lastLocalTestingUser';
+const SIGNED_OUT_FLAG_KEY = 'v4:signedOutExplicitly';
+
+function readStorage(storage, key) {
+  try { return storage.getItem(key) || ''; } catch { return ''; }
+}
+
+function writeStorage(storage, key, value) {
+  try {
+    if (value) storage.setItem(key, value);
+    else storage.removeItem(key);
+  } catch { /* ignore unavailable storage */ }
+}
+
 export default function LoginPage() {
   const errorId = useId();
   const headingId = useId();
@@ -15,18 +29,49 @@ export default function LoginPage() {
   const [isPasskeySubmitting, setIsPasskeySubmitting] = useState(false);
   const [authMode, setAuthMode] = useState('password');
   const localTesting = authMode === 'local-testing';
-  useEffect(() => {
-    const controller = new AbortController();
-    fetch(resolveHomeApiUrl('/api/auth/mode'), { signal:controller.signal })
-      .then(response => response.ok ? response.json() : null)
-      .then(value => { if (!controller.signal.aborted && value?.mode === 'local-testing') setAuthMode('local-testing'); })
-      .catch(() => {});
-    return () => controller.abort();
-  }, []);
   const liveRef = useRef(true);
+  const autoEnteredRef = useRef(false);
   useEffect(() => { liveRef.current = true; return () => { liveRef.current = false; }; }, []);
 
   const { login, loginWithPasskeyResult, error: authError, cleanupNotice } = useAuth();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(resolveHomeApiUrl('/api/auth/mode'), { signal: controller.signal })
+      .then(response => response.ok ? response.json() : null)
+      .then(value => {
+        if (controller.signal.aborted || value?.mode !== 'local-testing') return;
+        setAuthMode('local-testing');
+        const params = new URLSearchParams(window.location.search);
+        const queryUser = (params.get('user') || '').trim();
+        const savedUser = readStorage(window.localStorage, LAST_LOCAL_USER_KEY).trim();
+        const signedOut = Boolean(readStorage(window.sessionStorage, SIGNED_OUT_FLAG_KEY));
+        const targetUser = queryUser || (!signedOut ? savedUser : '');
+
+        if (queryUser) {
+          params.delete('user');
+          const nextSearch = params.toString();
+          const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+          try { window.history.replaceState({}, '', nextUrl); } catch { /* ignore history restrictions */ }
+        }
+
+        if (savedUser || queryUser) {
+          setUsername(queryUser || savedUser);
+        }
+
+        if (targetUser && !autoEnteredRef.current) {
+          autoEnteredRef.current = true;
+          writeStorage(window.localStorage, LAST_LOCAL_USER_KEY, targetUser);
+          writeStorage(window.sessionStorage, SIGNED_OUT_FLAG_KEY, '');
+          setIsSubmitting(true);
+          Promise.resolve(login(targetUser, undefined, 'local-testing'))
+            .catch(() => {})
+            .finally(() => { if (liveRef.current) setIsSubmitting(false); });
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [login]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -39,8 +84,14 @@ export default function LoginPage() {
 
     setIsSubmitting(true);
     try {
-      if (localTesting) await login(username.trim(), undefined, 'local-testing');
-      else await login(username.trim(), password);
+      if (localTesting) {
+        const trimmed = username.trim();
+        writeStorage(window.localStorage, LAST_LOCAL_USER_KEY, trimmed);
+        writeStorage(window.sessionStorage, SIGNED_OUT_FLAG_KEY, '');
+        await login(trimmed, undefined, 'local-testing');
+      } else {
+        await login(username.trim(), password);
+      }
     } catch (err) {
       // Error is set in auth context
     } finally {

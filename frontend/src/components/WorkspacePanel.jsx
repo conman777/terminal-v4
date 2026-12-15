@@ -1,10 +1,22 @@
-import { useEffect, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import './WorkspacePanel.css';
 
-export function WorkspacePanel({ kind, collapsed = false, expanded = false, forceSheet = false, covered = false, reserveSpace, label, onClose, onResize, children }) {
+const RAIL_WIDTH = 40;
+const SETTLE_MS = 280;
+const glide = t => 1 - (1 - t) ** 3;
+
+function reducedMotion() {
+  return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) || typeof window.requestAnimationFrame !== 'function';
+}
+
+// Navigation always keeps its 40px rail. Dragging its edge past the narrowest width, or toggling it, moves the edge
+// frame by frame between open and the rail; below the narrowest width the contents keep that layout and
+// --workspace-panel-closedness (0 open, 1 on the rail) says how far they have slid under the rail.
+// onMorphChange(true) keeps the contents mounted while the panel is between the two.
+export const WorkspacePanel = forwardRef(function WorkspacePanel({ kind, collapsed = false, expanded = false, forceSheet = false, covered = false, reserveSpace, label, onClose, onResize, onToggleCollapsed, onMorphChange, children }, ref) {
   const tools = kind === 'tools';
   const storageKey = `terminal-workspace-${kind}-width`;
-  const defaultWidth = tools ? 540 : 256;
+  const defaultWidth = tools ? 540 : 304;
   const [preferredWidth, setPreferredWidth] = useState(() => {
     try {
       const saved = Number(localStorage.getItem(storageKey));
@@ -14,14 +26,59 @@ export function WorkspacePanel({ kind, collapsed = false, expanded = false, forc
   const [availableWidth, setAvailableWidth] = useState(window.innerWidth);
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 980px)').matches);
   const [resizing, setResizing] = useState(false);
-  const root = useRef(null), drag = useRef(null);
+  const [motion, setMotion] = useState(null);
+  const root = useRef(null), drag = useRef(null), tween = useRef(null), live = useRef({});
   const sheet = tools && (forceSheet || narrow);
-  const minimum = tools ? 360 : 208;
+  const closable = !tools && typeof onToggleCollapsed === 'function';
+  const minimum = tools ? 360 : RAIL_WIDTH + 224;
   const maximum = Math.max(minimum, Math.min(Math.floor(availableWidth * .7), availableWidth - (reserveSpace ?? (tools ? 360 : 640))));
   const width = Math.min(maximum, Math.max(minimum, preferredWidth));
+  const shown = motion ? motion.width : collapsed ? RAIL_WIDTH : width;
+  // While moving, the contents keep one layout (`full` wide) and slide under the rail instead of reflowing.
+  const full = motion?.full ?? minimum;
+  const morphing = closable && Boolean(motion) && shown < full;
+  const closedness = Math.max(0, Math.min(1, (full - shown) / (full - RAIL_WIDTH)));
+  live.current = { minimum, maximum, width, collapsed, closable, onToggleCollapsed, onMorphChange };
   const panelLabel = label || 'Browser panel';
   const resizerLabel = label ? `Resize ${label}` : (tools ? 'Resize browser panel' : 'Resize navigation');
   const backdropLabel = label ? `Close ${label} backdrop` : 'Close browser backdrop';
+
+  // Glides the edge from `from` to `target` (the rail or an open width), then flips collapsed if that changed and lets the
+  // contents go back to a single layout.
+  const settle = useRef(null);
+  settle.current = (from, target, { fromRail, mounted, full: layout }) => {
+    const { onToggleCollapsed: toggle, onMorphChange: morph } = live.current;
+    const finish = () => {
+      tween.current = null;
+      if ((target === RAIL_WIDTH) !== fromRail) toggle?.();
+      if (mounted) morph?.(false);
+      setMotion(null);
+    };
+    if (from === target || reducedMotion()) { finish(); return; }
+    const started = performance.now();
+    const step = now => {
+      const t = Math.min(1, (now - started) / SETTLE_MS);
+      setMotion({ width: from + (target - from) * glide(t), settling: true, full: layout });
+      if (t < 1) tween.current = requestAnimationFrame(step);
+      else finish();
+    };
+    tween.current = requestAnimationFrame(step);
+  };
+
+  // Opens or closes navigation with the same glide as letting go of a drag. Returns false when the caller should just
+  // flip the state itself (no rail, or reduced motion).
+  const glideToggle = useRef(null);
+  glideToggle.current = () => {
+    const { closable: canClose, collapsed: closed, width: open, onMorphChange: morph } = live.current;
+    if (!canClose || reducedMotion()) return false;
+    if (drag.current || tween.current) return true;
+    morph?.(true);
+    const from = closed ? RAIL_WIDTH : open;
+    setMotion({ width: from, settling: true, full: open });
+    settle.current(from, closed ? open : RAIL_WIDTH, { fromRail: closed, mounted: true, full: open });
+    return true;
+  };
+  useImperativeHandle(ref, () => ({ toggleCollapsed: () => glideToggle.current() }), []);
 
   useEffect(() => {
     const query = window.matchMedia('(max-width: 980px)');
@@ -40,25 +97,41 @@ export function WorkspacePanel({ kind, collapsed = false, expanded = false, forc
   useEffect(() => {
     try { localStorage.setItem(storageKey, String(preferredWidth)); } catch { /* Layout remains usable without preference storage. */ }
   }, [preferredWidth, storageKey]);
-  useEffect(() => { onResize?.(); }, [width, expanded, collapsed, sheet, onResize]);
+  const moving = Boolean(motion);
+  useEffect(() => { onResize?.(); }, [shown, moving, expanded, collapsed, sheet, onResize]);
 
   useEffect(() => {
     const move = event => {
-      if (!drag.current) return;
+      const current = drag.current;
+      if (!current) return;
       event.preventDefault();
-      const delta = (event.clientX - drag.current.x) * (tools ? -1 : 1);
-      setPreferredWidth(Math.min(maximum, Math.max(minimum, drag.current.width + delta)));
+      const { minimum: least, maximum: most, onMorphChange: morph } = live.current;
+      const delta = (event.clientX - current.x) * (tools ? -1 : 1);
+      const next = Math.min(most, Math.max(current.closable ? RAIL_WIDTH : least, current.width + delta));
+      if (!current.closable) { setPreferredWidth(next); return; }
+      current.last = next;
+      if (!current.mounted && (current.fromRail ? next > RAIL_WIDTH + 4 : next < least)) { current.mounted = true; morph?.(true); }
+      setMotion({ width: next });
     };
     const end = () => {
-      if (!drag.current) return;
+      const current = drag.current;
+      if (!current) return;
       drag.current = null;
       setResizing(false);
+      if (!current.closable) return;
+      const { minimum: least } = live.current;
+      const released = current.last ?? current.width;
+      const target = released >= least ? released : released >= (least + RAIL_WIDTH) / 2 ? least : RAIL_WIDTH;
+      if (target !== RAIL_WIDTH) setPreferredWidth(target);
+      settle.current(released, target, current);
     };
     document.addEventListener('pointermove', move);
     document.addEventListener('pointerup', end);
     document.addEventListener('pointercancel', end);
-    return () => { end(); document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', end); document.removeEventListener('pointercancel', end); };
-  }, [maximum, minimum, tools]);
+    return () => {
+      if (tween.current || drag.current?.mounted) live.current.onMorphChange?.(false);
+      cancelAnimationFrame(tween.current); document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', end); document.removeEventListener('pointercancel', end); };
+  }, [tools]);
 
   useEffect(() => {
     if (!sheet || covered || !root.current) return;
@@ -98,12 +171,26 @@ export function WorkspacePanel({ kind, collapsed = false, expanded = false, forc
 
   return <>
     {sheet && !covered && <button className="workspace-panel-backdrop" type="button" tabIndex={-1} aria-label={backdropLabel} onClick={onClose} />}
-    <div ref={root} className={`workspace-panel workspace-panel-${kind}${collapsed ? ' collapsed' : ''}${expanded ? ' expanded' : ''}${sheet ? ' sheet' : ''}`}
-      style={{ '--workspace-panel-width': `${collapsed ? 48 : width}px` }} role={sheet && !covered ? 'dialog' : undefined} tabIndex={sheet && !covered ? -1 : undefined} aria-modal={sheet && !covered ? true : undefined} aria-label={sheet && !covered ? panelLabel : undefined} onKeyDown={key}>
-      {!collapsed && !expanded && !sheet && <div className={`workspace-panel-resizer${resizing ? ' is-resizing' : ''}`} role="separator" tabIndex={0} aria-label={resizerLabel} aria-orientation="vertical" aria-valuemin={minimum} aria-valuemax={maximum} aria-valuenow={width}
-        onPointerDown={event => { event.preventDefault(); drag.current = { x: event.clientX, width }; setResizing(true); event.currentTarget.setPointerCapture?.(event.pointerId); }}
-        onDoubleClick={() => setPreferredWidth(defaultWidth)}
+    <div ref={root} className={`workspace-panel workspace-panel-${kind}${collapsed ? ' collapsed' : ''}${expanded ? ' expanded' : ''}${sheet ? ' sheet' : ''}${morphing ? ' is-morphing' : ''}`}
+      style={{
+        '--workspace-panel-width': `${shown}px`,
+        ...(morphing && { '--workspace-panel-full': `${full}px`, '--workspace-panel-closedness': closedness, '--workspace-panel-reveal': Math.max(0, Math.min(1, (shown - RAIL_WIDTH) / 48)) }),
+      }} role={sheet && !covered ? 'dialog' : undefined} tabIndex={sheet && !covered ? -1 : undefined} aria-modal={sheet && !covered ? true : undefined} aria-label={sheet && !covered ? panelLabel : undefined} onKeyDown={key}>
+      {(!collapsed || closable) && !expanded && !sheet && <div className={`workspace-panel-resizer${resizing ? ' is-resizing' : ''}`} role="separator" tabIndex={0} aria-label={resizerLabel} aria-orientation="vertical" aria-valuemin={closable ? RAIL_WIDTH : minimum} aria-valuemax={maximum} aria-valuenow={Math.round(shown)}
+        onPointerDown={event => {
+          if (tween.current || event.button > 0) return;
+          event.preventDefault();
+          drag.current = { x: event.clientX, width: shown, closable, fromRail: closable && collapsed };
+          setResizing(true);
+          event.currentTarget.setPointerCapture?.(event.pointerId);
+        }}
+        onDoubleClick={() => { if (!collapsed) setPreferredWidth(defaultWidth); }}
         onKeyDown={event => {
+          if (closable && collapsed) {
+            if (['ArrowRight', 'Enter', ' '].includes(event.key)) { event.preventDefault(); if (!glideToggle.current()) onToggleCollapsed(); }
+            return;
+          }
+          if (closable && event.key === 'ArrowLeft' && width <= minimum) { event.preventDefault(); if (!glideToggle.current()) onToggleCollapsed(); return; }
           const delta = event.key === 'ArrowRight' ? (tools ? -24 : 24) : event.key === 'ArrowLeft' ? (tools ? 24 : -24) : 0;
           if (!delta && event.key !== 'Home' && event.key !== 'End') return;
           event.preventDefault();
@@ -112,4 +199,4 @@ export function WorkspacePanel({ kind, collapsed = false, expanded = false, forc
       <div className="workspace-panel-content">{children}</div>
     </div>
   </>;
-}
+});

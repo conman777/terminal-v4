@@ -11,6 +11,7 @@ const ACTION_HANDLERS = {
   toggleFullScreen: 'onToggleFullScreen',
   newTerminal: 'onNewTerminal',
   closeTerminal: 'onCloseTerminal',
+  reportProblem: 'onReportProblem',
 };
 
 /**
@@ -28,13 +29,14 @@ export function useKeyboardShortcuts({
   onFocusPane,
   onNewTerminal,
   onCloseTerminal,
+  onReportProblem,
   onExitFullScreen,
   isFullScreen,
   paneCount = 1,
   enabled = true
 }) {
   const handlersRef = useRef({});
-  handlersRef.current = { onCommandPalette, onFindInThread, onToggleSidebar, onTogglePreview, onToggleFullScreen, onFocusPane, onNewTerminal, onCloseTerminal, onExitFullScreen };
+  handlersRef.current = { onCommandPalette, onFindInThread, onToggleSidebar, onTogglePreview, onToggleFullScreen, onFocusPane, onNewTerminal, onCloseTerminal, onReportProblem, onExitFullScreen };
 
   const handleKeyDown = useCallback((e) => {
     if (e.defaultPrevented || e.isComposing) return;

@@ -1,4 +1,5 @@
 import { Component } from 'react';
+import { recordError } from '../utils/problemCapture';
 
 export class ErrorBoundary extends Component {
   constructor(props) {
@@ -11,6 +12,7 @@ export class ErrorBoundary extends Component {
   }
 
   componentDidCatch(error, errorInfo) {
+    recordError(error, `screen crash${this.props.name ? `: ${this.props.name}` : ''}`);
     console.error(`[ErrorBoundary${this.props.name ? `: ${this.props.name}` : ''}]`, error, errorInfo);
   }
 

@@ -78,7 +78,6 @@ describe('Mobile Preview retention and tablet keyboard geometry', () => {
     await openWorkspace({ width: 390, touch: true }, true);
     const composer = screen.getByRole('textbox', { name: 'Command composer', exact: true });
     fireEvent.change(composer, { target: { value: 'keep this follow-up' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Menu', exact: true }));
     fireEvent.click(await screen.findByRole('button', { name: 'Preview', exact: true }));
     const close = await screen.findByRole('button', { name: 'Close Preview', exact: true });
     close.focus(); fireEvent.click(close);
@@ -108,15 +107,13 @@ describe('Mobile Preview retention and tablet keyboard geometry', () => {
     const composer=screen.getByRole('textbox',{name:'Command composer',exact:true});
     const host=container.querySelector('[data-persistent-terminal]');
     fireEvent.change(composer,{target:{value:'review retained draft'}});
-    fireEvent.click(screen.getByRole('button',{name:'Menu',exact:true}));
     fireEvent.click(await screen.findByRole('button',{name:'Preview',exact:true}));
     await screen.findByRole('textbox',{name:'Preview location'});
     expect({composerConnected:composer.isConnected,terminalHostConnected:host.isConnected}).toEqual({composerConnected:true,terminalHostConnected:true});
     expect(composer.closest('[inert]')).not.toBeNull();
     expect(composer.closest('[aria-hidden="true"]')).not.toBeNull();
     expect(screen.queryByRole('textbox',{name:'Command composer',exact:true})).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button',{name:'Menu',exact:true}));
-    fireEvent.click(await screen.findByRole('button',{name:'Workspace',exact:true}));
+    fireEvent.click(await screen.findByRole('button',{name:'Preview',exact:true}));
     expect(await screen.findByRole('textbox',{name:'Command composer',exact:true})).toBe(composer);
     expect(composer).toHaveValue('review retained draft');
     expect(composer.closest('[inert]')).toBeNull();
@@ -125,7 +122,6 @@ describe('Mobile Preview retention and tablet keyboard geometry', () => {
     await openWorkspace({ width: 320, touch: true }, true);
     const composer = screen.getByRole('textbox', { name: 'Command composer', exact: true });
     const originalDraft = composer.value;
-    fireEvent.click(screen.getByRole('button', { name: 'Menu', exact: true }));
     fireEvent.click(screen.getByRole('button', { name: 'Preview', exact: true }));
     await screen.findByRole('textbox', { name: 'Preview location' });
     fireEvent.click(screen.getByRole('button', { name: 'Menu', exact: true }));
@@ -141,11 +137,9 @@ describe('Mobile Preview retention and tablet keyboard geometry', () => {
     fireEvent.click(await screen.findByRole('button',{name:'New thread',exact:true}));
     const composer=screen.getByRole('textbox',{name:'Command composer',exact:true});
     fireEvent.change(composer,{target:{value:'new task before preview'}});
-    fireEvent.click(screen.getByRole('button',{name:'Menu',exact:true}));
     fireEvent.click(await screen.findByRole('button',{name:'Preview',exact:true}));
     await screen.findByRole('textbox',{name:'Preview location'});
-    fireEvent.click(screen.getByRole('button',{name:'Menu',exact:true}));
-    fireEvent.click(await screen.findByRole('button',{name:'Workspace',exact:true}));
+    fireEvent.click(await screen.findByRole('button',{name:'Preview',exact:true}));
     expect(await screen.findByRole('textbox',{name:'Command composer',exact:true})).toHaveValue('new task before preview');
   });
 });

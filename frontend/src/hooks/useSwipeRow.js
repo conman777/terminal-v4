@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { COLLAPSE_AT_MS as FLY_COLLAPSE_AT_MS, COLLAPSE_MS as FLY_COLLAPSE_MS, GLIDE, findFlightTarget, landThreadReturn, launchFlight, takeThreadReturn } from '../utils/threadFlight';
 
 export const ACTION_WIDTH = 88;
 export const WHEEL_IDLE_MS = 120;
@@ -97,14 +98,15 @@ function releaseOpenRow(close) {
 
 const translate = offset => (offset ? `translate3d(${offset}px,0,0)` : '');
 
-export function useSwipeRow({ enabled = true, mouse = false, canEnd = true, canStart = true, endBlocked = false, endWidth = ACTION_WIDTH, resetKey = '', onCommit, onBlocked, onSwipeStart }) {
+// `endDestination` names the tab a committed end swipe flies into ('later' or 'done'); `flightId` lets Undo fly the row back.
+export function useSwipeRow({ enabled = true, mouse = false, canEnd = true, canStart = true, endBlocked = false, endWidth = ACTION_WIDTH, resetKey = '', endDestination = null, flightId = null, onCommit, onBlocked, onSwipeStart }) {
   const shellRef = useRef(null);
   const [phase, setPhase] = useState('idle');
   const [shake, setShake] = useState(false);
   const [armed, setArmed] = useState(false);
   const [side, setSide] = useState(null);
   const live = useRef({});
-  live.current = { enabled, mouse, canEnd, canStart, endBlocked, endWidth, onCommit, onBlocked, onSwipeStart, phase };
+  live.current = { enabled, mouse, canEnd, canStart, endBlocked, endWidth, endDestination, flightId, onCommit, onBlocked, onSwipeStart, phase };
   const closeRef = useRef(null);
   const stableClose = useRef(null);
   if (!stableClose.current) stableClose.current = () => closeRef.current?.();
@@ -177,7 +179,7 @@ export function useSwipeRow({ enabled = true, mouse = false, canEnd = true, canS
     const shell = shellRef.current;
     const row = rowOf();
     if (row) { row.style.transform = ''; row.style.transition = ''; row.style.willChange = ''; }
-    if (shell) { shell.style.height = ''; shell.style.marginBottom = ''; shell.style.transition = ''; }
+    if (shell) { shell.style.height = ''; shell.style.marginBottom = ''; shell.style.transition = ''; shell.style.opacity = ''; }
     g.offset = 0;
     releaseOpenRow(stableClose.current);
     setArmed(false);
@@ -192,10 +194,11 @@ export function useSwipeRow({ enabled = true, mouse = false, canEnd = true, canS
     later(() => setShake(false), SHAKE_MS);
   };
 
-  const leave = (side, commit) => {
+  const leave = (side, commit, destination) => {
     const shell = shellRef.current;
     const row = rowOf();
     const reduced = prefersReducedMotion();
+    const target = side === 'end' && !reduced && row ? findFlightTarget(shell, destination ?? live.current.endDestination) : null;
     g.leaving = true;
     g.rest = null;
     setSide(side);
@@ -216,6 +219,18 @@ export function useSwipeRow({ enabled = true, mouse = false, canEnd = true, canS
     const height = rect.height;
     g.width = rect.width || g.width;
     const gap = parseFloat(getComputedStyle(shell.parentElement || shell).rowGap) || 0;
+    // The row keeps its swiped look and flies into its tab, while the gap it leaves closes up underneath.
+    if (target) {
+      g.flight = launchFlight(shell, target, live.current.flightId);
+      shell.style.height = `${height}px`;
+      later(() => {
+        shell.style.transition = `height ${FLY_COLLAPSE_MS}ms ${GLIDE}, margin-bottom ${FLY_COLLAPSE_MS}ms ${GLIDE}`;
+        shell.style.height = '0px';
+        shell.style.marginBottom = `${-gap}px`;
+      }, FLY_COLLAPSE_AT_MS);
+      later(run, FLY_COLLAPSE_AT_MS + FLY_COLLAPSE_MS);
+      return;
+    }
     row.style.transition = `transform ${SLIDE_OUT_MS}ms cubic-bezier(.4,0,.2,1)`;
     row.style.transform = translate(side === 'end' ? -g.width * 1.05 : g.width * 1.05);
     shell.style.height = `${height}px`;
@@ -231,7 +246,10 @@ export function useSwipeRow({ enabled = true, mouse = false, canEnd = true, canS
     const shell = shellRef.current;
     const row = rowOf();
     g.leaving = false;
+    g.flight?.cancel();
+    g.flight = null;
     if (shell) {
+      shell.style.opacity = '';
       shell.style.transition = `height ${COLLAPSE_MS}ms cubic-bezier(.2,.8,.2,1), margin-bottom ${COLLAPSE_MS}ms cubic-bezier(.2,.8,.2,1)`;
       shell.style.height = '';
       shell.style.marginBottom = '';
@@ -258,11 +276,11 @@ export function useSwipeRow({ enabled = true, mouse = false, canEnd = true, canS
 
   // `commit` replaces onCommit for this one leave, so a button can run a different action than a full swipe.
   // That other action is not the blocked end action, so it ignores `endBlocked`.
-  const activate = (side, commit) => {
+  const activate = (side, commit, destination) => {
     if (live.current.phase === 'leaving') return;
     if (side === 'end' && !commit && live.current.endBlocked) { settleTo(null); flashBlocked(); return; }
     if (side === 'start') { settleTo(null); live.current.onCommit?.('start'); return; }
-    leave(side, commit);
+    leave(side, commit, destination);
   };
 
   const follow = raw => {
@@ -473,6 +491,12 @@ export function useSwipeRow({ enabled = true, mouse = false, canEnd = true, canS
       clearTimers();
       releaseOpenRow(stableClose.current);
     };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // After Undo the row mounts again; it comes back out of the tab it flew into.
+  useLayoutEffect(() => {
+    const pending = flightId ? takeThreadReturn(flightId) : null;
+    if (pending && shellRef.current) landThreadReturn(shellRef.current, pending);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const lastReset = useRef(resetKey);

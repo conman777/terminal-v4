@@ -1,4 +1,5 @@
 import { isSettledThread, isSnoozedThread } from './threadLifecycle';
+import { projectNameFromPath } from './projectBadge';
 import { nextSnoozeExpiryAt } from './snoozeChoices';
 
 export const DUE_SOON_MS = 3600 * 1000;
@@ -80,4 +81,19 @@ export function shelfAge(iso, now = Date.now()) {
   const hours = Math.floor(minutes / 60);
   const days = Math.floor(hours / 24);
   return days > 0 ? `${days}d` : hours > 0 ? `${hours}h` : minutes > 0 ? `${minutes}m` : 'now';
+}
+
+// Done holds wrapped-up and archived threads together, newest first, grouped by project in order of their newest thread.
+export function doneRows({ wrapped = [], archived = [] } = {}) {
+  const rows = [
+    ...wrapped.map(session => ({ session, kind: 'wrapped' })),
+    ...archived.map(session => ({ session, kind: 'archived' })),
+  ].sort((a, b) => shelfActivityTime(b.session) - shelfActivityTime(a.session));
+  const byProject = new Map();
+  for (const row of rows) {
+    const path = row.session.thread?.projectPath || row.session.cwd || '';
+    if (!byProject.has(path)) byProject.set(path, { key: path || '__none__', name: projectNameFromPath(path) || 'Threads', rows: [] });
+    byProject.get(path).rows.push(row);
+  }
+  return [...byProject.values()];
 }
