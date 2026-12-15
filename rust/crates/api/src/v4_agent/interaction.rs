@@ -404,6 +404,18 @@ impl ApprovalGate {
             .await
     }
 
+    /// The approval event is emitted before its private review is marked published.
+    #[cfg(test)]
+    pub(crate) async fn private_output_published(&self, id: &str) -> bool {
+        let state = self.state.lock().await;
+        state
+            .pending
+            .as_ref()
+            .filter(|pending| pending.request.id == id)
+            .and_then(|pending| pending.private_output.as_ref())
+            .is_some_and(|review| review.published)
+    }
+
     // Callers must hold the owner and session admission fences throughout this check and response.
     #[cfg(test)]
     pub(crate) async fn private_output_preview_checked(
