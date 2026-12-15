@@ -4591,6 +4591,7 @@ mod tests {
         );
         assert!(!data.path().join("followup-queues").exists());
     }
+    #[cfg(unix)]
     #[tokio::test]
     async fn native_session_has_a_server_queue_unless_turned_off() {
         let (_data, workspace, manager, _id) = setup(false).await;

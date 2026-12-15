@@ -2145,6 +2145,7 @@ impl Outbox {
         if child.approved.binding() != binding || Path::new(&binding.data_root) != self.data_root {
             return Err("Delegation binding changed".into());
         }
+        #[cfg(unix)]
         super::delegation_lifeline::arm(child.command.as_std_mut());
         child
             .command
@@ -3140,6 +3141,18 @@ pub(crate) mod owner_cleanup_prototype;
 #[cfg(unix)]
 #[path = "delegation_prune.rs"]
 mod prune;
+// The outbox only runs on unix; on other platforms its tests are compiled but
+// these stores are never opened, so admission refuses instead of pruning.
+#[cfg(not(unix))]
+mod prune {
+    use super::*;
+    pub(super) fn replayed(_db: &Connection, _binding: &Binding) -> Result<Option<Admission>> {
+        Err("Outbox unavailable on this platform".into())
+    }
+    pub(super) fn prune_delivered(_db: &Connection) -> Result<i64> {
+        Err("Outbox unavailable on this platform".into())
+    }
+}
 
 #[cfg(all(test, unix))]
 #[path = "delegation_lifecycle_tests.rs"]

@@ -327,7 +327,8 @@ pub fn routes() -> Router<AppState> {
     )
 }
 
-#[cfg(test)]
+// These tests run fake `gh` scripts, which need unix file modes.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

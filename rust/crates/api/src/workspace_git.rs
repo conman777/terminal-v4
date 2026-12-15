@@ -3977,6 +3977,7 @@ mod route_tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn symlinks_and_parent_repositories_cannot_escape_the_permitted_roots() {
         let data = tempfile::tempdir().unwrap();

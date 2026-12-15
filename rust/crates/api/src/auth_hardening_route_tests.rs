@@ -461,6 +461,7 @@ async fn a_ticket_does_not_authorize_any_other_route() {
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_paired_device_with_transfer_can_get_a_ticket_for_a_download() {
     let state = state();
@@ -473,6 +474,7 @@ async fn a_paired_device_with_transfer_can_get_a_ticket_for_a_download() {
     assert_eq!(allowed.status, StatusCode::OK);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_paired_device_cannot_get_a_ticket_for_another_environment_through_the_proxy() {
     let state = state();
