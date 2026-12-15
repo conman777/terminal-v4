@@ -78,10 +78,11 @@ async function sendApiRequest(url, options = {}) {
     } catch (err) {
       // Only clear tokens if it's actually an auth failure, not a network error
       // Network errors should not log out the user
-      if (err.message === 'Token refresh failed' || err.message === 'No refresh token' || err.message === 'Invalid token response') {
-        if (isAuthScopeCurrent(authScope)) clearTokens(true);
-        throw new Error('Session expired');
-      }
+      const sessionExpired = err.message === 'Token refresh failed' || err.message === 'No refresh token' || err.message === 'Invalid token response';
+      if (sessionExpired && isAuthScopeCurrent(authScope)) clearTokens(true);
+      // A caller that gave up while waiting gets its own abort, not the refresh outcome.
+      requestOptions.signal?.throwIfAborted();
+      if (sessionExpired) throw new Error('Session expired');
       // For network errors, just rethrow without clearing tokens
       throw err;
     }
