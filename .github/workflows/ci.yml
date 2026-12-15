@@ -158,10 +158,11 @@ jobs:
           workspaces: |
             rust
             desktop/tauri/src-tauri
-      # Git Bash's msys perl cannot run OpenSSL's Configure; openssl-src needs Strawberry Perl.
-      - name: Put Strawberry Perl first on PATH (Windows)
+      # Git Bash's msys perl cannot run OpenSSL's Configure, and Git Bash keeps it ahead
+      # of PATH additions, so name Strawberry Perl for openssl-src directly.
+      - name: Use Strawberry Perl for OpenSSL (Windows)
         if: runner.os == 'Windows'
-        run: echo "C:\\Strawberry\\perl\\bin" >> "$GITHUB_PATH"
+        run: echo "OPENSSL_SRC_PERL=C:\\Strawberry\\perl\\bin\\perl.exe" >> "$GITHUB_ENV"
       - name: Check the API server (including its tests)
         run: cargo check -p terminal-v4-api --tests --manifest-path rust/Cargo.toml
       - name: Test the platform-neutral core crate
