@@ -2572,6 +2572,12 @@ impl AppState {
         Ok(self.user_data_dir(user_id)?.join("bookmarks.json"))
     }
 
+    pub(crate) fn problems_dir(&self, user_id: &str) -> Result<PathBuf, String> {
+        let path = self.user_data_dir(user_id)?.join("problems");
+        fs::create_dir_all(&path).map_err(|error| error.to_string())?;
+        Ok(path)
+    }
+
     fn notes_path(&self, user_id: &str) -> Result<PathBuf, String> {
         Ok(self.user_data_dir(user_id)?.join("notes.json"))
     }

@@ -30,6 +30,7 @@ mod open_in_editor;
 mod paired_environments;
 pub mod passkey;
 pub mod preview;
+mod problems;
 mod process_tree;
 pub mod processes;
 mod project_appearance;
@@ -387,6 +388,7 @@ pub fn app(state: AppState) -> Router {
         .merge(structured::context::routes())
         .merge(structured::turn_changes::routes())
         .merge(user_images::routes())
+        .merge(problems::routes())
         .route(
             "/api/structured/sessions/{id}/compact",
             post(compact_structured_session),
