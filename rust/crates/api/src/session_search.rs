@@ -952,7 +952,11 @@ mod persisted_io_tests {
             data_dir: directory.path().into(),
             ..Default::default()
         };
-        let sessions_dir = directory.path().join("users").join("owner").join("sessions");
+        let sessions_dir = directory
+            .path()
+            .join("users")
+            .join("owner")
+            .join("sessions");
         let structured_dir = directory
             .path()
             .join("structured-sessions")

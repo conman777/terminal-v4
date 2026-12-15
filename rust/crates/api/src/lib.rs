@@ -863,8 +863,7 @@ fn request_accepts_gzip(headers: &axum::http::HeaderMap) -> bool {
             let mut kv = param.splitn(2, '=');
             let key = kv.next().unwrap_or("").trim();
             let val = kv.next().unwrap_or("").trim();
-            key.eq_ignore_ascii_case("q")
-                && val.parse::<f32>().is_ok_and(|q| q <= 0.0)
+            key.eq_ignore_ascii_case("q") && val.parse::<f32>().is_ok_and(|q| q <= 0.0)
         })
     })
 }
