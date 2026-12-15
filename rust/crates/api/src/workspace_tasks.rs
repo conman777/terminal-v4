@@ -5108,9 +5108,12 @@ mod worker_durability_tests {
         let dir = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
         fixture_store(dir.path(), "owner", &[workspace.path()]);
-        let (_, task) = claim_tasks(dir.path(), false, &Default::default(), 1)
+        let (_, mut task) = claim_tasks(dir.path(), false, &Default::default(), 1)
             .unwrap()
             .remove(0);
+        // A V4 provider runs through this server's own binary, so the task reaches the
+        // checkpoint without depending on a native agent CLI being installed.
+        task.input.provider = "deepseek".into();
         let task_id = task.id;
         let lock = crate::workspace_git::lock_mutations_for_test().await;
         let (stop, shutdown) = tokio::sync::watch::channel(false);
