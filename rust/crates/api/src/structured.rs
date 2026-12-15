@@ -9216,9 +9216,7 @@ fn apply_structured_thread_update(
 }
 
 fn normalize_structured_cwd(cwd: &str) -> Result<String, String> {
-    let candidate = Path::new(cwd);
-    let resolved = candidate
-        .canonicalize()
+    let resolved = terminal_v4_core::canonicalize_simplified(cwd)
         .map_err(|error| format!("Failed to resolve working directory: {error}"))?;
     if !resolved.is_dir() {
         return Err("Working directory must be a folder".to_string());
@@ -10212,6 +10210,17 @@ mod tests {
         let dir = std::env::temp_dir();
         let result = normalize_structured_cwd(dir.to_str().unwrap());
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn normalize_structured_cwd_returns_the_path_without_a_windows_verbatim_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let expected = terminal_v4_core::canonicalize_simplified(dir.path()).unwrap();
+        let result = normalize_structured_cwd(dir.path().to_str().unwrap()).unwrap();
+        assert_eq!(
+            (result.starts_with(r"\\?\"), Path::new(&result)),
+            (false, expected.as_path())
+        );
     }
 
     #[test]

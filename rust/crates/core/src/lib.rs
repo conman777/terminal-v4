@@ -105,6 +105,58 @@ pub fn home_dir() -> Option<PathBuf> {
     home_dir_from(|key| env::var_os(key), cfg!(windows))
 }
 
+/// Resolves `path` like `std::fs::canonicalize`, but on Windows returns the
+/// ordinary `C:\…` or `\\server\…` form instead of the `\\?\` verbatim form,
+/// so the result matches paths the user typed and paths other tools report.
+pub fn canonicalize_simplified(path: impl AsRef<std::path::Path>) -> std::io::Result<PathBuf> {
+    let resolved = std::fs::canonicalize(path)?;
+    if !cfg!(windows) {
+        return Ok(resolved);
+    }
+    Ok(match resolved.to_str() {
+        Some(text) => PathBuf::from(simplify_verbatim(text).as_ref()),
+        None => resolved,
+    })
+}
+
+/// Drops a Windows `\\?\` disk or `\\?\UNC\` prefix when the rest of the
+/// path means the same thing without it. Anything else is returned unchanged.
+fn simplify_verbatim(path: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    let (simplified, rest) = if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        (Cow::Owned(format!(r"\\{rest}")), rest)
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        let disk = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+        if !disk || bytes.get(2).is_some_and(|next| *next != b'\\') {
+            return Cow::Borrowed(path);
+        }
+        (Cow::Borrowed(rest), rest)
+    } else {
+        return Cow::Borrowed(path);
+    };
+    if rest.split('\\').any(needs_verbatim) {
+        Cow::Borrowed(path)
+    } else {
+        simplified
+    }
+}
+
+fn needs_verbatim(component: &str) -> bool {
+    const DEVICES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+    if component.ends_with('.') && component != "." && component != ".." || component.ends_with(' ')
+    {
+        return true;
+    }
+    let stem = component.split('.').next().unwrap_or(component);
+    let numbered = |prefix: &str| {
+        stem.len() == 4
+            && stem[..3].eq_ignore_ascii_case(prefix)
+            && matches!(stem.as_bytes()[3], b'1'..=b'9')
+    };
+    DEVICES.iter().any(|name| stem.eq_ignore_ascii_case(name)) || numbered("COM") || numbered("LPT")
+}
+
 fn home_dir_from(
     lookup: impl Fn(&str) -> Option<std::ffi::OsString>,
     windows: bool,
@@ -665,6 +717,56 @@ impl StructuredSessionEvent {
 
 #[cfg(test)]
 mod tests {
+
+    mod simplify_verbatim {
+        use super::super::simplify_verbatim;
+
+        #[test]
+        fn drops_the_verbatim_prefix_from_drive_and_unc_paths() {
+            let cases = [
+                r"\\?\C:\Users\me\project",
+                r"\\?\d:\",
+                r"\\?\UNC\server\share\project",
+            ];
+            assert_eq!(
+                cases.map(simplify_verbatim),
+                [r"C:\Users\me\project", r"d:\", r"\\server\share\project",]
+            );
+        }
+
+        #[test]
+        fn leaves_paths_without_a_verbatim_drive_or_unc_prefix_alone() {
+            let cases = [
+                r"C:\Users\me",
+                "/home/me/project",
+                r"\\server\share",
+                r"\\?\Volume{1b3b1146-4076-11e1-84aa-806e6f6e6963}\data",
+                r"\\.\pipe\name",
+                "",
+            ];
+            assert_eq!(cases.map(simplify_verbatim), cases);
+        }
+
+        #[test]
+        fn keeps_the_prefix_when_a_component_only_works_verbatim() {
+            let cases = [
+                r"\\?\C:\work\trailing.",
+                r"\\?\C:\work\trailing \child",
+                r"\\?\C:\work\CON",
+                r"\\?\C:\work\nul.txt",
+                r"\\?\C:\work\com1\child",
+            ];
+            assert_eq!(cases.map(simplify_verbatim), cases);
+        }
+
+        #[test]
+        fn treats_reserved_looking_names_that_are_not_devices_as_ordinary() {
+            assert_eq!(
+                simplify_verbatim(r"\\?\C:\work\console\com10\lpt"),
+                r"C:\work\console\com10\lpt"
+            );
+        }
+    }
 
     mod home_dir {
         use super::super::home_dir_from;
