@@ -55,8 +55,9 @@ export const WorkspacePanel = forwardRef(function WorkspacePanel({ kind, collaps
       setMotion(null);
     };
     if (from === target || reducedMotion()) { finish(); return; }
-    const started = performance.now();
+    let started = null;
     const step = now => {
+      started ??= now;
       const t = Math.min(1, (now - started) / SETTLE_MS);
       setMotion({ width: from + (target - from) * glide(t), settling: true, full: layout });
       if (t < 1) tween.current = requestAnimationFrame(step);
