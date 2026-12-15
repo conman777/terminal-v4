@@ -82,6 +82,10 @@ jobs:
         working-directory: frontend
         run: npx playwright install-deps chromium
       - run: npm run browser:install
+      # The workspace browser keeps Chromium's sandbox on; Ubuntu 24.04 blocks the
+      # unprivileged user namespaces it needs unless AppArmor allows them.
+      - name: Allow Chromium's sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run browser tests
         run: npm run frontend:test:browser
         env:
@@ -115,6 +119,10 @@ jobs:
       - name: Install Chromium system libraries
         run: npx playwright install-deps chromium
       - run: npm run browser:install
+      # The workspace browser keeps Chromium's sandbox on; Ubuntu 24.04 blocks the
+      # unprivileged user namespaces it needs unless AppArmor allows them.
+      - name: Allow Chromium's sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: npm run rust:fmt:check
       - name: Clippy (non-blocking)
         # TODO: make blocking with `-- -D warnings` once the existing warnings are fixed.
