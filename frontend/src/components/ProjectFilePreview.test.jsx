@@ -68,6 +68,14 @@ describe('ProjectFilePreview', () => {
     expect(screen.getByText('Lines 10–24 of 35')).toBeVisible();
   });
 
+  it('quotes the opened line with its file and real line number', async () => {
+    const onQuote = vi.fn();
+    apiFetch.mockResolvedValue(response(preview));
+    render(<ProjectFilePreview {...props} onQuote={onQuote} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Quote line 2' }));
+    expect(onQuote.mock.calls).toEqual([['src/app.js:2\n> target\n']]);
+  });
+
   it('does not admit another page while a request is pending and ignores it after changing files', async () => {
     const first = { ...preview, totalLines: 20 };
     let finish;

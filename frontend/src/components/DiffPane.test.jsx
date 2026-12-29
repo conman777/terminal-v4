@@ -53,6 +53,13 @@ describe('DiffPane', () => {
     ]);
   });
 
+  it('shows each file\'s added and removed counts on screen, not only in its label', async () => {
+    serve();
+    const view = render(<DiffPane workspacePath={REPO} turnRange={TURN} />);
+    await screen.findByLabelText('Diff for src/app.js');
+    expect([...view.container.querySelectorAll('.diff-pane-delta')].map(node => node.textContent)).toEqual(['+1−1', '+2−0', 'bin']);
+  });
+
   it('only offers this turn when a turn range was given and defaults to uncommitted changes', async () => {
     serve();
     render(<DiffPane workspacePath={REPO} />);

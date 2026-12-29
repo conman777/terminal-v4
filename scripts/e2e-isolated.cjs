@@ -9,6 +9,10 @@
 // Env: E2E_SKIP_BUILD=1 reuses an existing debug API binary; E2E_API_BINARY
 // runs a given binary without building; E2E_FRONTEND_DIR serves an already
 // built frontend; E2E_KEEP_TMP=1 keeps the temp dir (also kept on failure).
+//
+// DeepSeek is pointed at a scripted model (e2e/fixtures/orchestra-provider.cjs)
+// so Orchestra specs run real agents without an account. Set DEEPSEEK_BASE_URL
+// to use another endpoint instead.
 const { spawn, spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -67,7 +71,10 @@ async function main() {
   fs.mkdirSync(homeDir);
   const frontendDir = process.env.E2E_FRONTEND_DIR ? path.resolve(process.env.E2E_FRONTEND_DIR) : path.join(tmp, 'frontend');
   let child;
+  let provider;
   const cleanup = () => {
+    provider?.close();
+    provider?.closeAllConnections();
     if (child && child.exitCode === null) child.kill('SIGTERM');
     if (process.env.E2E_KEEP_TMP === '1') console.log(`[e2e] Kept ${tmp}`);
     else fs.rmSync(tmp, { recursive: true, force: true });
@@ -87,6 +94,14 @@ async function main() {
       run(process.execPath, [path.join(frontendRoot, 'node_modules/vite/bin/vite.js'), 'build', '--outDir', frontendDir, '--emptyOutDir'], { cwd: frontendRoot });
     }
 
+    let providerOrigin = '';
+    if (!process.env.DEEPSEEK_BASE_URL) {
+      const { createOrchestraProvider } = require(path.join(frontendRoot, 'e2e/fixtures/orchestra-provider.cjs'));
+      provider = createOrchestraProvider();
+      await new Promise((resolve, reject) => provider.once('error', reject).listen(0, '127.0.0.1', resolve));
+      providerOrigin = `http://127.0.0.1:${provider.address().port}`;
+    }
+
     const port = await freePort();
     const origin = `http://127.0.0.1:${port}`;
     const env = {
@@ -101,6 +116,7 @@ async function main() {
       TERMINAL_USE_TMUX: 'false',
       JWT_SECRET: crypto.randomBytes(32).toString('hex'),
       VAULT_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+      ...(providerOrigin ? { DEEPSEEK_BASE_URL: `${providerOrigin}/v1` } : {}),
     };
     for (const key of ['JWT_SECRET_FILE', 'DATA_DIR', 'ALLOWED_USERNAME', 'TERMINAL_V4_RUNTIME_ROOT']) delete env[key];
 
@@ -111,16 +127,19 @@ async function main() {
     child.stderr.pipe(log);
     await waitForHealth(origin, child);
 
-    const result = spawnSync(process.execPath, [path.join(frontendRoot, 'node_modules/@playwright/test/cli.js'), 'test', ...playwrightArgs], {
-      cwd: frontendRoot,
-      stdio: 'inherit',
-      env: { ...process.env, BASE_URL: origin, E2E_LOCAL_TESTING: process.env.E2E_LOCAL_TESTING || '1' },
+    // Asynchronous, because the scripted model answers from this process.
+    const status = await new Promise((resolve, reject) => {
+      spawn(process.execPath, [path.join(frontendRoot, 'node_modules/@playwright/test/cli.js'), 'test', ...playwrightArgs], {
+        cwd: frontendRoot,
+        stdio: 'inherit',
+        env: { ...process.env, BASE_URL: origin, E2E_LOCAL_TESTING: process.env.E2E_LOCAL_TESTING || '1', ...(providerOrigin ? { E2E_ORCHESTRA_PROVIDER_URL: providerOrigin } : {}) },
+      }).on('error', reject).on('exit', resolve);
     });
-    if (result.status !== 0) {
+    if (status !== 0) {
       console.error(`[e2e] Playwright failed; API log: ${path.join(tmp, 'api.log')}`);
       process.env.E2E_KEEP_TMP = process.env.E2E_KEEP_TMP || '1';
     }
-    process.exitCode = result.status ?? 1;
+    process.exitCode = status ?? 1;
   } finally {
     cleanup();
   }
