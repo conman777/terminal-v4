@@ -68,6 +68,23 @@ describe('refreshTokens across independent same-origin browser tabs', () => {
     expect(requests).toEqual([{ refreshToken: initial.refresh }]);
   });
 
+  it('reuses a rotation that becomes visible only after its own request was refused', async () => {
+    // The tab sees the new access token and the old refresh token until the server has answered it.
+    await second.evaluate(({ refresh, access }) => {
+      const read = Storage.prototype.getItem;
+      const partial = { terminal_refresh_token: refresh, terminal_access_token: access };
+      window.partial = true;
+      Storage.prototype.getItem = function (key) { return (window.partial && partial[key]) || read.call(this, key); };
+      const send = window.fetch;
+      window.fetch = async (...request) => { const response = await send(...request); window.partial = false; return response; };
+    }, { refresh: initial.refresh, access: rotated.access });
+    await start(first); await expect.poll(() => requests.length).toBe(1);
+    await start(second);
+    release(); await Promise.all([finished(first), finished(second)]);
+    expect(await snapshot(second)).toEqual({ outcome: { accessToken: rotated.access }, ...rotated, user: identity });
+    expect(requests).toEqual([{ refreshToken: initial.refresh }, { refreshToken: initial.refresh }]);
+  });
+
   it('reuses a rotation when the waiting tab gets the lock before seeing the new refresh token', async () => {
     await start(first); await expect.poll(() => requests.length).toBe(1);
     await start(second);

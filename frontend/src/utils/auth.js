@@ -217,8 +217,14 @@ export async function refreshTokens() {
         });
         if (started.reused) return started.reused;
         const response = await started.response;
-        await owned(() => {
-          if (!isAuthScopeCurrent(scope) || getRefreshToken() !== refreshToken || getAccessToken() !== accessToken) throw new Error('Authentication changed');
+        const reused = await owned(() => {
+          if (!isAuthScopeCurrent(scope)) throw new Error('Authentication changed');
+          // This tab started with the access token of a rotation whose refresh token it could not see yet,
+          // so the server refused the used one. The rest of that rotation has arrived now.
+          if (response.status === 401 && getAccessToken() === accessToken && getRefreshToken() && getRefreshToken() !== refreshToken) {
+            return { accessToken, user: getUser() };
+          }
+          if (getRefreshToken() !== refreshToken || getAccessToken() !== accessToken) throw new Error('Authentication changed');
           if (!response.ok) {
             if (response.status === 401 || response.status === 403) {
               clearTokens(true);
@@ -226,7 +232,9 @@ export async function refreshTokens() {
             }
             throw new Error('Token refresh temporarily unavailable');
           }
+          return null;
         });
+        if (reused) return reused;
         const data = await response.json();
         return owned(() => {
           if (!isAuthScopeCurrent(scope) || getRefreshToken() !== refreshToken || getAccessToken() !== accessToken) throw new Error('Authentication changed');
