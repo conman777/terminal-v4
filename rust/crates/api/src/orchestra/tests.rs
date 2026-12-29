@@ -1694,6 +1694,52 @@ async fn a_task_with_no_activity_for_20_minutes_or_two_hours_in_total_is_stopped
 }
 
 #[tokio::test]
+async fn a_worker_that_is_still_closing_its_turn_has_not_failed_unless_it_stays_that_way() {
+    let data = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let tasks = json!([
+        {"title": "One", "brief": "Do one.", "agent": "builder-1"},
+        {"title": "Two", "brief": "Do two.", "agent": "builder-1"},
+    ]);
+    let host = FakeHost::with_lead(folder.path(), lead_events(tasks));
+    let clock = Arc::new(std::sync::atomic::AtomicI64::new(T0));
+    let coordinator = clocked(data.path(), &host, &clock);
+    coordinator.start(OWNER, LEAD).await.ok().unwrap();
+    let close = |id: &str| {
+        let mut sessions = host.sessions.lock().unwrap();
+        let session = sessions.get_mut(id).unwrap();
+        session.status = Some("cleanup_required".into());
+        let seq = session.events.len() as i64 + 1;
+        session.events.push(assistant(seq, "Finished."));
+        session.events.push(Event::TurnCompleted {
+            ts: T0,
+            seq: seq + 1,
+            turn_id: "t1".into(),
+            status: "completed".into(),
+        });
+    };
+    until_task(&coordinator, 0, "working").await;
+    let first = host.created()[0].id.clone();
+    close(&first);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(task_view(&coordinator, 0).await["state"], "working");
+    host.sessions
+        .lock()
+        .unwrap()
+        .get_mut(&first)
+        .unwrap()
+        .status = Some("idle".into());
+    assert_eq!(
+        until_task(&coordinator, 0, "done").await["reply"],
+        "Finished."
+    );
+    until_task(&coordinator, 1, "working").await;
+    close(&host.created()[1].id.clone());
+    set_clock(&clock, T0 + 30_000);
+    until_task(&coordinator, 1, "failed").await;
+}
+
+#[tokio::test]
 async fn a_task_waiting_for_an_approval_is_shown_so_and_is_not_timed_out_for_being_idle() {
     let data = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();

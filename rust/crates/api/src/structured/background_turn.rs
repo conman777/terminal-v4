@@ -4,6 +4,16 @@ use crate::v4_agent::background_process::{
     InputAuthorization, OutputQuery, OutputWindow,
 };
 
+/// Screens read the session state often and only for a moment, so a background action waits briefly
+/// for them. A longer hold is still reported, so an action never waits on a Stop.
+async fn lock_session_state<T>(
+    state: &tokio::sync::Mutex<T>,
+) -> Result<tokio::sync::MutexGuard<'_, T>, String> {
+    tokio::time::timeout(std::time::Duration::from_millis(250), state.lock())
+        .await
+        .map_err(|_| "Session is busy; retry background action".into())
+}
+
 pub(in crate::structured) struct BackgroundTurn {
     manager: StructuredSessionManager,
     background: Arc<BackgroundProcesses>,
@@ -404,10 +414,7 @@ impl BackgroundTurn {
                 &self.scope.owner,
                 &self.scope.session_id,
             )?;
-        let state = session
-            .state
-            .try_lock()
-            .map_err(|_| "Session is busy; retry background action")?;
+        let state = lock_session_state(&session.state).await?;
         let incarnation = self.check_state(&state, None)?;
         if request.scope.incarnation != Some(incarnation.0) {
             return Err("Background session identity changed".into());
@@ -487,10 +494,7 @@ impl BackgroundTurn {
                 &self.scope.owner,
                 &self.scope.session_id,
             )?;
-        let state = session
-            .state
-            .try_lock()
-            .map_err(|_| "Session is busy; retry background action")?;
+        let state = lock_session_state(&session.state).await?;
         let incarnation = self.check_state(&state, None)?;
         self.check_checkpoint(incarnation)?;
         self.workspace_identity()?;
@@ -1083,10 +1087,7 @@ impl BackgroundTurn {
                     &actor.scope.owner,
                     &actor.scope.session_id,
                 )?;
-            let state = session
-                .state
-                .try_lock()
-                .map_err(|_| "Session is busy; retry background action")?;
+            let state = lock_session_state(&session.state).await?;
             actor.check_state(&state, Some(prepared.incarnation))?;
             drop(state);
             actor.check_checkpoint(prepared.incarnation)?;

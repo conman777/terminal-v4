@@ -708,6 +708,20 @@ pub(crate) fn user_text(event: &StructuredSessionEvent) -> Option<&str> {
     }
 }
 
+/// How long a worker may take to close a finished turn before it counts as stuck.
+const CLOSING_LIMIT_MS: i64 = 30_000;
+
+/// Whether the worker's turn ended a moment ago and is still being closed. Its thread asks for
+/// cleanup until then, which means a failure only when it stays that way.
+pub(crate) fn is_closing(snapshot: &StructuredSessionSnapshot, now: i64) -> bool {
+    snapshot.status.as_deref() == Some("cleanup_required")
+        && snapshot
+            .events
+            .last()
+            .and_then(event_time)
+            .is_some_and(|last| now - last < CLOSING_LIMIT_MS)
+}
+
 /// How the turn for the session's latest user message went. A turn is over only on an explicit
 /// end: Claude ends its run (`session_ended`), V4 and Codex complete the turn, V4 also goes idle.
 pub(crate) fn worker_outcome(snapshot: &StructuredSessionSnapshot) -> Outcome {

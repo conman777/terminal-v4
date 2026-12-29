@@ -11135,12 +11135,15 @@ impl V4Job {
             let mut compact_committed = false;
             let starts = manager.clone();
             let _pending_start = starts.inner.turn_starts.pending(&session_id, &turn_id);
-            if let V4Work::Turn(options) = &work {
-                let workspace = options.workspace.to_string_lossy();
+            let recorded_workspace = match &work {
+                V4Work::Turn(options) => Some(options.workspace.to_string_lossy().into_owned()),
+                V4Work::Compact(_) => None,
+            };
+            if let Some(workspace) = &recorded_workspace {
                 tokio::select! {
                     biased;
                     _ = controller.cancel.cancelled() => {}
-                    _ = starts.inner.turn_starts.begin(&session_id, &turn_id, &workspace) => {}
+                    _ = starts.inner.turn_starts.begin(&session_id, &turn_id, workspace) => {}
                 }
             }
             let started = sink
@@ -11238,6 +11241,21 @@ impl V4Job {
             } else {
                 "failed"
             };
+            // Reading the changed files can take a while, so it happens before the thread is held
+            // for finalization. The terminal event then finds nothing left to record.
+            if let Some(workspace) = &recorded_workspace {
+                manager
+                    .inner
+                    .turn_starts
+                    .finish(
+                        &manager.inner.config.data_dir,
+                        &owner,
+                        &session_id,
+                        &turn_id,
+                        workspace,
+                    )
+                    .await;
+            }
             let terminal_event = StructuredSessionEvent::TurnCompleted {
                 ts: now_ts(),
                 seq: 0,

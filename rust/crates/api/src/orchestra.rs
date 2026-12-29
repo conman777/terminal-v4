@@ -950,10 +950,12 @@ impl Coordinator {
                 Some(worker) => self.host.session(&current.owner, worker).await?,
                 None => None,
             };
-            let outcome = snapshot
-                .as_ref()
-                .map_or(Outcome::Failed, run::worker_outcome);
             let restarted = interrupted.remove(&index);
+            let outcome = match &snapshot {
+                Some(snapshot) if !restarted && run::is_closing(snapshot, now) => Outcome::Working,
+                Some(snapshot) => run::worker_outcome(snapshot),
+                None => Outcome::Failed,
+            };
             if outcome != Outcome::Working {
                 let declined = current.auto_repair
                     && snapshot

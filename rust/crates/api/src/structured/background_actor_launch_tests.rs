@@ -3407,6 +3407,36 @@ async fn real_agent_turn_requires_private_review_before_releasing_background_out
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_background_action_is_not_refused_while_screens_read_the_session() {
+    let fixture = fixture().await;
+    let (_background, actor, _) = actor_fixture(&fixture).await;
+    let action = started_through_actor(&fixture, &actor, "read", "sleep 20", 30).await;
+    let live = fixture.live.clone();
+    let screen = tokio::spawn(async move {
+        loop {
+            let state = live.state.lock().await;
+            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+            drop(state);
+            tokio::task::yield_now().await;
+        }
+    });
+    let states = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let mut states = Vec::new();
+        for _ in 0..40 {
+            states.push(actor.status(&action).await.map(|snapshot| snapshot.state));
+        }
+        states
+    })
+    .await
+    .unwrap();
+    screen.abort();
+    assert_eq!(states, vec![Ok(BackgroundState::Running); 40]);
+    actor.cancel(&action).await.unwrap();
+    fixture.controller.done.send_replace(true);
+    fixture.manager.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_terminal_outcome_is_committed_once_and_cannot_be_rewritten_by_later_cancel() {
     let fixture = fixture().await;
     let (_background, actor, _) = actor_fixture(&fixture).await;
