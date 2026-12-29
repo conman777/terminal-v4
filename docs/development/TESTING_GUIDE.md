@@ -169,6 +169,38 @@ runs a given binary, `E2E_FRONTEND_DIR` serves an existing build,
 `E2E_KEEP_TMP=1` always keeps the temp dir. Other opt-in flags (`E2E_*`) pass
 through to the specs. It never touches ports 3030/3040 or the installed app's data.
 
+The runner also starts a scripted model (`frontend/e2e/fixtures/orchestra-provider.cjs`)
+on a free loopback port and points `DEEPSEEK_BASE_URL` at it, so specs can use V4's
+own agent without a key or a paid request. Set `DEEPSEEK_BASE_URL` yourself to turn
+that off.
+
+### Orchestra team
+```bash
+npm run test:e2e:isolated -- e2e/orchestra-team.spec.ts
+```
+The scripted model plays the lead, two builders and the reviewer. The builders write
+real files in real worktrees, and the reviewer reads the merged result. Builder 1
+misspells its file the first time, so repair and revision have something to fix.
+Words in the request change the script: `[stubborn]` never fixes the mistake, `[hold]`
+keeps the builders working until the test releases them, `[broken]` rejects the key.
+
+Tests marked `test.fail` pin known defects from
+[Feature evidence](FEATURE_EVIDENCE.md). When a defect is fixed its test reports
+"expected to fail, but passed": change `test.fail` to `test`.
+
+### Testing by hand or with agents
+[Feature evidence](FEATURE_EVIDENCE.md) lists what each feature has been checked with.
+What worked in the December 2026 round:
+
+- Give testers a goal, not steps, and a stand-in model so conversations really happen.
+- Have a second tester try to prove each complaint wrong. Of 13 checked this
+  way, 6 were wrong and 3 only partly right, mostly because the feature was somewhere
+  the tester had not looked.
+- Plant a few bugs in a separate copy and count how many are caught. Never plant them
+  in the checkout, whose `frontend/dist` the live app serves.
+- Do not rely on testers to notice wrong numbers. Four testers followed plans whose task
+  count was one short and none reported it. Unit tests caught it.
+
 ### Root wrapper (frontend suite)
 ```bash
 npm run test:e2e
