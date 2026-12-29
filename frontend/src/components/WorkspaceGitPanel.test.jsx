@@ -3,7 +3,8 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { WorkspaceGitPanel } from './WorkspaceGitPanel';
 import { setUser } from '../utils/auth';
 const apiFetch = vi.fn();
-vi.mock('../utils/api', () => ({ apiFetch: (...args) => apiFetch(...args) }));
+const apiGet = vi.fn(), apiPost = vi.fn();
+vi.mock('../utils/api', () => ({ apiFetch: (...args) => apiFetch(...args), apiGet: (...args) => apiGet(...args), apiPost: (...args) => apiPost(...args) }));
 const path = '/projects/example';
 const tree = { id: 'tree', name: 'Fix example', path: '/tasks/example', branch: 'codex/fix-example', available: true };
 const reply = data => ({ ok: true, json: async () => data });
@@ -23,6 +24,19 @@ describe('WorkspaceGitPanel', () => {
     expect(document.querySelector('script')).toBeNull();
     fireEvent.change(screen.getByLabelText('Review changes'),{target:{value:'staged'}});
     await waitFor(()=>expect(apiFetch.mock.calls.some(([url])=>url.includes('mode=staged'))).toBe(true));
+  });
+  it('commits the changed files from the Git section and reads the changes again', async () => {
+    apiGet.mockResolvedValue({ files: [{ path: 'src/example.js', status: 'M', added: 2, removed: 1 }] });
+    apiPost.mockResolvedValue({ branch: 'feature', pushed: false });
+    render(<WorkspaceGitPanel workspacePath={path} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Commit, push & PR' }));
+    fireEvent.change(await screen.findByLabelText('Commit message'), { target: { value: 'fix: example' } });
+    const reads = () => apiFetch.mock.calls.filter(([url]) => url.includes('/status')).length;
+    const before = reads();
+    fireEvent.click(screen.getByRole('button', { name: 'Commit' }));
+    expect(await screen.findByText('Committed to feature')).toBeVisible();
+    expect(apiPost.mock.calls).toEqual([['/api/workspace/git/commit', { path, message: 'fix: example', push: false }]]);
+    await waitFor(() => expect(reads()).toBe(before + 2));
   });
   it('creates and starts an isolated task in the returned directory', async () => {
     const onStartTask=vi.fn(); apiFetch.mockImplementation(async (url,options)=>options?.method==='POST'?reply(tree):reply(url.includes('/status')?{branch:'main',files:[]}:[]));

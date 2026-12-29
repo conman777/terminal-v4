@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { WorkspaceToolsButton } from './WorkspaceToolsButton';
 import { useState } from 'react';
+import { registerWorkspaceToolsHost } from '../utils/workspaceToolsPanel';
 
 vi.mock('./WorkspaceGitPanel', () => ({ WorkspaceGitPanel: ({ onStartTask }) => <button onClick={() => onStartTask('/worktree')}>Open managed task</button> }));
 vi.mock('./SessionHistorySearch', () => ({ SessionHistorySearch: ({ onSelectSession }) => <button onClick={() => onSelectSession('saved-session')}>Open saved conversation</button> }));
@@ -33,6 +34,15 @@ describe('WorkspaceToolsButton', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Workspace tools' }));
     await screen.findByRole('dialog');
     expect(await screen.findByRole('button', { name: 'Current completed answer' })).toBeInTheDocument();
+  });
+  it('tells its owner when the shared panel opened, so a dialog in front of it can close', () => {
+    const unregister = registerWorkspaceToolsHost();
+    try {
+      const onPanelOpened = vi.fn();
+      render(<WorkspaceToolsButton workspacePath="/project" initialTool="tasks" label="Open tasks" onPanelOpened={onPanelOpened} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Open tasks' }));
+      expect([onPanelOpened.mock.calls.length, screen.queryByRole('dialog')]).toEqual([1, null]);
+    } finally { unregister(); }
   });
   it('uses a named direct tool trigger and selects the requested desktop panel', async () => {
     render(<WorkspaceToolsButton workspacePath="/project" initialTool="history" label="Search history" />);

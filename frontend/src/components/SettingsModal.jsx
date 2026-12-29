@@ -45,6 +45,7 @@ const SETTINGS_NAV_GROUPS = [
       { id: 'mcp', label: 'MCP servers', keywords: 'tools' },
       { id: 'browser', label: 'Agent browser', keywords: 'permissions' },
       { id: 'knowledge', label: 'Account knowledge', keywords: 'memory' },
+      { id: 'tasks', label: 'Tasks & schedules', keywords: 'schedule scheduled daily weekly recurring automation cron workflow' },
     ],
   },
   {
@@ -120,6 +121,7 @@ export function SettingsModal({
   onOpenBookmarks,
   onOpenSystemResources,
   onLaunchProviderTerminal,
+  tasksControl,
   showTabStatusLabels,
   onTabStatusLabelsChange
 }) {
@@ -595,6 +597,24 @@ export function SettingsModal({
               <InstantSavePill active={activeSection === 'messaging'} />
             </div>
             {activeSection === 'messaging' && <div className="session-settings-panel"><TelegramSetting /></div>}
+          </section>
+
+          <section className="session-settings-section" hidden={activeSection !== 'tasks'}>
+            <div className="session-settings-section-heading">
+              <span className="session-settings-section-kicker">Agents</span>
+              <h3>Tasks &amp; schedules</h3>
+            </div>
+            <div className="session-settings-panel session-settings-panel-compact">
+              <div className="form-group session-settings-field">
+                <div className="settings-inline-actions">
+                  <div>
+                    <div className="settings-inline-title">Run an agent once, or every day</div>
+                    <small>Tasks belong to a project. This opens them for the project you are in; they are also under Project tools.</small>
+                  </div>
+                  {tasksControl}
+                </div>
+              </div>
+            </div>
           </section>
 
           <section className="session-settings-section" hidden={activeSection !== 'usage'}>

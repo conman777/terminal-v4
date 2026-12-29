@@ -16,11 +16,13 @@ export function WorkspaceToolsButton(props) {
   useEffect(() => { if (!open && wasOpen.current) triggerRef.current?.focus({ preventScroll: true }); wasOpen.current = open; }, [open]);
   function close() { setOpen(false); }
   return <>
-    <button className={`workspace-tools-button${props.iconOnly ? ' workspace-tools-button-icon-only' : ''}`} type="button" ref={triggerRef} aria-label={accessibleLabel}
+    <button className={props.buttonClassName || `workspace-tools-button${props.iconOnly ? ' workspace-tools-button-icon-only' : ''}`} type="button" ref={triggerRef} aria-label={accessibleLabel}
       aria-haspopup="dialog" aria-expanded={open} title={accessibleLabel}
       disabled={!props.workspacePath} onClick={() => {
-        if (!isMobile && hasWorkspaceToolsHost()) openWorkspaceToolsPanel({ ...props, latestAssistantText: props.readLatestAssistantText?.() ?? props.latestAssistantText });
-        else setOpen(true);
+        if (!isMobile && hasWorkspaceToolsHost()) {
+          openWorkspaceToolsPanel({ ...props, latestAssistantText: props.readLatestAssistantText?.() ?? props.latestAssistantText });
+          props.onPanelOpened?.();
+        } else setOpen(true);
       }}>
       {props.icon || (props.iconOnly && <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         {props.initialTool === 'git'

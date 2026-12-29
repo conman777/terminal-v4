@@ -1893,6 +1893,9 @@ function AppContent({ serverControl }) {
                 setShowSystemResources(true);
               }}
               onLaunchProviderTerminal={handleLaunchProviderTerminal}
+              tasksControl={<WorkspaceToolsButton label="Open Tasks & schedules" buttonClassName="btn-secondary btn-small" initialTool="tasks" workspacePath={navigationWorkspacePath} currentSessionId={navigationSession?.id}
+                readLatestAssistantText={readNavigationResponse} onStartTask={handleRequestNewSession} onSelectSession={handleSelectHistorySession}
+                onInsertPrompt={insertNavigationPrompt && (prompt => { setShowSettings(false); insertNavigationPrompt(prompt); })} onPanelOpened={() => setShowSettings(false)} />}
               showTabStatusLabels={showTabStatusLabels}
               onTabStatusLabelsChange={updateShowTabStatusLabels}
             />

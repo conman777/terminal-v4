@@ -1,9 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { apiFetch } from '../utils/api';
+import { useWorkspaceGitStatus } from '../hooks/useWorkspaceGitStatus';
 import { DiffView } from './DiffView';
+import { ThreadGitActions } from './ThreadCardActions';
 import { prepareWorktreeCreation } from '../utils/worktreeCreationIntent';
 import { discardUnfinishedWorktree, fetchWorktreeProgress } from '../utils/worktreeProgress';
 import { WorktreeSetupCard } from './WorktreeSetupCard';
+import './ThreadDetailsCard.css';
 import './WorkspaceGitPanel.css';
 
 async function request(url, options) {
@@ -37,6 +40,7 @@ function GitWorkspace({ workspacePath, onStartTask, turnRange }) {
   const [worktreeAttempt, setWorktreeAttempt] = useState(false);
   const [activeOperation, setActiveOperation] = useState(null);
   const mounted = useRef(false);
+  const checkout = useWorkspaceGitStatus(workspacePath);
   const id = useId();
   const reviewRange = mode === 'turn' ? turnRange : { base, ...(checkpointId ? { checkpointId } : {}) };
   const query = new URLSearchParams({ path: workspacePath, mode, ...reviewRange }).toString();
@@ -76,7 +80,7 @@ function GitWorkspace({ workspacePath, onStartTask, turnRange }) {
   }
 
   return <section className="workspace-git-panel" aria-label="Git review and isolated tasks">
-    <header><h3>Git &amp; worktrees</h3><p>Review changes, manage isolated tasks, and save file checkpoints.</p></header>
+    <header><h3>Git &amp; worktrees</h3><p>Review and commit changes, manage isolated tasks, and save file checkpoints.</p></header>
     <div className="workspace-git-toolbar">
       <label htmlFor={id + '-mode'}>Review changes</label>
       <select id={id + '-mode'} value={mode} disabled={busy} onChange={event => {
@@ -88,7 +92,7 @@ function GitWorkspace({ workspacePath, onStartTask, turnRange }) {
         <option value="unstaged">Unstaged and new files</option><option value="staged">Staged changes</option>
         <option value="base">Branch compared with base</option>{checkpointId && <option value="checkpoint">Since checkpoint</option>}
       </select>
-      <button type="button" disabled={busy || loading} onClick={() => setRefresh(value => value + 1)}>Refresh Git</button>
+      <button type="button" disabled={busy || loading} onClick={() => { checkout.refresh(); setRefresh(value => value + 1); }}>Refresh Git</button>
       {status && <small>{status.branch || 'Detached HEAD'}</small>}
     </div>
     {mode === 'base' && <form className="workspace-git-inline" onSubmit={event => { event.preventDefault(); setBase(baseDraft.trim()); }}>
@@ -101,6 +105,8 @@ function GitWorkspace({ workspacePath, onStartTask, turnRange }) {
       catch (failure) { setError(failure.message); }
     }}>Use a new worktree request</button></div>}
 
+    {checkout.branch && <ThreadGitActions cwd={workspacePath} branch={checkout.branch} files={checkout.files}
+      onChanged={() => { checkout.refresh(); setRefresh(value => value + 1); }} />}
     {loading && <p role="status">Loading Git workspace…</p>}
     {status && <>
       {status.truncated && <p>File list exceeds the preview limit. Review remaining changes locally.</p>}

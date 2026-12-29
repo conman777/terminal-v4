@@ -269,6 +269,15 @@ describe('SettingsModal', () => {
     expect(onSave).toHaveBeenCalledWith('session-1', '/workspace-next');
   });
 
+  it.each(['schedule', 'task', 'daily'])('finds tasks when searching for "%s" and offers to open them', query => {
+    const openTasks = vi.fn();
+    render(<SettingsModal {...buildProps()} tasksControl={<button type="button" onClick={openTasks}>Open Tasks &amp; schedules</button>} />);
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Filter settings' }), { target: { value: query } });
+    fireEvent.click(screen.getByRole('button', { name: 'Tasks & schedules' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Tasks & schedules' }));
+    expect([screen.getByRole('heading', { name: 'Tasks & schedules' }).closest('[hidden]'), openTasks.mock.calls.length]).toEqual([null, 1]);
+  });
+
   it('groups navigation into General, Agents, Integrations, and Diagnostics', () => {
     render(<SettingsModal {...buildProps()} />);
     const nav = screen.getByRole('navigation', { name: 'Settings sections' });
@@ -283,7 +292,7 @@ describe('SettingsModal', () => {
       within(within(nav).getByRole('group', { name: 'Agents' }))
         .getAllByRole('button')
         .map(btn => btn.textContent)
-    ).toEqual(['Providers', 'MCP servers', 'Agent browser', 'Account knowledge']);
+    ).toEqual(['Providers', 'MCP servers', 'Agent browser', 'Account knowledge', 'Tasks & schedules']);
 
     expect(
       within(within(nav).getByRole('group', { name: 'Integrations' }))
