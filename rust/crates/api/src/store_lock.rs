@@ -46,7 +46,7 @@ impl LockedFile {
         Ok(Self::held(file))
     }
 
-    /// Takes over a file that the caller has just locked, for as long or as short as it lives.
+    /// Takes over a file that the caller locks itself. Unlocking one that never got its lock does nothing.
     pub(crate) fn held(file: std::fs::File) -> Self {
         Self(file)
     }

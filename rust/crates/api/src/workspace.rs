@@ -245,7 +245,7 @@ pub(crate) fn validate_profile(profile: &WorkspaceProfile) -> Result<(), ApiErro
 
 pub(crate) static PROFILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn lock_record_writer(path: &std::path::Path) -> Result<std::fs::File, ApiError> {
+fn lock_record_writer(path: &std::path::Path) -> Result<crate::store_lock::LockedFile, ApiError> {
     let root = path
         .ancestors()
         .find(|part| {
@@ -297,7 +297,7 @@ fn lock_record_writer(path: &std::path::Path) -> Result<std::fs::File, ApiError>
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(file),
+            Ok(()) => return Ok(crate::store_lock::LockedFile::held(file)),
             Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(10))
             }

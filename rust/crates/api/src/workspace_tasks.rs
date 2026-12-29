@@ -3547,7 +3547,7 @@ fn durable_delegation_terminal_locked<T>(
     if !lock.metadata().map_err(|_| unavailable())?.is_file() {
         return Err(unavailable());
     }
-    lock.lock().map_err(|_| unavailable())?;
+    let _lock = LockedFile::wait(lock).map_err(|_| unavailable())?;
     let read_existing =
         |path: &FsPath, limit: u64, sync_file: bool| -> Result<Option<Vec<u8>>, ApiError> {
             let mut file = match std::fs::OpenOptions::new()
@@ -4112,7 +4112,7 @@ fn recover_delegation_record<G>(
     if !lock.metadata().map_err(|_| unavailable())?.is_file() {
         return Err(unavailable());
     }
-    lock.lock().map_err(|_| unavailable())?;
+    let _lock = LockedFile::wait(lock).map_err(|_| unavailable())?;
     let _authorization = authorize()?;
     let mut store = read_store(data_dir, owner)?;
     let Some(task) = store.tasks.iter_mut().find(|task| task.id == task_id) else {

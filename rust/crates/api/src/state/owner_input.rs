@@ -1,7 +1,8 @@
 //! Per-owner ordering for revocation and supervised raw-input delivery.
+use crate::store_lock::LockedFile;
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{File, OpenOptions},
+    fs::OpenOptions,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -149,7 +150,7 @@ fn operation_time(operation: &str) -> Result<i64, String> {
 }
 
 pub(crate) struct OwnerInputGuard {
-    file: File,
+    file: LockedFile,
     path: PathBuf,
     owner_hash: String,
 }
@@ -436,7 +437,7 @@ pub(super) fn acquire(
         .open(&path)
         .map_err(|_| "Owner input lock unavailable")?;
     let guard = OwnerInputGuard {
-        file,
+        file: LockedFile::held(file),
         path,
         owner_hash,
     };
@@ -475,6 +476,16 @@ mod tests {
     fn test_db(connection: rusqlite::Connection) -> rusqlite::Connection {
         connection.execute_batch("CREATE TABLE IF NOT EXISTS owner_input_locks(owner_hash TEXT PRIMARY KEY, device TEXT NOT NULL, inode TEXT NOT NULL); CREATE TABLE IF NOT EXISTS owner_input_receipts(sequence INTEGER PRIMARY KEY AUTOINCREMENT, owner_hash TEXT NOT NULL, session_hash TEXT NOT NULL, session_id TEXT NOT NULL, operation_id TEXT NOT NULL, status TEXT NOT NULL, issued_ms INTEGER NOT NULL, UNIQUE(owner_hash, operation_id)); CREATE TABLE IF NOT EXISTS owner_input_watermarks(owner_hash TEXT PRIMARY KEY, observed_ms INTEGER NOT NULL)").unwrap();
         connection
+    }
+
+    #[test]
+    fn a_finished_check_frees_the_owner_while_a_started_program_still_has_the_lock_open() {
+        let root = tempfile::tempdir().unwrap();
+        let guard = acquire(root.path(), "alice", Duration::ZERO).unwrap();
+        let _inherited = guard.file.try_clone().unwrap();
+        assert!(acquire(root.path(), "alice", Duration::ZERO).is_err());
+        drop(guard);
+        assert!(acquire(root.path(), "alice", Duration::ZERO).is_ok());
     }
 
     #[test]
