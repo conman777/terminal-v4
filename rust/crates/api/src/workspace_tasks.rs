@@ -1,4 +1,4 @@
-use crate::{auth::AuthenticatedUser, state::AppState, ApiError};
+use crate::{auth::AuthenticatedUser, state::AppState, store_lock::LockedFile, ApiError};
 use axum::{
     extract::{Path, Query, State},
     Extension, Json, Router,
@@ -547,11 +547,11 @@ fn journal_path(data_dir: &FsPath) -> PathBuf {
         .join("outcome-journal.jsonl")
 }
 
-fn journal_guard(data_dir: &FsPath) -> std::io::Result<std::fs::File> {
-    let file = lock_file(data_dir, "outcome-journal.lock")
-        .map_err(|error| std::io::Error::other(error.message))?;
-    file.lock()?;
-    Ok(file)
+fn journal_guard(data_dir: &FsPath) -> std::io::Result<LockedFile> {
+    LockedFile::wait(
+        lock_file(data_dir, "outcome-journal.lock")
+            .map_err(|error| std::io::Error::other(error.message))?,
+    )
 }
 
 fn append_outcome_journal(
@@ -823,7 +823,10 @@ fn read_owner_schedules_sync(
     use std::io::Read;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let unavailable = || "Schedule storage is unavailable or busy".to_string();
-    let _local = STORE_LOCK.try_lock().map_err(|_| unavailable())?;
+    let _local = STORE_LOCKS
+        .for_directory(data_dir)
+        .try_lock()
+        .map_err(|_| unavailable())?;
     let root = match data_dir.canonicalize() {
         Ok(root) => root,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -901,7 +904,8 @@ fn read_owner_schedules_sync(
     if !same_lock()? {
         return Err(unavailable());
     }
-    lock.try_lock().map_err(|_| unavailable())?;
+    let _file_lock = LockedFile::try_new(lock.try_clone().map_err(|_| unavailable())?)
+        .map_err(|_| unavailable())?;
     if !same_directory()? || !same_lock()? {
         return Err(unavailable());
     }
@@ -3468,11 +3472,9 @@ fn lock_file(data_dir: &FsPath, name: &str) -> Result<std::fs::File, ApiError> {
         .map_err(|_| ApiError::internal("Task storage unavailable"))
 }
 
-fn store_file_lock(data_dir: &FsPath) -> Result<std::fs::File, ApiError> {
-    let file = lock_file(data_dir, "store.lock")?;
-    file.lock()
-        .map_err(|_| ApiError::internal("Task storage unavailable"))?;
-    Ok(file)
+fn store_file_lock(data_dir: &FsPath) -> Result<LockedFile, ApiError> {
+    LockedFile::wait(lock_file(data_dir, "store.lock")?)
+        .map_err(|_| ApiError::internal("Task storage unavailable"))
 }
 
 #[cfg(test)]
@@ -3515,7 +3517,10 @@ fn durable_delegation_terminal_locked<T>(
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     let unavailable = || ApiError::internal("Saved task result is unavailable or ambiguous");
-    let _guard = STORE_LOCK.lock().map_err(|_| unavailable())?;
+    let _guard = STORE_LOCKS
+        .for_directory(data_dir)
+        .lock()
+        .map_err(|_| unavailable())?;
     match data_dir.canonicalize() {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Ok(canonical) if canonical == data_dir => {}
@@ -3640,15 +3645,14 @@ fn durable_delegation_terminal_locked<T>(
     ))
 }
 
-fn worker_lease(data_dir: &FsPath) -> Result<std::fs::File, ApiError> {
-    let file = lock_file(data_dir, "worker.lock")?;
-    file.try_lock()
+fn worker_lease(data_dir: &FsPath) -> Result<LockedFile, ApiError> {
+    let lease = LockedFile::try_new(lock_file(data_dir, "worker.lock")?)
         .map_err(|_| ApiError::internal("Another task worker owns this data directory"))?;
     ensure_worker_protocol(data_dir)?;
-    Ok(file)
+    Ok(lease)
 }
 
-static STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static STORE_LOCKS: crate::store_lock::DirectoryLocks = crate::store_lock::DirectoryLocks::new();
 static LAUNCH_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static WORKERS: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<PathBuf, tokio::sync::watch::Sender<bool>>>,
@@ -3839,7 +3843,8 @@ async fn edit_store<T: Send + 'static>(
     edit: impl FnOnce(&mut TaskStore) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
     tokio::task::spawn_blocking(move || {
-        let _guard = STORE_LOCK
+        let _guard = STORE_LOCKS
+            .for_directory(&data_dir)
             .lock()
             .map_err(|_| ApiError::internal("Task storage unavailable"))?;
         let _file_guard = store_file_lock(&data_dir)?;
@@ -3921,7 +3926,8 @@ pub(crate) async fn launch_held_delegation<T: Send + 'static>(
         return Err(ApiError::bad_request("Invalid child session ID"));
     }
     tokio::task::spawn_blocking(move || {
-        let _guard = STORE_LOCK
+        let _guard = STORE_LOCKS
+            .for_directory(&data_dir)
             .lock()
             .map_err(|_| ApiError::internal("Task storage unavailable"))?;
         let _file_guard = store_file_lock(&data_dir)?;
@@ -4083,7 +4089,10 @@ fn recover_delegation_record<G>(
         return Err(ApiError::internal("Delegated task scope changed"));
     }
     let unavailable = || ApiError::internal("Saved delegated task is unavailable");
-    let _guard = STORE_LOCK.lock().map_err(|_| unavailable())?;
+    let _guard = STORE_LOCKS
+        .for_directory(data_dir)
+        .lock()
+        .map_err(|_| unavailable())?;
     let directory = data_dir.join("workspace-tasks");
     let path = store_path(data_dir, owner);
     match std::fs::symlink_metadata(&path) {
@@ -4436,7 +4445,8 @@ async fn list(
     let data_dir = state.config().data_dir.clone();
     let owner = user.user_id;
     let store = tokio::task::spawn_blocking(move || {
-        let _guard = STORE_LOCK
+        let _guard = STORE_LOCKS
+            .for_directory(&data_dir)
             .lock()
             .map_err(|_| ApiError::internal("Task storage unavailable"))?;
         let _file_guard = store_file_lock(&data_dir)?;
@@ -4762,7 +4772,8 @@ pub(crate) async fn commit_reviewed_schedule(
     cancelled: impl Fn() -> bool + Send + 'static,
 ) -> Result<ScheduleRecord, ApiError> {
     tokio::task::spawn_blocking(move || {
-        let _guard = STORE_LOCK
+        let _guard = STORE_LOCKS
+            .for_directory(&reviewed.data_dir)
             .lock()
             .map_err(|_| ApiError::internal("Task storage unavailable"))?;
         let _file_guard = store_file_lock(&reviewed.data_dir)?;
@@ -4940,7 +4951,8 @@ async fn delete_schedule(
 }
 
 pub(crate) fn has_pending_workspace(data: &FsPath, path: &FsPath) -> Result<bool, ApiError> {
-    let _guard = STORE_LOCK
+    let _guard = STORE_LOCKS
+        .for_directory(data)
         .lock()
         .map_err(|_| ApiError::internal("Task storage unavailable"))?;
     let _file_guard = store_file_lock(data)?;
@@ -5033,7 +5045,8 @@ fn claim_tasks_with_deadline(
     capacity: usize,
 ) -> Result<(Vec<ClaimedTask>, Option<u64>), ApiError> {
     let mut due_at: Option<u64> = None;
-    let _guard = STORE_LOCK
+    let _guard = STORE_LOCKS
+        .for_directory(data_dir)
         .lock()
         .map_err(|_| ApiError::internal("Task storage unavailable"))?;
     let _file_guard = store_file_lock(data_dir)?;
@@ -5325,6 +5338,24 @@ mod worker_durability_tests {
             std::fs::read_to_string(&marker_path).unwrap(),
             format!("{{\"protocol\":{WORKER_PROTOCOL}}}")
         );
+    }
+
+    #[test]
+    fn a_released_lease_is_free_while_a_started_program_still_has_it_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let lease = worker_lease(dir.path()).unwrap();
+        let _inherited = lease.try_clone().unwrap();
+        drop(lease);
+        assert!(worker_lease(dir.path()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn work_in_one_data_directory_does_not_make_another_look_busy() {
+        let (busy, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        drop(store_file_lock(data.path()).unwrap());
+        let _held = STORE_LOCKS.for_directory(busy.path()).lock().unwrap();
+        let schedules = read_owner_schedules(data.path().into(), "owner".into()).await;
+        assert_eq!(schedules.map(|found| found.len()), Ok(0));
     }
 
     #[test]
@@ -6341,7 +6372,8 @@ async fn persist_final_record(data_dir: PathBuf, owner: String, record: TaskReco
         let directory = data_dir.clone();
         let user = owner.clone();
         let result = tokio::task::spawn_blocking(move || {
-            let _guard = STORE_LOCK
+            let _guard = STORE_LOCKS
+                .for_directory(&directory)
                 .lock()
                 .map_err(|_| ApiError::internal("Task storage unavailable"))?;
             let _file_guard = store_file_lock(&directory)?;
@@ -7965,7 +7997,7 @@ mod reviewed_schedule_tests {
         let reviewed = prepare(data.path(), workspace.path()).await;
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = cancelled.clone();
-        let guard = STORE_LOCK.lock().unwrap();
+        let guard = STORE_LOCKS.for_directory(data.path()).lock().unwrap();
         let task = tokio::spawn(commit_reviewed_schedule(
             reviewed,
             now_ms() as i64 + 60_000,

@@ -281,7 +281,10 @@ fn commit_locked(
         },
     };
     let unavailable = || "Schedule storage is unavailable or busy".to_string();
-    let _local = STORE_LOCK.try_lock().map_err(|_| unavailable())?;
+    let _local = STORE_LOCKS
+        .for_directory(&reviewed.data_dir)
+        .try_lock()
+        .map_err(|_| unavailable())?;
     if cancelled() || expires_at <= now_ms() as i64 {
         return Err("Schedule approval expired or was cancelled".into());
     }
@@ -323,7 +326,8 @@ fn commit_locked(
     if !lock_meta.is_file() || !safe(&lock_meta) || lock_meta.nlink() != 1 {
         return Err(unavailable());
     }
-    lock_file.try_lock().map_err(|_| unavailable())?;
+    let _file_lock = LockedFile::try_new(lock_file.try_clone().map_err(|_| unavailable())?)
+        .map_err(|_| unavailable())?;
     let path = store_path(&root, &reviewed.owner);
     let name = CString::new(path.file_name().ok_or_else(unavailable)?.as_bytes())
         .map_err(|_| unavailable())?;

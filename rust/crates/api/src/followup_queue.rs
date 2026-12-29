@@ -358,7 +358,7 @@ impl QueueStore {
         if self.fail_fast {
             let started = std::time::Instant::now();
             loop {
-                match STORE_LOCK.try_lock() {
+                match STORE_LOCKS.for_directory(&self.data).try_lock() {
                     Ok(guard) => return Ok(guard),
                     Err(std::sync::TryLockError::Poisoned(_)) => {
                         return Err(unavailable("Queue store lock is unavailable"));
@@ -374,7 +374,8 @@ impl QueueStore {
                 }
             }
         } else {
-            STORE_LOCK
+            STORE_LOCKS
+                .for_directory(&self.data)
                 .lock()
                 .map_err(|_| unavailable("Queue store lock is unavailable"))
         }
@@ -1541,11 +1542,11 @@ const SCHEMA_VERSION: u8 = 1;
 const MAX_OWNER_BYTES: usize = 512;
 const MAX_TEXT_CHARS: usize = 50_000;
 const ACCEPTANCE_HEADROOM: usize = 1_024;
-static STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static STORE_LOCKS: crate::store_lock::DirectoryLocks = crate::store_lock::DirectoryLocks::new();
 
 #[cfg(test)]
-pub(crate) fn hold_store_lock_for_test() -> std::sync::MutexGuard<'static, ()> {
-    STORE_LOCK.lock().unwrap()
+pub(crate) fn hold_store_lock_for_test(data: &Path) -> std::sync::MutexGuard<'static, ()> {
+    STORE_LOCKS.for_directory(data).lock().unwrap()
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -2331,11 +2332,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_busy_queue_in_one_data_directory_does_not_make_another_look_busy() {
+        let (_data, _workspace, scope, store) = setup();
+        let busy = tempfile::tempdir().unwrap();
+        let _held = hold_store_lock_for_test(busy.path());
+        assert!(store.fail_fast().hold(&scope, HoldReason::Manual).is_ok());
+    }
+
     #[cfg(all(unix, feature = "queued-authority-preview"))]
     #[test]
     fn authority_initialization_fails_promptly_when_queue_store_is_busy() {
         let (data, _workspace, _scope, store) = setup();
-        let guard = STORE_LOCK.lock().unwrap();
+        let guard = hold_store_lock_for_test(data.path());
         let started = std::time::Instant::now();
         let error = store
             .fail_fast()

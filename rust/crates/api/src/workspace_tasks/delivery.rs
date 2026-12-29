@@ -125,7 +125,8 @@ pub(super) fn claim_deliveries_checked(
     if std::env::var_os("TASK_TEST_DELIVERY_HOLD").is_some_and(|hold| FsPath::new(&hold).exists()) {
         return Ok((Vec::new(), true));
     }
-    let _guard = STORE_LOCK
+    let _guard = STORE_LOCKS
+        .for_directory(data_dir)
         .lock()
         .map_err(|_| ApiError::internal("Task storage unavailable"))?;
     let _file_guard = store_file_lock(data_dir)?;

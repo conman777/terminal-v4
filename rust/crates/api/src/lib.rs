@@ -71,6 +71,7 @@ mod state;
 #[cfg(test)]
 mod static_frontend_route_tests;
 mod storage;
+mod store_lock;
 mod structured;
 mod structured_share;
 mod system_rebuild;

@@ -6126,7 +6126,7 @@ mod tests {
                 username: "fixture".into(),
             }))
             .with_state(state.clone());
-        let storage_guard = crate::followup_queue::hold_store_lock_for_test();
+        let storage_guard = crate::followup_queue::hold_store_lock_for_test(data.path());
         let pending = tokio::spawn(async move {
             app.oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
                 .await
@@ -6433,7 +6433,7 @@ mod tests {
             }))
             .with_state(state.clone());
         let body = json!({"operationId":Uuid::new_v4(),"expectedQueueRevision":0,"operation":{"kind":"enqueue","itemId":Uuid::new_v4(),"text":"paired","runWhenIdle":false}});
-        let store_guard = crate::followup_queue::hold_store_lock_for_test();
+        let store_guard = crate::followup_queue::hold_store_lock_for_test(data.path());
         let response = tokio::time::timeout(
             std::time::Duration::from_secs(2),
             app.oneshot(
