@@ -8,7 +8,7 @@ const MAX_LEDGER_BYTES: u64 = 2 * 1024 * 1024;
 #[derive(Debug)]
 pub(super) struct SessionLease {
     #[cfg(unix)]
-    _file: fs::File,
+    _file: crate::store_lock::LockedFile,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -88,7 +88,9 @@ pub(super) fn acquire_lease(
     let path = session_file(config, "structured-session-leases", user_id, id, "lock")?;
     let file = open_private(&path, false)?;
     match file.try_lock() {
-        Ok(()) => Ok(SessionLease { _file: file }),
+        Ok(()) => Ok(SessionLease {
+            _file: crate::store_lock::LockedFile::held(file),
+        }),
         Err(fs::TryLockError::WouldBlock) => {
             Err("Session is being changed by another manager; try again".into())
         }

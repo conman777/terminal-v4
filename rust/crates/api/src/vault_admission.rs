@@ -1,6 +1,7 @@
+use crate::store_lock::LockedFile;
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{File, OpenOptions},
+    fs::OpenOptions,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     time::Duration,
@@ -42,7 +43,7 @@ pub(crate) fn api_error(error: String) -> crate::ApiError {
     }
 }
 
-pub(crate) struct Lease(File);
+pub(crate) struct Lease(LockedFile);
 
 fn refused(refusal: crate::lock_identity::Refusal, owner_hash: &str) -> String {
     use crate::lock_identity::Refusal;
@@ -97,7 +98,7 @@ fn acquire(data: &Path, owner: &str, mode: libc::c_int) -> Result<Lease, String>
             unavailable()
         });
     }
-    let lease = Lease(file);
+    let lease = Lease(LockedFile::held(file));
     let opened = lease.0.metadata().map_err(|_| unavailable())?;
     let current = std::fs::symlink_metadata(&path).map_err(|_| unavailable())?;
     if !opened.is_file()
@@ -175,6 +176,16 @@ mod tests {
         let request = shared(root.path(), "alice").unwrap();
         assert!(matches!(exclusive(root.path(), "alice"), Err(error) if error == BUSY));
         assert!(exclusive(root.path(), "bob").is_ok());
+        drop(request);
+        assert!(exclusive(root.path(), "alice").is_ok());
+    }
+
+    #[test]
+    fn a_finished_request_frees_the_owner_while_a_started_program_still_has_the_lock_open() {
+        let root = tempfile::tempdir().unwrap();
+        database(root.path());
+        let request = shared(root.path(), "alice").unwrap();
+        let _inherited = request.0.try_clone().unwrap();
         drop(request);
         assert!(exclusive(root.path(), "alice").is_ok());
     }

@@ -15,6 +15,7 @@
 //! Creation is explicit; opening a damaged or missing ledger never recreates it.
 
 use crate::followup_queue::{Mutation, MutationReceipt, QueueOperation};
+use crate::store_lock::LockedFile;
 #[cfg(unix)]
 use rusqlite::OpenFlags;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -200,8 +201,8 @@ pub(super) enum Admission {
 pub(super) struct Outbox {
     db: Mutex<Connection>,
     data_root: PathBuf,
-    _lock: File,
-    _provision_guard: Option<File>,
+    _lock: LockedFile,
+    _provision_guard: Option<LockedFile>,
 }
 
 #[cfg(unix)]
@@ -1618,13 +1619,13 @@ impl Outbox {
             ),
         }
         check_parent(&path)?;
-        let mut guard = std::fs::OpenOptions::new()
+        let guard = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&guard_path)
             .map_err(|_| "Outbox guard is unavailable")?;
-        lock_file(&guard)?;
+        let mut guard = lock_file(guard)?;
         check_file(&guard_path)?;
         let opened = guard
             .metadata()
@@ -1686,7 +1687,7 @@ impl Outbox {
             .write(true)
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-        let (mut guard, created) = if !create {
+        let (guard, created) = if !create {
             (
                 options
                     .open(&guard_path)
@@ -1708,7 +1709,7 @@ impl Outbox {
                 Err(_) => return Err("Cannot create outbox guard".into()),
             }
         };
-        lock_file(&guard)?;
+        let mut guard = lock_file(guard)?;
         check_file(&guard_path)?;
         let opened = guard
             .metadata()
@@ -1778,7 +1779,7 @@ impl Outbox {
             .custom_flags(libc::O_NOFOLLOW)
             .open(path.join("owner.lock"))
             .map_err(|_| "Cannot create outbox lock")?;
-        lock_file(&lock)?;
+        let lock = lock_file(lock)?;
         let dbfile = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -1849,7 +1850,7 @@ impl Outbox {
             .custom_flags(libc::O_NOFOLLOW)
             .open(path.join("owner.lock"))
             .map_err(|_| "Cannot open outbox lock")?;
-        lock_file(&lock)?;
+        let lock = lock_file(lock)?;
         let db = Connection::open_with_flags(
             path.join("outbox.sqlite3"),
             OpenFlags::SQLITE_OPEN_READ_WRITE,
@@ -3078,12 +3079,12 @@ fn outbox_identity(path: &Path) -> Result<OutboxIdentity> {
 }
 
 #[cfg(unix)]
-fn lock_file(file: &File) -> Result<()> {
+fn lock_file(file: File) -> Result<LockedFile> {
     use std::os::fd::AsRawFd;
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err("Outbox is already in use".into());
     }
-    Ok(())
+    Ok(LockedFile::held(file))
 }
 #[cfg(unix)]
 fn check_parent(path: &Path) -> Result<()> {

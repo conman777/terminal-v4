@@ -2,6 +2,7 @@
 //!
 //! An unclean release remains unconfirmed. The database and lock identity must
 //! remain intact; older binaries do not honor these leases.
+use crate::store_lock::LockedFile;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use std::{
@@ -68,7 +69,7 @@ pub(super) struct LiveLease {
     directory: LeaseDirectory,
     key: [u8; 32],
     path: PathBuf,
-    file: File,
+    file: LockedFile,
     device: u64,
     inode: u64,
     epoch: uuid::Uuid,
@@ -271,7 +272,7 @@ impl ManagerLeases {
     fn open_existing(
         &self,
         owner: &str,
-    ) -> Result<Option<([u8; 32], LeaseDirectory, PathBuf, File, (u64, u64))>, String> {
+    ) -> Result<Option<([u8; 32], LeaseDirectory, PathBuf, LockedFile, (u64, u64))>, String> {
         let key = self.scope(owner)?;
         let db = self.root.database(false)?;
         let exists: bool = db.query_row(
@@ -309,6 +310,7 @@ impl ManagerLeases {
             }
             Err(_) => return Err("Cannot lock session ownership".into()),
         }
+        let file = LockedFile::held(file);
         directory.validate(&self.root)?;
         file_is_safe(&file, &path, Some(expected))?;
         Ok(Some((key, directory, path, file, expected)))
@@ -464,6 +466,7 @@ impl ManagerLeases {
             }
             Err(_) => return Err("Cannot lock session ownership".into()),
         }
+        let file = LockedFile::held(file);
         file_is_safe(&file, &path, Some(expected))?;
         directory.validate(&self.root)?;
         if read_marker(&file, &key)?.0 != CLEAN {

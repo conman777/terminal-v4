@@ -1,4 +1,5 @@
 //! V4-owned browser tools. Only new processes and private, disposable profiles are supported.
+use crate::store_lock::LockedFile;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -28,7 +29,7 @@ const IMAGE_INVENTORY: &str = include_str!("../browser_image_inventory.js");
 pub(crate) const SETTINGS_BUSY: &str =
     "Browser settings are busy with an active action or pending cleanup; stop the agent or retry shortly";
 tokio::task_local! {
-    static ACTION_SETTINGS_LEASE: Arc<std::fs::File>;
+    static ACTION_SETTINGS_LEASE: Arc<LockedFile>;
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -219,7 +220,7 @@ fn private_directory(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-fn settings_lease(data: &Path, owner: &str, shared: bool) -> Result<std::fs::File, String> {
+fn settings_lease(data: &Path, owner: &str, shared: bool) -> Result<LockedFile, String> {
     let directory = config_directory(data, owner)?;
     private_directory(&data.join("v4-browser"))?;
     private_directory(&directory)?;
@@ -267,6 +268,7 @@ fn settings_lease(data: &Path, owner: &str, shared: bool) -> Result<std::fs::Fil
             return Err("Browser settings lock is unavailable".into())
         }
     }
+    let file = LockedFile::held(file);
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -281,7 +283,7 @@ fn settings_lease(data: &Path, owner: &str, shared: bool) -> Result<std::fs::Fil
     }
     Ok(file)
 }
-pub(crate) fn browser_settings_lease(data: &Path, owner: &str) -> Result<std::fs::File, String> {
+pub(crate) fn browser_settings_lease(data: &Path, owner: &str) -> Result<LockedFile, String> {
     settings_lease(data, owner, true)
 }
 pub(super) fn settings_revision(data: &Path, owner: &str) -> Result<Option<uuid::Uuid>, String> {
@@ -467,7 +469,7 @@ struct Request {
     params: Value,
     session: Option<String>,
     response: oneshot::Sender<Result<Value, String>>,
-    lease: Option<Arc<std::fs::File>>,
+    lease: Option<Arc<LockedFile>>,
 }
 #[derive(Clone, Debug, Default)]
 struct Attached {
@@ -647,7 +649,7 @@ struct Cdp {
     timeout: Duration,
     failed: Arc<AtomicBool>,
     // Unanswered commands retain their leases until owned-browser cleanup confirms process exit.
-    _inflight_settings: Arc<Mutex<HashMap<u64, Arc<std::fs::File>>>>,
+    _inflight_settings: Arc<Mutex<HashMap<u64, Arc<LockedFile>>>>,
 }
 impl Drop for Cdp {
     fn drop(&mut self) {
@@ -657,7 +659,7 @@ impl Drop for Cdp {
 enum Reply {
     User(
         oneshot::Sender<Result<Value, String>>,
-        Option<Arc<std::fs::File>>,
+        Option<Arc<LockedFile>>,
     ),
     Setup {
         target: String,
@@ -727,7 +729,7 @@ impl Cdp {
         method: &str,
         params: Value,
         session: Option<&str>,
-        lease: Option<Arc<std::fs::File>>,
+        lease: Option<Arc<LockedFile>>,
     ) -> Result<Value, String> {
         let (response, receiver) = oneshot::channel();
         let request = Request {
@@ -824,7 +826,7 @@ async fn cdp_actor(
     changed: Arc<Notify>,
     config: BrowserConfig,
     failed: Arc<AtomicBool>,
-    inflight_settings: Arc<Mutex<HashMap<u64, Arc<std::fs::File>>>>,
+    inflight_settings: Arc<Mutex<HashMap<u64, Arc<LockedFile>>>>,
 ) {
     let (mut output, mut input) = socket.split();
     let mut pending: HashMap<u64, Pending> = HashMap::new();
@@ -1877,7 +1879,7 @@ pub(crate) fn validate_arguments(name: &str, input: &Value) -> Result<(), String
 #[derive(Default)]
 struct KeyState {
     pressed: bool,
-    lease: Option<Arc<std::fs::File>>,
+    lease: Option<Arc<LockedFile>>,
 }
 #[cfg(test)]
 struct KeySupervisor {
@@ -1939,7 +1941,7 @@ impl KeySupervisor {
         down: Value,
         up: Value,
         cancel: crate::v4_agent::interaction::Cancellation,
-        lease: Option<Arc<std::fs::File>>,
+        lease: Option<Arc<LockedFile>>,
     ) -> Result<(), String> {
         if gate.pressed {
             return Err(
@@ -2026,7 +2028,7 @@ impl KeySupervisor {
 #[derive(Default)]
 struct MouseState {
     pressed: bool,
-    lease: Option<Arc<std::fs::File>>,
+    lease: Option<Arc<LockedFile>>,
 }
 struct MouseCaller {
     alive: Arc<Mutex<bool>>,
@@ -2048,7 +2050,7 @@ async fn supervised_mouse_click(
     y: f64,
     timeout: Duration,
     cancel: crate::v4_agent::interaction::Cancellation,
-    lease: Option<Arc<std::fs::File>>,
+    lease: Option<Arc<LockedFile>>,
 ) -> Result<(), String> {
     let alive = Arc::new(Mutex::new(true));
     let stopped = Arc::new(Notify::new());
@@ -2337,7 +2339,7 @@ impl BrowserClient {
         &self,
         name: &str,
         input: &Value,
-        lease: Arc<std::fs::File>,
+        lease: Arc<LockedFile>,
     ) -> Result<IsolatedDocumentReview, String> {
         ACTION_SETTINGS_LEASE
             .scope(lease, self.review_document(name, input))
@@ -2348,7 +2350,7 @@ impl BrowserClient {
         name: &str,
         input: &Value,
         review: &IsolatedDocumentReview,
-        lease: Arc<std::fs::File>,
+        lease: Arc<LockedFile>,
     ) -> Result<Value, String> {
         let result = {
             let gate = self.mouse_gate.lock().await;
@@ -2394,7 +2396,7 @@ impl BrowserClient {
         name: &str,
         input: &Value,
         review: &IsolatedDocumentReview,
-        lease: Arc<std::fs::File>,
+        lease: Arc<LockedFile>,
     ) -> Result<Value, String> {
         validate_arguments(name, input)?;
         if name == "browser_evaluate" {
@@ -2580,7 +2582,7 @@ impl BrowserClient {
         &self,
         review: &IsolatedDocumentReview,
         script: &str,
-        lease: Arc<std::fs::File>,
+        lease: Arc<LockedFile>,
     ) -> Result<Value, String> {
         let browser = self
             .browser
@@ -2756,7 +2758,7 @@ impl BrowserClient {
         input: &Value,
         approved: bool,
         cancellation: &crate::v4_agent::interaction::Cancellation,
-        lease: Arc<std::fs::File>,
+        lease: Arc<LockedFile>,
     ) -> Result<Value, String> {
         ACTION_SETTINGS_LEASE
             .scope(

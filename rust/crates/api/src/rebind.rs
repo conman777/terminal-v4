@@ -7,9 +7,10 @@
 //! re-records the identity the data folder already carries (or, for an old inode-only record,
 //! creates one), and it refuses a lock file that carries a different complete identity.
 use crate::lock_identity::{self, Rebound};
+use crate::store_lock::LockedFile;
 use rusqlite::{Connection, OpenFlags};
 use std::{
-    fs::{File, OpenOptions},
+    fs::OpenOptions,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::Duration,
@@ -18,7 +19,7 @@ use std::{
 pub const INSTANCE_LOCK: &str = "server-instance.lock";
 
 /// Held by a server for as long as it runs on a data folder, and by the rebind command while it works.
-pub struct InstanceLock(#[allow(dead_code)] File);
+pub struct InstanceLock(#[allow(dead_code)] LockedFile);
 
 fn private_directory(data: &Path) -> Result<PathBuf, String> {
     let metadata = std::fs::symlink_metadata(data)
@@ -48,7 +49,7 @@ fn lock_instance(data: &Path) -> Result<InstanceLock, String> {
         .open(data.join(INSTANCE_LOCK))
         .map_err(|error| format!("Cannot open {INSTANCE_LOCK}: {error}"))?;
     match file.try_lock() {
-        Ok(()) => Ok(InstanceLock(file)),
+        Ok(()) => Ok(InstanceLock(LockedFile::held(file))),
         Err(std::fs::TryLockError::WouldBlock) => Err(
             "Another Terminal V4 server (or a rebind) is using this data folder. Stop it first"
                 .into(),
@@ -66,7 +67,7 @@ pub fn hold_instance_lock(data: &Path) -> Result<InstanceLock, String> {
     lock_instance(data)
 }
 
-fn owner_lock(data: &Path, name: &str) -> Result<(File, (u64, u64)), String> {
+fn owner_lock(data: &Path, name: &str) -> Result<(LockedFile, (u64, u64)), String> {
     let path = data.join(name);
     let file = OpenOptions::new()
         .read(true)
@@ -89,7 +90,7 @@ fn owner_lock(data: &Path, name: &str) -> Result<(File, (u64, u64)), String> {
     }
     file.try_lock()
         .map_err(|_| format!("{name} is locked by a running process; stop the server first"))?;
-    Ok((file, (metadata.dev(), metadata.ino())))
+    Ok((LockedFile::held(file), (metadata.dev(), metadata.ino())))
 }
 
 fn short(owner_hash: &str) -> &str {
@@ -381,6 +382,15 @@ mod tests {
             (second.is_err(), hold_instance_lock(root.path()).is_ok()),
             (true, true)
         );
+    }
+
+    #[test]
+    fn a_stopped_server_frees_its_data_folder_while_a_started_program_still_has_the_lock_open() {
+        let root = tempfile::tempdir().unwrap();
+        let server = hold_instance_lock(root.path()).unwrap();
+        let _inherited = server.0.try_clone().unwrap();
+        drop(server);
+        assert!(hold_instance_lock(root.path()).is_ok());
     }
 
     #[test]

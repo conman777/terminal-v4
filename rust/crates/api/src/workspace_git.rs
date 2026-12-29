@@ -1584,7 +1584,7 @@ async fn create_worktree_stages(
         .write(true)
         .open(root.join("worktree-creation.lock"))
         .map_err(|_| ApiError::internal("Unable to open worktree creation lock"))?;
-    lock.try_lock().map_err(|_| {
+    let _lock = crate::store_lock::LockedFile::try_new(lock).map_err(|_| {
         ApiError::bad_request("Another worktree creation is in progress. Try again shortly.")
     })?;
     let operation_file = root.join("worktree-operations").join(format!("{id}.json"));
@@ -1965,7 +1965,7 @@ async fn discard_unfinished_worktree(
         .write(true)
         .open(root.join("worktree-creation.lock"))
         .map_err(|_| ApiError::bad_request("No unfinished worktree request was found"))?;
-    lock.try_lock().map_err(|_| {
+    let _lock = crate::store_lock::LockedFile::try_new(lock).map_err(|_| {
         ApiError::bad_request("Another worktree creation is in progress. Try again shortly.")
     })?;
     let operation_file = root.join("worktree-operations").join(format!("{id}.json"));

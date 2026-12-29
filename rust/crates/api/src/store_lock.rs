@@ -2,7 +2,7 @@
 //! threads of this process, and an advisory file lock against other processes.
 use std::{
     collections::BTreeMap,
-    ops::Deref,
+    ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -38,12 +38,17 @@ pub(crate) struct LockedFile(std::fs::File);
 impl LockedFile {
     pub(crate) fn wait(file: std::fs::File) -> std::io::Result<Self> {
         file.lock()?;
-        Ok(Self(file))
+        Ok(Self::held(file))
     }
 
     pub(crate) fn try_new(file: std::fs::File) -> std::io::Result<Self> {
         file.try_lock()?;
-        Ok(Self(file))
+        Ok(Self::held(file))
+    }
+
+    /// Takes over a file that the caller has just locked, for as long or as short as it lives.
+    pub(crate) fn held(file: std::fs::File) -> Self {
+        Self(file)
     }
 }
 
@@ -51,6 +56,12 @@ impl Deref for LockedFile {
     type Target = std::fs::File;
     fn deref(&self) -> &std::fs::File {
         &self.0
+    }
+}
+
+impl DerefMut for LockedFile {
+    fn deref_mut(&mut self) -> &mut std::fs::File {
+        &mut self.0
     }
 }
 

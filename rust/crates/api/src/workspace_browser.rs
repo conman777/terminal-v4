@@ -245,7 +245,7 @@ struct Entry {
     #[cfg(test)]
     keyboard_inflight: Arc<AtomicBool>,
     #[cfg(test)]
-    keyboard_lease: Arc<StdMutex<Option<Arc<std::fs::File>>>>,
+    keyboard_lease: Arc<StdMutex<Option<Arc<crate::store_lock::LockedFile>>>>,
 }
 #[derive(Clone, Default)]
 struct ActionPermit {

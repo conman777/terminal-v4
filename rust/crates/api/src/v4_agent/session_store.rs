@@ -1,4 +1,5 @@
 use super::{compaction::Receipt, Message, Session};
+use crate::store_lock::LockedFile;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -232,7 +233,7 @@ impl Directory {
         }
         Ok(Some(content))
     }
-    fn lock(&self, name: &str) -> Result<File, String> {
+    fn lock(&self, name: &str) -> Result<LockedFile, String> {
         let file = self.file(name, true, false).map_err(|_| failure())?;
         let metadata = file.metadata().map_err(|_| failure())?;
         if !metadata.is_file() || metadata.len() != 0 || is_reparse(&metadata) {
@@ -247,11 +248,10 @@ impl Directory {
             file.set_permissions(std::fs::Permissions::from_mode(0o600))
                 .map_err(|_| failure())?;
         }
-        file.try_lock()
-            .map_err(|_| "V4 session is busy; retry after its current write".to_string())?;
-        Ok(file)
+        LockedFile::try_new(file)
+            .map_err(|_| "V4 session is busy; retry after its current write".to_string())
     }
-    fn image_lease(&self, shared: bool) -> Result<Option<File>, String> {
+    fn image_lease(&self, shared: bool) -> Result<Option<LockedFile>, String> {
         let file = self
             .file(".image-lifetime.lock", true, false)
             .map_err(|_| failure())?;
@@ -274,7 +274,7 @@ impl Directory {
             file.try_lock()
         };
         match result {
-            Ok(()) => Ok(Some(file)),
+            Ok(()) => Ok(Some(LockedFile::held(file))),
             Err(std::fs::TryLockError::WouldBlock) => Ok(None),
             Err(std::fs::TryLockError::Error(_)) => Err(failure()),
         }
@@ -725,7 +725,7 @@ pub(super) fn image_writer_lease(
     owner: &str,
     workspace: &Path,
     id: &str,
-) -> Result<File, String> {
+) -> Result<LockedFile, String> {
     let (head, objects) = directories(data, owner, workspace, id, true)?;
     let lease = objects
         .ok_or_else(failure)?
@@ -739,7 +739,7 @@ pub(super) fn image_collection_lease(
     owner: &str,
     workspace: &Path,
     id: &str,
-) -> Result<Option<File>, String> {
+) -> Result<Option<LockedFile>, String> {
     let (_, objects) = directories(data, owner, workspace, id, true)?;
     objects.ok_or_else(failure)?.image_lease(false)
 }

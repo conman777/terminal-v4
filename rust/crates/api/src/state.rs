@@ -1630,7 +1630,9 @@ impl AppState {
     }
 
     #[cfg(all(test, unix))]
-    pub(crate) fn hold_auth_admission_for_test(&self) -> Result<std::fs::File, String> {
+    pub(crate) fn hold_auth_admission_for_test(
+        &self,
+    ) -> Result<crate::store_lock::LockedFile, String> {
         self.inner
             .auth_admission
             .get()

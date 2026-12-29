@@ -1,5 +1,6 @@
 //! Shared credential-admission fence. All cooperating servers must retain the
 //! same marker, lock file, and SQLite installation record.
+use crate::store_lock::LockedFile;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use std::{
@@ -348,21 +349,22 @@ impl AuthAdmission {
         Ok(result)
     }
 
-    pub(super) fn acquire(&self) -> Result<File, String> {
+    pub(super) fn acquire(&self) -> Result<LockedFile, String> {
         let file = open_file(&self.root.join(LOCK), true)?;
         same(&self.root.join(LOCK), &self.lock_file, false, true)?;
         same(&self.root.join(LOCK), &file, false, true)?;
         lock(&file)?;
+        let file = LockedFile::held(file);
         same(&self.root.join(LOCK), &self.lock_file, false, true)?;
         same(&self.root.join(LOCK), &file, false, true)?;
         Ok(file)
     }
 
-    pub(super) fn try_acquire(&self) -> Result<File, String> {
+    pub(super) fn try_acquire(&self) -> Result<LockedFile, String> {
         let file = open_file(&self.root.join(LOCK), true)?;
         same(&self.root.join(LOCK), &self.lock_file, false, true)?;
         same(&self.root.join(LOCK), &file, false, true)?;
-        file.try_lock()
+        let file = LockedFile::try_new(file)
             .map_err(|_| "Authentication admission is busy".to_string())?;
         same(&self.root.join(LOCK), &self.lock_file, false, true)?;
         same(&self.root.join(LOCK), &file, false, true)?;

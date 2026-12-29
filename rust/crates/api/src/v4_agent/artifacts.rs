@@ -1985,7 +1985,7 @@ mod batch_filesystem_tests {
 pub(super) struct ImagePublication {
     directory: Directory,
     _lock: WriteLock,
-    _lifetime: File,
+    _lifetime: crate::store_lock::LockedFile,
     created: Vec<PreparedImage>,
     committed: bool,
 }
