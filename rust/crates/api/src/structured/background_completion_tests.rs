@@ -323,3 +323,35 @@ async fn the_worker_is_off_until_commands_are_enabled_and_then_delivers_on_compl
     .expect("worker did not deliver");
     fixture.background.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn the_worker_retries_a_notice_soon_after_a_moment_in_which_it_could_not_be_posted() {
+    let fixture = fixture().await;
+    let (session, incarnation) = fixture.session("owner").await;
+    fixture.background.enable_commands();
+    fixture
+        .manager
+        .start_background_completion_worker()
+        .unwrap();
+    let owned = fixture
+        .manager
+        .owned_session_internal("owner", &session)
+        .await
+        .unwrap()
+        .unwrap();
+    owned.state.lock().await.retiring = true;
+    fixture
+        .finished_command("owner", &session, incarnation, "brief", "exit 0")
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(fixture.notices("owner", &session).await.len(), 0);
+    owned.state.lock().await.retiring = false;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fixture.notices("owner", &session).await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the notice waited for the slow poll");
+    assert_eq!(fixture.notices("owner", &session).await.len(), 1);
+}

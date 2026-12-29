@@ -4,6 +4,7 @@ use crate::v4_agent::background_process::{
 };
 
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+const FIRST_RETRY: std::time::Duration = std::time::Duration::from_millis(250);
 const NOTICE_ID_PREFIX: &str = "background-completion:";
 
 #[derive(Debug, Eq, PartialEq)]
@@ -152,6 +153,7 @@ impl StructuredSessionManager {
         let inner = Arc::downgrade(&self.inner);
         let mut events = background.subscribe_completions();
         tokio::spawn(async move {
+            let mut retry = FIRST_RETRY;
             loop {
                 let Some(inner) = inner.upgrade() else {
                     return;
@@ -164,10 +166,19 @@ impl StructuredSessionManager {
                     tracing::warn!(%error, "Background completion delivery failed");
                 }
                 drop(manager);
-                if let Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) =
-                    tokio::time::timeout(POLL_INTERVAL, events.recv()).await
-                {
-                    return;
+                let held = background
+                    .pending_completions()
+                    .map_or(true, |page| !page.is_empty());
+                let pause = if held { retry } else { POLL_INTERVAL };
+                retry = if held {
+                    (retry * 2).min(POLL_INTERVAL)
+                } else {
+                    FIRST_RETRY
+                };
+                match tokio::time::timeout(pause, events.recv()).await {
+                    Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => return,
+                    Ok(_) => retry = FIRST_RETRY,
+                    Err(_) => {}
                 }
             }
         });
