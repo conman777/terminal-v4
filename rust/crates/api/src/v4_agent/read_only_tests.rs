@@ -282,3 +282,80 @@ async fn a_plan_turn_refuses_write_tools_even_when_the_model_calls_them() {
     assert_eq!(followup.matches(PLAN_TURN_DENIAL).count(), 2, "{followup}");
     assert!(followup.contains("original"));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refused_command_tells_the_agent_who_refused_it() {
+    use crate::v4_agent::interaction::{ApprovalRequest, CliInteraction, Interaction, DECLINED};
+    use axum::{routing::post, Json, Router};
+    struct Refuse;
+    #[async_trait::async_trait]
+    impl Interaction for Refuse {
+        async fn emit(&self, _: StructuredSessionEvent) -> Result<(), String> {
+            Ok(())
+        }
+        async fn approve(&self, _: ApprovalRequest) -> Result<bool, String> {
+            Ok(false)
+        }
+    }
+    let unattended = CliInteraction {
+        session_id: "ss-schedule".into(),
+        interactive: false,
+    };
+    for (interaction, reason) in [
+        (&Refuse as &dyn Interaction, DECLINED),
+        (
+            &unattended,
+            "Command permission required. Unattended tasks cannot approve shell access.",
+        ),
+    ] {
+        let requests = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let captured = requests.clone();
+        let router = Router::new().fallback(post(move |Json(body): Json<Value>| {
+            let captured = captured.clone();
+            async move {
+                let mut requests = captured.lock().unwrap();
+                requests.push(body);
+                Json(if requests.len() == 1 {
+                    json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[
+                        {"id":"run","type":"function","function":{"name":"run_command","arguments":"{\"command\":\"touch ran\"}"}}
+                    ]}}]})
+                } else {
+                    json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Stopped"}}]})
+                })
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let data = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        let mut session: Session = serde_json::from_value(json!({
+            "id": uuid::Uuid::new_v4().to_string(), "provider":"deepseek", "model":"deepseek-chat",
+            "workspace": root.to_str().unwrap(), "messages":[], "history":[], "updated_at":""
+        }))
+        .unwrap();
+        let scope = ActionScope {
+            owner: "owner".into(),
+            session_id: "ss-refuse".into(),
+            turn_id: uuid::Uuid::new_v4().to_string(),
+        };
+        test_provider_turn_with_policy(
+            format!("http://{address}"),
+            data.path(),
+            &mut session,
+            scope,
+            interaction,
+            "Create the file",
+            ToolPolicy::Standard,
+        )
+        .await
+        .unwrap();
+        server.abort();
+        assert!(!root.join("ran").exists());
+        let seen = requests.lock().unwrap();
+        let told = seen[1]["messages"].as_array().unwrap().last().unwrap()["content"].clone();
+        assert_eq!(told, reason);
+    }
+}

@@ -111,6 +111,9 @@ struct ChildInteraction {
 }
 #[async_trait]
 impl Interaction for ChildInteraction {
+    fn unattended(&self) -> bool {
+        true
+    }
     async fn emit(&self, _event: StructuredSessionEvent) -> Result<(), String> {
         self.workspace.check()
     }

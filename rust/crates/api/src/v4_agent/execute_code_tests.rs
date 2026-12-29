@@ -173,10 +173,7 @@ async fn approval_request_binds_the_exact_script_and_declined_runs_nothing() {
         &Cancellation::default(),
     )
     .await;
-    assert_eq!(
-        result,
-        Err("Code execution permission required. Unattended tasks cannot approve scripts.".into())
-    );
+    assert_eq!(result, Err(super::super::interaction::DECLINED.into()));
     assert!(!root.path().join("ran").exists());
     let requests = declined.requests.lock().unwrap();
     assert_eq!(requests.len(), 1);

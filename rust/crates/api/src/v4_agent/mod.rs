@@ -1565,6 +1565,9 @@ async fn turn_with_interaction(
                             }))
                             .await?;
                         context.cancellation.check()?;
+                        if !approved && !context.interaction.unattended() {
+                            return Err(interaction::DECLINED.into());
+                        }
                         return tools::run_command_cancellable(
                             &workspace,
                             &call["input"],
@@ -1649,6 +1652,9 @@ async fn turn_with_interaction(
                             true
                         };
                         context.cancellation.check()?;
+                        if !approved && !context.interaction.unattended() {
+                            return Err(interaction::DECLINED.into());
+                        }
                         return integrations
                             .dispatch_reviewed_cancellable(
                                 data,

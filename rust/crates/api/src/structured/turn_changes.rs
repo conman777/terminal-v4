@@ -412,6 +412,161 @@ mod tests {
         assert_eq!(summary, [("message-1", 1, 1)]);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "run in its own process by v4_turns_record_the_files_they_changed"]
+    async fn v4_turn_fixture() {
+        let path = |name: &str| PathBuf::from(std::env::var_os(name).unwrap());
+        let (data, repo) = (path("V4_TURN_DATA"), path("V4_TURN_REPO"));
+        let state = AppState::new(AppConfig {
+            data_dir: data,
+            jwt_secret: "turn-fixture-jwt".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let owner = AuthenticatedUser {
+            user_id: "owner".into(),
+            username: "fixture".into(),
+        };
+        let key = crate::vault::encrypt_secret("synthetic-key", "turn-fixture-vault").unwrap();
+        state
+            .add_vault_key(
+                &owner,
+                "fixture",
+                "terminal-v4:provider:deepseek",
+                &key,
+                "2026-01-01",
+            )
+            .unwrap();
+        let manager = state.structured_session_manager();
+        manager.bind_live_ownership().unwrap();
+        let session = manager
+            .create_session(
+                "owner",
+                repo.to_str().unwrap(),
+                Some("deepseek"),
+                Some("deepseek-chat"),
+                None,
+            )
+            .await
+            .unwrap();
+        let mut edited = None;
+        for (finished, text) in ["Edit the note", "Say hello"].into_iter().enumerate() {
+            let request = uuid::Uuid::new_v4().to_string();
+            let receipt = manager
+                .submit("owner", &session.id, text, Some(&request))
+                .await
+                .unwrap();
+            edited = edited.or(receipt.turn_id);
+            tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    let events = manager
+                        .get_session("owner", &session.id)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .events;
+                    let done = events
+                        .iter()
+                        .filter(|event| {
+                            matches!(event, StructuredSessionEvent::TurnCompleted { .. })
+                        })
+                        .count();
+                    if done > finished
+                        && !manager.has_live_turn("owner", &session.id).await.unwrap()
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the turn did not finish");
+        }
+        let turns = manager
+            .turn_changes("owner", &session.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let summary: Vec<_> = turns
+            .into_iter()
+            .map(|(turn, changes)| (Some(turn), changes.files.len(), changes.added))
+            .collect();
+        assert_eq!(summary, [(edited, 1, 1)]);
+        assert!(manager.inner.turn_starts.starts.lock().unwrap().is_empty());
+        assert!(!manager.inner.turn_starts.has_open(&session.id));
+        manager.shutdown().await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn v4_turns_record_the_files_they_changed() {
+        use axum::routing::post;
+        let data = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-b", "main"]);
+        std::fs::write(repo.path().join("note.txt"), "one\n").unwrap();
+        git(repo.path(), &["add", "."]);
+        git(
+            repo.path(),
+            &[
+                "-c",
+                "user.name=V4",
+                "-c",
+                "user.email=v4@localhost",
+                "commit",
+                "-m",
+                "start",
+            ],
+        );
+        let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let provider = Router::new().fallback(post(move || {
+            let first = requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            async move {
+                Json(if first {
+                    json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[
+                        {"id":"edit","type":"function","function":{"name":"write_file","arguments":json!({"path":"note.txt","content":"one\ntwo\n"}).to_string()}}
+                    ]}}]})
+                } else {
+                    json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Done"}}]})
+                })
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+        let child = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "structured::turn_changes::tests::v4_turn_fixture",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env("RUST_MIN_STACK", "16777216")
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", data.path())
+            .env("V4_TURN_DATA", data.path())
+            .env("V4_TURN_REPO", repo.path().canonicalize().unwrap())
+            .env("VAULT_ENCRYPTION_KEY", "turn-fixture-vault")
+            .env("DEEPSEEK_BASE_URL", format!("http://{address}/v1"))
+            .env("NO_PROXY", "*")
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let result = tokio::time::timeout(Duration::from_secs(60), child)
+            .await
+            .expect("the turn fixture timed out")
+            .unwrap();
+        server.abort();
+        assert!(
+            result.status.success(),
+            "{} {}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
     #[tokio::test]
     async fn keeps_the_files_each_turn_changed_for_its_owner() {
         let data = tempfile::tempdir().unwrap();

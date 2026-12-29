@@ -376,6 +376,9 @@ pub(super) async fn execute(
         }))
         .await?;
     cancel.check()?;
+    if !approved && !interaction.unattended() {
+        return Err(super::interaction::DECLINED.into());
+    }
     run(root, input, approved, policy, cancel).await
 }
 

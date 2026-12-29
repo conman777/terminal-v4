@@ -605,6 +605,19 @@ fn owner_cleanup_retry_interval(failures: u32) -> std::time::Duration {
 }
 
 const CLAUDE_EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// Whether this agent is known to accept a reasoning level for this model. Codex decides per model
+/// when the turn starts, so its levels are never known here.
+pub(crate) fn accepts_reasoning(provider: &str, model: &str, level: &str) -> bool {
+    match provider {
+        "claude" => CLAUDE_EFFORT_LEVELS.contains(&level),
+        _ if crate::v4_agent::supports(provider) => {
+            let model = (!model.is_empty()).then_some(model);
+            crate::v4_agent::resolve_selection(provider, model, Some(level)).is_ok()
+        }
+        _ => cli_providers::accepts_reasoning(provider, level),
+    }
+}
 /// How long a Claude approval card waits for the user. It is only a memory
 /// bound: an unanswered request expires visibly instead of being declined.
 pub(crate) const CLAUDE_APPROVAL_WINDOW: std::time::Duration =
@@ -11120,6 +11133,16 @@ impl V4Job {
             };
             let is_compact = matches!(&work, V4Work::Compact(_));
             let mut compact_committed = false;
+            let starts = manager.clone();
+            let _pending_start = starts.inner.turn_starts.pending(&session_id, &turn_id);
+            if let V4Work::Turn(options) = &work {
+                let workspace = options.workspace.to_string_lossy();
+                tokio::select! {
+                    biased;
+                    _ = controller.cancel.cancelled() => {}
+                    _ = starts.inner.turn_starts.begin(&session_id, &turn_id, &workspace) => {}
+                }
+            }
             let started = sink
                 .emit(StructuredSessionEvent::TurnStarted {
                     ts: now_ts(),

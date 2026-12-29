@@ -126,12 +126,19 @@ pub(crate) struct DecisionReceipt {
     pub(crate) approved: bool,
 }
 
+/// What the agent is told when the user refuses an action it asked about.
+pub(crate) const DECLINED: &str = "The user declined this action, so it did not run. Do not retry it or reach the same result another way. Continue without it, or ask the user what to do instead.";
+
 #[async_trait]
 pub(crate) trait Interaction: Send + Sync {
     async fn emit(&self, event: StructuredSessionEvent) -> Result<(), String>;
     async fn approve(&self, request: ApprovalRequest) -> Result<bool, String>;
     async fn question(&self, _request: ApprovalRequest) -> Result<Option<Value>, String> {
         Err("Questions require an interactive structured conversation".into())
+    }
+    /// Whether nobody is there to answer, so that every approval comes back refused.
+    fn unattended(&self) -> bool {
+        false
     }
 }
 
@@ -1021,6 +1028,9 @@ pub(super) struct CliInteraction {
 }
 #[async_trait]
 impl Interaction for CliInteraction {
+    fn unattended(&self) -> bool {
+        !self.interactive
+    }
     async fn emit(&self, event: StructuredSessionEvent) -> Result<(), String> {
         match event {
             StructuredSessionEvent::MessageDelta { content, .. } => {
