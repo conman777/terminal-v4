@@ -58,13 +58,18 @@ describe('refreshTokens across independent same-origin browser tabs', () => {
   it('reuses a rotation when a waiting tab captured its access token before its refresh token', async () => {
     for (const page of [first, second]) await page.evaluate(() => Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined }));
     await start(first); await expect.poll(() => requests.length).toBe(1);
-    // Simulate observing the access write in the middle of another tab's two-key rotation.
-    await second.evaluate(access => localStorage.setItem('terminal_access_token', access), rotated.access);
+    // Storage reaches other tabs asynchronously, so fix what the waiting tab sees at each step
+    // instead of relying on when the owner's two writes arrive.
+    await second.evaluate(({ initial, rotated }) => {
+      const read = Storage.prototype.getItem;
+      window.view = { terminal_access_token: rotated.access, terminal_refresh_token: initial.refresh };
+      Storage.prototype.getItem = function (key) { return window.view?.[key] ?? read.call(this, key); };
+    }, { initial, rotated });
     await start(second);
-    // The waiting tab has captured the mixed pair; let the owner finish its normal guarded write.
-    await second.evaluate(access => localStorage.setItem('terminal_access_token', access), initial.access);
+    await second.evaluate(refresh => { window.view.terminal_refresh_token = refresh; }, rotated.refresh);
     release(); await Promise.all([finished(first), finished(second)]);
-    expect(await snapshot(second)).toEqual({ outcome: { accessToken: rotated.access }, ...rotated, user: identity });
+    await second.evaluate(() => { window.view = null; });
+    await expect.poll(() => snapshot(second)).toEqual({ outcome: { accessToken: rotated.access }, ...rotated, user: identity });
     expect(requests).toEqual([{ refreshToken: initial.refresh }]);
   });
 
