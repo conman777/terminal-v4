@@ -34,6 +34,12 @@ temporary directory avoids the macOS `/var` alias without relaxing that check.
 If a timing-sensitive test fails under load, repeat its exact name with
 `--test-threads=1` and record both results.
 
+### File locks
+Take file locks with `LockedFile` (`store_lock.rs`), or unlock explicitly on drop. Closing the file is not enough:
+a program that V4 is starting briefly holds a copy of every open file, and the lock with it. The next user of that
+lock then sees "busy" for no reason. Several tests that failed only on some runs had this cause. To test a lock,
+`try_clone` the locked file, drop the lock, and take it again.
+
 ## Continuous Integration
 
 `.github/workflows/ci.yml` runs on every push and pull request (Ubuntu):
@@ -182,11 +188,21 @@ The scripted model plays the lead, two builders and the reviewer. The builders w
 real files in real worktrees, and the reviewer reads the merged result. Builder 1
 misspells its file the first time, so repair and revision have something to fix.
 Words in the request change the script: `[stubborn]` never fixes the mistake, `[hold]`
-keeps the builders working until the test releases them, `[broken]` rejects the key.
+keeps the builders working and `[wait]` the lead until the test releases them, and `[broken]`
+rejects the key.
 
-Tests marked `test.fail` pin known defects from
-[Feature evidence](FEATURE_EVIDENCE.md). When a defect is fixed its test reports
+Pin a defect you do not fix yet with `test.fail` and list it in
+[Feature evidence](FEATURE_EVIDENCE.md). When it is fixed its test reports
 "expected to fail, but passed": change `test.fail` to `test`.
+
+### File preview and editing
+`e2e/project-file-preview.spec.ts` skips unless you give it a project it may open. The folder needs an empty `empty.txt`
+and a 35-line `sample.js`: `const first = true;`, `const target = true;`, then `// fixture line 3` to `// fixture line 35`.
+```bash
+TERMINAL_V4_ALLOWED_FILE_ROOTS=/path/to/project E2E_PROJECT_ROOT=/path/to/project \
+  npm run test:e2e:isolated -- e2e/project-file-preview.spec.ts
+```
+A run that only says "skipped" has checked nothing.
 
 ### Testing by hand or with agents
 [Feature evidence](FEATURE_EVIDENCE.md) lists what each feature has been checked with.

@@ -47,6 +47,23 @@ approvals, invalid or inconclusive verdicts and repeat failures require human
 attention. An unavailable Git worktree or ineligible plan disables auto repair
 and shows a notice. Look-only runs never use automatic repair.
 
+With Auto repair off, or when it cannot run, a reviewer in the last place is still asked to end its report with the
+same verdict, if the plan may write and has a builder (`verification.rs`). "Fail" and "inconclusive" mark its task **Failed** with "The reviewer found a
+problem." or "The reviewer could not confirm the result." plus the evidence, and the run asks for your attention.
+Nothing is repaired or undone: revise the builder's task, or retry the review. A report without a readable verdict
+counts as finished, as before. The verdict's JSON is never shown; the task's details show the report itself.
+
+## Reasoning level
+
+A team member without a level of its own works at the lead's level when it is the same agent as the lead and its
+model accepts that level (`with_reasoning` in `orchestra/run.rs`). Otherwise it runs at its own default.
+
+## Errors from the lead
+
+An error in the lead's thread, such as a rejected key or a missing sign-in, appears as a step on the canvas and not
+only in the chat. The message in which V4 hands every agent's results to the lead is labelled as such on the canvas
+and folded in the chat, since the user did not write it.
+
 ## The message protocol
 
 The frontend owns the conversation protocol (`frontend/src/utils/orchestraTeam.js`,
@@ -177,7 +194,7 @@ borders, no glow, no gradient, app tokens only.
 | --- | --- | --- |
 | Changes (map) | finished, changed files | "Where it changed": one block per file in a square, each as large as the lines it changed (green mostly added, red mostly removed; the smallest files fold into "+N more" past six blocks). Footer `+N −M · K files` and the merge state |
 | Changes (key lines) | the change is small: at most 3 files and under 40 changed lines | The most important changed lines with +/− colouring (real code before comments, imports and blank lines), `key lines` label, same footer |
-| Report | finished, no recorded file changes | The first line of its reply and "No file changes recorded" ("Couldn't read its changes" when that request failed, "Finished" when it was never made: an empty answer is not proof that nothing changed) |
+| Report | finished, no recorded file changes (a project without a first commit never has any) | The first line of its reply and "No file changes recorded" ("Couldn't read its changes" when that request failed, "Finished" when it was never made: an empty answer is not proof that nothing changed) |
 | Look only | the run is look only | The first 3 findings (list items of the reply, else its first lines), the `look-only` label and "N findings · 0 edits" ("Report · 0 edits" when the reply has no list, since lines are not findings) |
 | Running | working or waiting on an approval | Dashed border, the member's label and elapsed time (from the run's `startedAt`), the activity note and step count the board already has |
 | Failed / Skipped | failed, stopped, timed out or skipped | The first line of the error and, only when the data shows it, that the work was kept: "Changes kept on branch …" (a `leftovers` entry), or "N files changed, kept on branch …" / "kept in the shared folder" (recorded changed files and the task's `worktree` branch). It never says nothing was kept, since an empty or missing answer proves nothing about a task that stopped. A look-only task has nothing to keep and fetches nothing |
@@ -201,7 +218,7 @@ there is no single diff range for several merged tasks and no known URL to previ
 
 Where the data comes from, with no new endpoint and no polling:
 
-- The run (`GET /api/orchestra/runs`, already refreshed every 10 seconds while running) gives each task's
+- The run (`GET /api/orchestra/runs`, already refreshed every 3 seconds while running) gives each task's
   `state`, `merge`, `error`, `startedAt`, `reply` and worktree `branch` (the last three are new in `control.tasks`;
   the worker's own snapshot wins when this device follows it) and `leftovers`.
 - **Changes** come from `GET /api/structured/sessions/{worker}/turn-changes`, fetched by
@@ -331,8 +348,8 @@ A worker's session can read as idle while its turn is still running. While the s
 or working (`taskRunning` on the worker), idle without a reply is therefore not shown as a failure; an
 explicit failure still is.
 
-The canvas reads runs from `GET /api/orchestra/runs?leadId=…`. It refreshes every 10
-seconds while the page is visible and the run is still going, never while the page is
+The canvas reads runs from `GET /api/orchestra/runs?leadId=…`. It refreshes every 3
+seconds (`TEAM_REFRESH_MS`) while the page is visible and the run is still going, never while the page is
 hidden, again when the page becomes visible, and shortly after a worker it follows finishes.
 
 ## Worker isolation

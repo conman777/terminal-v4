@@ -271,9 +271,15 @@ server-bound action card; the CLI asks in the terminal. A decision authorizes
 only the displayed action in its current turn. Approved commands have normal
 host access: this is an approval boundary, not an OS sandbox. Their
 environment excludes provider credentials and they stop after 60 seconds.
+A refused action tells the agent that the user declined it, so it does not
+retry or work around it; an expired or unattended one gives its own reason.
 Unattended tasks deny shell execution; they can use the bounded workspace file
 tools. The task worker retains its existing cancellation, process containment,
 scheduling, receipts and managed-worktree checkpoint behavior.
+
+In a Git project with at least one commit, each structured turn records the
+files it changed, like Claude and Codex turns, so its reply has a change card
+and Orchestra can show its counts and diff.
 
 The `ask_user` tool lets V4 ask one to five questions in an interactive
 structured conversation. Questions can include two to six choices; the user
