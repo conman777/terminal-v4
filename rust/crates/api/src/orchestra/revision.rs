@@ -93,12 +93,7 @@ impl Coordinator {
                 }
                 if run.status != RunStatus::Reported
                     || run.tasks.iter().enumerate().any(|(i, t)| {
-                        let failed_review = run.auto_repair
-                            && i + 1 == run.tasks.len()
-                            && t.member.role == "reviewer"
-                            && t.state == TaskState::Failed
-                            && t.merge == MergeState::Merged;
-                        (t.state != TaskState::Done && !failed_review)
+                        (t.state != TaskState::Done && !run.review_found_a_problem(i))
                             || (run.repository.is_some() && t.merge != MergeState::Merged)
                     })
                 {

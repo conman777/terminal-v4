@@ -997,6 +997,7 @@ impl Coordinator {
                         task.state = TaskState::Done;
                         task.reply = reply;
                         if run.repository.is_none() {
+                            run.finish_verification(index);
                             run.start_pending_revision(index);
                         }
                     }

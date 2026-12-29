@@ -2608,6 +2608,52 @@ async fn an_earlier_worker_that_only_the_leads_forks_list_moves_too() {
 #[path = "verification_tests.rs"]
 mod verification;
 
+#[test]
+fn workers_run_at_the_leads_reasoning_level_when_their_model_accepts_it() {
+    let mut team = team_json();
+    team["members"][1] =
+        json!({"role":"builder","agentId":"codex","model":"gpt-6-luna","label":"Luna"});
+    team["members"].as_array_mut().unwrap().insert(
+        2,
+        json!({"role":"builder","agentId":"codex","model":"gpt-6-astra","reasoning":"high","label":"High"}),
+    );
+    let mut events = lead_events(json!([
+        {"title":"Same model","agent":"builder-1"},
+        {"title":"Other model","agent":"builder-2"},
+        {"title":"Own level","agent":"builder-3"},
+        {"title":"Other agent","agent":"reviewer"}
+    ]));
+    for index in [0, 3] {
+        if let Event::UserMessageAccepted { content, .. } = &mut events[index] {
+            *content = content.replace(&team_json().to_string(), &team.to_string());
+        }
+    }
+    let levels = |provider: &str, model: &str, level: Option<&str>| {
+        let mut lead = snapshot(LEAD, "/repo", provider, Vec::new());
+        lead.model = Some(model.into());
+        lead.reasoning = level.map(str::to_owned);
+        let plan = started_plan(&events).unwrap();
+        Run::new(OWNER, &lead, plan, Err("No repository".into()))
+            .tasks
+            .iter()
+            .map(|task| task.member.reasoning.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        levels("codex", "gpt-6-astra", Some("low")),
+        ["low", "", "high", ""]
+    );
+    assert_eq!(levels("codex", "gpt-6-astra", None), ["", "", "high", ""]);
+    assert_eq!(
+        levels("claude", "sonnet", Some("max")),
+        ["", "", "high", "max"]
+    );
+    assert_eq!(
+        levels("claude", "sonnet", Some("ultra")),
+        ["", "", "high", ""]
+    );
+}
+
 #[tokio::test]
 async fn revising_a_result_keeps_the_task_and_rechecks_without_restarting_siblings() {
     let data = tempfile::tempdir().unwrap();

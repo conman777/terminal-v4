@@ -173,6 +173,24 @@ pub(crate) fn now_ms() -> i64 {
         .map_or(0, |elapsed| elapsed.as_millis() as i64)
 }
 
+/// A member without its own reasoning level works at the lead's, when its model accepts that.
+/// Codex levels depend on the model, so another Codex model keeps its own default.
+fn with_reasoning(member: &Member, lead: &StructuredSessionSnapshot) -> Member {
+    let mut member = member.clone();
+    let Some(level) = lead.reasoning.as_deref() else {
+        return member;
+    };
+    let (agent, model) = (member.agent_id.as_str(), member.model.as_str());
+    if member.reasoning.is_empty()
+        && agent == lead.provider
+        && (model == lead.model.as_deref().unwrap_or_default()
+            || crate::structured::accepts_reasoning(agent, model, level))
+    {
+        member.reasoning = level.into();
+    }
+    member
+}
+
 impl Run {
     pub(crate) fn new(
         owner: &str,
@@ -185,7 +203,7 @@ impl Run {
             .iter()
             .enumerate()
             .map(|(index, task)| RunTask {
-                member: plan::member_for(&plan.team, task, index).clone(),
+                member: with_reasoning(plan::member_for(&plan.team, task, index), lead),
                 task: task.clone(),
                 state: TaskState::Waiting,
                 attempt: 0,
@@ -284,7 +302,15 @@ impl Run {
                 member: &task.member,
                 reply: match task.state {
                     TaskState::Done => task.reply.clone(),
-                    _ => task.error.clone().unwrap_or_else(|| WORKER_FAILED.into()),
+                    _ => {
+                        let error = task.error.as_deref().unwrap_or(WORKER_FAILED);
+                        if self.auto_repair || task.reply.is_empty() {
+                            error.into()
+                        } else {
+                            // A review that found a problem: the lead needs its report too.
+                            format!("{error}\n\n{}", task.reply)
+                        }
+                    }
                 },
             })
             .collect();
@@ -371,9 +397,11 @@ impl Run {
     }
 
     pub(crate) fn reset_attempt(&mut self, index: usize) -> Option<TaskWorktree> {
-        if self.auto_repair && index + 1 == self.tasks.len() {
-            self.attention
-                .retain(|note| !note.starts_with("Verification: "));
+        if index + 1 == self.tasks.len() {
+            let own_note = super::verification::note(self.tasks[index].error.as_deref());
+            self.attention.retain(|note| {
+                *note != own_note && !(self.auto_repair && note.starts_with("Verification: "))
+            });
         }
         let task = &mut self.tasks[index];
         if let Some(worker_id) = &task.worker_id {

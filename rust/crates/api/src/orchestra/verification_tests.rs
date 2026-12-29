@@ -273,3 +273,137 @@ fn a_refused_approval_blocks_automatic_repair() {
     );
     assert!(super::super::verification::approval_declined(&snapshot));
 }
+
+const PLAIN_FAILURE: &str = "I opened the page and clicked each filter.\n\n{\"verdict\":\"fail\",\"evidence\":\"The filter hides active items.\"}";
+
+fn plain_run(reply: &str) -> Run {
+    let mut run = merged_run(&lead_events(default_tasks()));
+    run.tasks[2].reply = reply.into();
+    run.finish_verification(2);
+    run
+}
+
+#[test]
+fn a_failed_review_without_auto_repair_needs_attention_and_starts_no_repair() {
+    for (reply, problem) in [
+        (PLAIN_FAILURE.to_owned(), "The filter hides active items."),
+        (
+            format!("Checked.\n```json\n{FAILURE}\n```\n"),
+            "The filter hides active items.",
+        ),
+        (
+            r#"{"verdict":"inconclusive","evidence":"No browser."}"#.to_owned(),
+            "No browser.",
+        ),
+        (
+            r#"{"verdict":"fail"}"#.to_owned(),
+            "The reviewer found a problem.",
+        ),
+    ] {
+        let mut run = plain_run(&reply);
+        assert_eq!(
+            (run.tasks[2].state, next_step(&run), run.repair_task),
+            (TaskState::Failed, Step::Report, None),
+            "{reply}"
+        );
+        assert!(run.tasks[2].error.as_ref().unwrap().contains(problem));
+        assert!(run.attention[0].starts_with("Verification: "));
+        assert!(run.results_text().contains(problem));
+        assert!(!run.results_text().contains("\"verdict\""));
+        run.retry(2).unwrap();
+        assert!(run.attention.is_empty());
+    }
+    assert!(plain_run(PLAIN_FAILURE)
+        .results_text()
+        .contains("I opened the page and clicked each filter."));
+}
+
+#[test]
+fn a_review_without_a_clear_failure_stays_done() {
+    for (reply, kept) in [
+        ("The tests failed.", "The tests failed."),
+        ("fail: a filter is wrong", "fail: a filter is wrong"),
+        (r#"{"verdict":"maybe"}"#, r#"{"verdict":"maybe"}"#),
+        (
+            "Quoted {\"verdict\":\"fail\",\"evidence\":\"old\"} earlier, but all is well now.",
+            "Quoted {\"verdict\":\"fail\",\"evidence\":\"old\"} earlier, but all is well now.",
+        ),
+        ("All good.\n{\"verdict\":\"pass\"}", "All good."),
+        (r#"{"verdict":"pass"}"#, r#"{"verdict":"pass"}"#),
+    ] {
+        let run = plain_run(reply);
+        assert_eq!(
+            (run.tasks[2].state, run.tasks[2].reply.as_str()),
+            (TaskState::Done, kept)
+        );
+        assert!(run.attention.is_empty());
+    }
+}
+
+#[test]
+fn only_the_final_reviewer_is_asked_for_a_verdict() {
+    let run = merged_run(&lead_events(default_tasks()));
+    let asks = |run: &Run, index| {
+        run.verification_prompt(index, "Work.".into())
+            .contains(r#""verdict""#)
+    };
+    assert_eq!(
+        [0, 1, 2].map(|index| asks(&run, index)),
+        [false, false, true]
+    );
+    let mut builder_last = run.clone();
+    builder_last.tasks[2].member.role = "builder".into();
+    let mut reviewers_only = run.clone();
+    for task in &mut reviewers_only.tasks {
+        task.member.role = "reviewer".into();
+    }
+    let mut look_only = run;
+    look_only.look_only = true;
+    assert_eq!(
+        [&builder_last, &reviewers_only, &look_only].map(|run| asks(run, 2)),
+        [false, false, false]
+    );
+}
+
+#[tokio::test]
+async fn after_a_failed_review_in_a_shared_folder_the_user_can_revise_a_task() {
+    let data = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    let tasks = json!([
+        {"title":"Filter","agent":"builder-1"},
+        {"title":"Test","agent":"reviewer"}
+    ]);
+    let host = FakeHost::with_lead(&root, lead_events(tasks));
+    let coordinator = Coordinator::new(data.path().into(), host.clone());
+    coordinator.start(OWNER, LEAD).await.ok().unwrap();
+    eventually("builder", || host.sent_to("ss-w1").pop()).await;
+    host.finish("ss-w1", "Added filters.");
+    eventually("review", || host.sent_to("ss-w2").pop()).await;
+    host.finish("ss-w2", PLAIN_FAILURE);
+    let run = until_status(&coordinator, "reported").await;
+    assert_eq!(run["tasks"][1]["state"], "failed");
+    assert!(host.sent_to(LEAD)[0].contains("The filter hides active items."));
+    host.finish(LEAD, "One check failed.");
+    coordinator
+        .revise(
+            OWNER,
+            run["id"].as_str().unwrap(),
+            0,
+            Revision {
+                worker_id: "ss-w1".into(),
+                message: "Show active items".into(),
+            },
+        )
+        .await
+        .ok()
+        .unwrap();
+    eventually("revision", || host.sent_to("ss-w3").pop()).await;
+    host.finish("ss-w3", "Active items show now.");
+    eventually("review again", || host.sent_to("ss-w4").pop()).await;
+    host.finish("ss-w4", "All good.\n{\"verdict\":\"pass\"}");
+    let run = until_status(&coordinator, "reported").await;
+    assert_eq!(run["tasks"][1]["state"], "done");
+    assert_eq!(run["attention"], json!([]));
+    coordinator.shutdown().await;
+}
