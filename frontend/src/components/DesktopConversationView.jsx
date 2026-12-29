@@ -6,6 +6,7 @@ import { TurnChangesCard } from './TurnChangesCard';
 import { PlanActions } from './PlanActions';
 import { attachPlanActions, isPlanMessage, stripPlanMarker } from '../utils/planMode';
 import { isOrchestraMessage, stripOrchestraInstructions } from '../utils/orchestraMode';
+import { isTeamResultsText } from '../utils/orchestraTeam';
 import { parsePlanEdits } from '../utils/orchestraGraph';
 import { orchestraCardsToMarkdown } from '../utils/orchestraCards';
 import { forkPrompt } from '../utils/conversationFork';
@@ -884,6 +885,13 @@ const StructuredUserMessageRow = memo(function StructuredUserMessageRow({
     if (event.target === event.currentTarget) autoScrollRef.current = false;
   }, [autoScrollRef]);
   const item = useMemo(() => {
+    if (isTeamResultsText(msg.content)) {
+      const report = stripOrchestraInstructions(msg.content);
+      return { type: 'user', copyText: report, actions: [], content: <>
+        <span className="cc-plan-chip">Orchestra</span>Sent every agent's results to the lead
+        <details className="cc-team-results"><summary>Show the results</summary>{report}</details>
+      </> };
+    }
     const displayUserText = parsePlanEdits(stripOrchestraInstructions(stripPlanMarker(msg.content))).text;
     return {
       type: 'user',

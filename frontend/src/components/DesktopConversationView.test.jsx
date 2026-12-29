@@ -1421,3 +1421,11 @@ it('lets a message be edited as a new message or forked into a new thread', () =
     [['Continue from this earlier conversation:\n\nUser: Add search\n\nAssistant: Added it\n\nPick up from here.']],
   ]);
 });
+
+it('folds the report V4 writes for the lead instead of showing it as a typed message', () => {
+  const report = 'The team has finished the plan. Here is what each agent reported:\n\nTask 1 · Add filters\nInternal notes';
+  render(<DesktopConversationView {...buildProps({ mode: 'structured', structuredMessages: [{ role: 'user', content: report, messageId: 'u1', ts: 1 }] })} />);
+  const details = screen.getByText('Show the results').closest('details');
+  expect([details.open, details.textContent.includes('Internal notes'), screen.getByText('Orchestra', { selector: '.cc-plan-chip' }).nextSibling.textContent])
+    .toEqual([false, true, "Sent every agent's results to the lead"]);
+});

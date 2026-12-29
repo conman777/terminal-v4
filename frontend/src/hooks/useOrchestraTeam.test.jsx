@@ -218,6 +218,16 @@ describe('useOrchestraTeam', () => {
     ]);
   });
 
+  it('tells a review that found a problem from a worker that broke off', async () => {
+    const found = 'The reviewer found a problem. The title says helo.';
+    server.runs = [serverRun({ 0: 'done', 1: 'failed', 2: 'failed' }, { status: 'reported', attention: [`Verification: ${found}`] })];
+    server.runs[0].tasks[1].error = 'Out of credit';
+    server.runs[0].tasks[2].error = found;
+    const { hook } = setup({ startedHere: false });
+    await waitFor(() => expect(hook.result.current.run).not.toBeNull());
+    expect(hook.result.current.control.tasks.map(task => task.foundProblem)).toEqual([false, false, true]);
+  });
+
   describe('a finished task whose work is not merged', () => {
     const unmergedRun = () => {
       const run = serverRun({ 0: 'done', 1: 'done', 2: 'skipped' }, { status: 'reported', attention: ['Task 2 · Add editing: Branch codex/x conflicts with main in app.js. Its work is in /w/2.', 'Something else.'] });
@@ -289,7 +299,7 @@ describe('useOrchestraTeam', () => {
     expect(calls('POST', '/api/orchestra/runs')).toHaveLength(1);
   });
 
-  it('refreshes every ten seconds while visible, never while hidden, and on return', async () => {
+  it('refreshes every few seconds while visible, never while hidden, and on return', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
     setup();

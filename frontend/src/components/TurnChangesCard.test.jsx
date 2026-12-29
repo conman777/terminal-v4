@@ -113,7 +113,7 @@ describe('TurnChangesCard', () => {
       expect(mode).toHaveValue('turn');
       fireEvent.click(await inspector.findByRole('button', { name: /src\/app\.js/ }));
       expect(await inspector.findByText('turn change')).toBeVisible();
-      expect(requests.filter(({ pathname }) => pathname.endsWith('/status') || pathname.endsWith('/diff'))).toEqual([
+      expect(requests.filter(({ pathname, params }) => params.mode === 'turn' && (pathname.endsWith('/status') || pathname.endsWith('/diff')))).toEqual([
         { pathname: '/api/workspace/git/status', params: { path: REPO, mode: 'turn', from: FROM, to: TO } },
         { pathname: '/api/workspace/git/diff', params: { path: REPO, mode: 'turn', from: FROM, to: TO, file: 'src/app.js' } },
       ]);

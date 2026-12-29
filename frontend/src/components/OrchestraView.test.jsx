@@ -423,6 +423,17 @@ describe('OrchestraView task panels', () => {
     ]);
   });
 
+  it('shows the lead\'s error on the canvas', () => {
+    renderView({ messages: [proposed[0], { role: 'error', content: 'Not logged in. Run codex login.', messageId: 'e1' }] });
+    expect(screen.getByText('Not logged in. Run codex login.')).toHaveClass('orc-start-error-text');
+  });
+
+  it('never shows the report V4 writes for the lead as something the user said', () => {
+    const { container } = renderView({ messages: [proposed[0], { role: 'user', content: 'The team has finished the plan. Here is what each agent reported:\n\nTask 1 · Add filters\nInternal notes', messageId: 'u9' }] });
+    expect([screen.getByText("Sent every agent's results to the lead").className, container.textContent.includes('Internal notes'), [...container.querySelectorAll('.orc-you')].map(item => item.textContent)])
+      .toEqual(['orc-results', false, ['Build it']]);
+  });
+
   it('tells apart a task that needs you, one that failed and one that was skipped', () => {
     const { container } = renderView({ messages: started }, { team: teamView({ 0: 'needs', 1: 'failed', 2: 'failed' }, {}, { 2: 'Not started: an earlier task needs attention first.' }) });
     expect(panels(container).map(panel => panel.state)).toEqual(['Needs you', 'Failed', 'Skipped']);
@@ -1115,6 +1126,17 @@ describe('OrchestraView big plans', () => {
       const detail = screen.getByRole('group', { name: 'Task 1 details' });
       expect([[...detail.querySelectorAll('.orc-detail-label')].map(label => label.textContent).at(-1), detail.querySelector('.orc-result').textContent])
         .toEqual(['Error', 'Couldn\'t start: The model rejected the request']);
+    });
+
+    it('shows the report of a review that found a problem, without its verdict JSON', () => {
+      const report = 'I opened the page.\n\n{"verdict":"fail","evidence":"The title says helo."}';
+      const control = { status: 'reported', tasks: [{ state: 'failed', merge: 'merged', reply: report, error: 'The reviewer found a problem. The title says helo.', foundProblem: true }] };
+      const { steps } = buildOrchestraGraph({ messages: [{ role: 'user', content: 'Check it', messageId: 'u0' },
+        { role: 'assistant', content: card({ type: 'plan', tasks: [{ title: 'Check it all', agent: 'reviewer' }] }), messageId: 'p1' }, { role: 'user', content: TEAM_START_TEXT, messageId: 'u1' }] });
+      render(<OrchestraView steps={steps} selectedKey="p1:task:0" team={{ ...teamView({ 0: 'failed' }), control }} />);
+      const detail = screen.getByRole('group', { name: 'Task 1 details' });
+      expect([[...detail.querySelectorAll('.orc-detail-label')].map(label => label.textContent).slice(-2), detail.querySelector('.orc-result').textContent, detail.querySelector('.orc-detail-result').textContent.trim()])
+        .toEqual([['Problem', 'Report'], 'The reviewer found a problem. The title says helo.', 'I opened the page.']);
     });
 
     it('opens the worker thread from the detail and shows the approval card there once', () => {

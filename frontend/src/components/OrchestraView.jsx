@@ -4,10 +4,10 @@ import { LightweightMarkdown } from './LightweightMarkdown';
 import { OrchestraMark } from './OrchestraMark';
 import { orchestraAnswerText } from '../utils/orchestraCards';
 import { PLAN_ACCEPTED_TEXT, PLAN_CHANGE_PREFIX, RESULT_REVISE_PREFIX, planTasks, withPlanEdits } from '../utils/orchestraGraph';
-import { TEAM_START_TEXT, addBuilderFor, inThreadBuilderLimit, memberFor, normalizeTeam, pinAgents, reassignAgents, sameTeam } from '../utils/orchestraTeam';
+import { TEAM_START_TEXT, addBuilderFor, inThreadBuilderLimit, isTeamResultsText, memberFor, normalizeTeam, pinAgents, reassignAgents, sameTeam } from '../utils/orchestraTeam';
 import { RUN_MODES, canvasDocks, progressSummary, runModeFlags, taskCounts, waveLayout } from '../utils/orchestraBoard';
 import { modelAppearance, taskSegments } from '../utils/orchestraAppearance';
-import { buildResultTiles, canRetryTask, mergedTotals } from '../utils/orchestraResults';
+import { buildResultTiles, canRetryTask, mergedTotals, reviewSummary } from '../utils/orchestraResults';
 import { useConversationScroll } from '../hooks/useConversationScroll';
 import { useOpenAtPlan } from '../hooks/useOpenAtPlan';
 import { useThreadLinkCopy } from '../hooks/useThreadLinkCopy';
@@ -430,9 +430,8 @@ function TaskDetail({ task, look, agent, role, extra, onClose }) {
       {steps.length
         ? <ol className="orc-activity-list orc-steps">{steps.map((step, index) => <li key={index} className={step.now ? 'is-now' : undefined} aria-current={step.now ? 'step' : undefined}>{step.text}</li>)}</ol>
         : !task.reply && <p className="orc-brief">Nothing yet.</p>}
-      {task.error ? <><h4 className="orc-detail-label">Error</h4><div className="orc-result" tabIndex={0} data-conversation-scroll-region>{task.error}</div></>
-        : task.reply ? <><h4 className="orc-detail-label">Result</h4><div className="orc-reply orc-detail-result" tabIndex={0} data-conversation-scroll-region><LightweightMarkdown content={task.reply} /></div></>
-          : null}
+      {task.error && <><h4 className="orc-detail-label">{task.foundProblem ? 'Problem' : 'Error'}</h4><div className="orc-result" tabIndex={0} data-conversation-scroll-region>{task.error}</div></>}
+      {task.reply && (!task.error || task.foundProblem) && <><h4 className="orc-detail-label">{task.error ? 'Report' : 'Result'}</h4><div className="orc-reply orc-detail-result" tabIndex={0} data-conversation-scroll-region><LightweightMarkdown content={task.reply} /></div></>}
       {extra.controls?.({ detail: true })}
       {extra.unmerged?.path && <KeptWork label="Where its work is kept" items={[extra.unmerged]} />}
       {extra.leftovers?.length > 0 && <KeptWork label="Left from an earlier attempt" items={extra.leftovers} />}
@@ -570,8 +569,7 @@ function TaskRevision({ team, task, info }) {
   if (!supported || !info || control.lookOnly || !control.reviseTask) return null;
   const working = info.state === 'working' && control.status === 'running';
   const settled = control.status === 'reported' && control.tasks.every((item, index) =>
-    (item.state === 'done' && item.merge !== 'notMerged')
-    || (control.autoRepair && index === control.tasks.length - 1 && item.state === 'failed' && item.merge === 'merged'));
+    (item.state === 'done' || (item.foundProblem && index === control.tasks.length - 1)) && item.merge !== 'notMerged');
   const canRevise = (working || settled) && !info.pendingRevision && taskMember(team, task)?.role === 'builder';
   const submit = async () => {
     if (await control.reviseTask(task.index, message.trim())) setMessage('');
@@ -597,14 +595,6 @@ function TaskRevision({ team, task, info }) {
       </div>)}
     </details>}
   </>;
-}
-
-function reviewSummary(text) {
-  try {
-    const result = JSON.parse(text);
-    if (typeof result?.evidence === 'string') return result.evidence;
-  } catch { /* A reviewer can return plain text when it cannot finish a check. */ }
-  return text;
 }
 
 function TeamLane({ team, task, showOpen = true, detail = false }) {
@@ -671,8 +661,8 @@ function teamTasks(step, team) {
       : activity || (waitsOnServer || status !== 'working' ? '' : 'Starting…'));
     const outcome = status !== 'blocked' ? '' : unmerged ? 'unmerged' : skipped ? 'skipped' : failure || reason || team.states[task.index] === 'failed' ? 'failed' : '';
     const reply = snapshot?.reply || info?.reply || '';
-    const review = team.control?.autoRepair && task.index === step.tasks.length - 1;
-    return { ...task, status, outcome, note, steps: snapshot?.steps || 0, log: snapshot?.log || [], reply: review ? reviewSummary(reply) : reply, error: outcome && !unmerged ? note : '', helpers: snapshot?.helpers || [] };
+    const review = task.index === step.tasks.length - 1 && taskMember(team, task)?.role === 'reviewer';
+    return { ...task, status, outcome, note, steps: snapshot?.steps || 0, log: snapshot?.log || [], reply: review ? reviewSummary(reply) : reply, error: outcome && !unmerged ? note : '', foundProblem: Boolean(info?.foundProblem), helpers: snapshot?.helpers || [] };
   });
 }
 
@@ -782,6 +772,11 @@ function ReviewStatus({ control }) {
   return <p className="orc-hint" role="status">{prior}{status}</p>;
 }
 
+// V4 writes this message to the lead itself, so it is not shown as something the user said.
+function ResultsHandover() {
+  return <div className="orc-results">Sent every agent's results to the lead</div>;
+}
+
 function BuildCanvas({ step, isStreaming, selectedKey, onSelect, onClose, onSend, renderInline, team = null, merge = 0, model = '', modelLabel = '', workspacePath = '' }) {
   const live = isStreaming && step.working;
   const tasks = team ? teamTasks(step, team) : step.tasks;
@@ -812,7 +807,7 @@ function BuildCanvas({ step, isStreaming, selectedKey, onSelect, onClose, onSend
         : <>
           {step.events.map(event => (
             <Fragment key={event.key}><div className="orc-link" />{event.kind === 'reply' ? <div className="orc-you">{event.text}</div>
-              : event.kind === 'results' ? <div className="orc-results">Sent every agent's results to the lead</div> : renderInline(event)}</Fragment>
+              : event.kind === 'results' ? <ResultsHandover /> : renderInline(event)}</Fragment>
           ))}
           {!step.tracked && <BuildActivity step={step} />}
         </>}
@@ -1254,6 +1249,8 @@ export const OrchestraView = memo(function OrchestraView({
     });
   };
   const renderStep = (step, index) => {
+    if (step.kind === 'error') return <div className="orc-start-error"><span className="orc-start-error-text">{step.text}</span></div>;
+    if (step.kind === 'user' && isTeamResultsText(step.text)) return <ResultsHandover />;
     if (step.kind === 'user') {
       return (
         <div className="orc-you">

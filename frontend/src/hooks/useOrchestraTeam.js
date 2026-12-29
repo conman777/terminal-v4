@@ -6,7 +6,7 @@ import { readOrchestraRuns } from '../utils/orchestraRuns';
 
 // The server runs the team (see docs/features/ORCHESTRA.md); this hook only shows its progress,
 // so every device sees the same run and closing the tab does not stop it.
-export const TEAM_REFRESH_MS = 10000;
+export const TEAM_REFRESH_MS = 3000;
 const START_FAILURE = 'Could not start: ';
 const UNREACHABLE = 'The server could not be reached.';
 const NOT_BEGUN = 'The team has not begun yet.';
@@ -217,6 +217,8 @@ export function useOrchestraTeam({ lead, messages, steps, sessions, leadStreamin
         state: task.state, error: task.error || '', merge: task.merge, skippedBecause: task.skippedBecause ?? null,
         waitingForApprovalSince: task.waitingForApprovalSince || null, lastActivityAt: task.lastActivityAt || null,
         startedAt: task.startedAt ?? null, reply: task.reply || '', branch: task.worktree?.branch || '',
+        // The reviewer finished and reported a problem, as opposed to a worker that broke off.
+        foundProblem: task.state === 'failed' && Boolean(task.error) && (run.attention || []).includes(`Verification: ${task.error}`),
       })),
       status: run.status,
       autoRepair: run.autoRepair === true, repairTask: run.repairTask,

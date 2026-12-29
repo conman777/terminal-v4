@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  SMALL_CHANGE_FILES, SMALL_CHANGE_LINES, buildResultTiles, elapsedLabel, extractFindings, isSmallChange, mergeTurnChanges, mergedTotals, pickDiffLines, treemapLayout,
-} from './orchestraResults';
+  SMALL_CHANGE_FILES, SMALL_CHANGE_LINES, buildResultTiles, elapsedLabel, extractFindings, isSmallChange, mergeTurnChanges, mergedTotals, pickDiffLines, treemapLayout, reviewSummary } from './orchestraResults';
 
 const file = (path, added, removed, extra = {}) => ({ path, status: 'M', added, removed, ...extra });
 const entry = (path, added, removed, binary = false) => ({ path, added, removed, binary });
@@ -221,12 +220,17 @@ describe('buildResultTiles', () => {
 
   it('draws a failed task with the first line of its error and what was kept', () => {
     const failed = task(0, { status: 'blocked', outcome: 'failed', error: 'Stopped: merge conflict in FEATURES.md\nmore detail' });
-    const [kept] = build([failed], [{ state: 'failed' }], { control: { leftovers: [{ task: 0, id: 'w', path: '/p', branch: 'codex/task-1' }] } });
-    const [onBranch] = build([failed], [{ state: 'failed', branch: 'codex/task-1-x' }], { results: { 0: ready([file('a', 1, 0), file('b', 1, 0)]) } });
-    const [shared] = build([failed], [{ state: 'failed' }], { results: { 0: ready([file('a', 1, 0)]) } });
+    const [kept] = build([failed], [{ state: 'failed', merge: 'pending' }], { control: { leftovers: [{ task: 0, id: 'w', path: '/p', branch: 'codex/task-1' }] } });
+    const [onBranch] = build([failed], [{ state: 'failed', merge: 'pending', branch: 'codex/task-1-x' }], { results: { 0: ready([file('a', 1, 0), file('b', 1, 0)]) } });
+    const [shared] = build([failed], [{ state: 'failed', merge: 'pending' }], { results: { 0: ready([file('a', 1, 0)]) } });
     expect([kept.kind, kept.error, kept.kept, onBranch.kept, shared.kept]).toEqual([
       'failed', 'Stopped: merge conflict in FEATURES.md', 'Changes kept on branch codex/task-1', '2 files changed, kept on branch codex/task-1-x', '1 file changed, kept in the shared folder',
     ]);
+  });
+
+  it('does not call work kept aside when a review that found a problem was already merged', () => {
+    const failed = task(0, { status: 'blocked', outcome: 'failed', error: 'The reviewer found a problem.' });
+    expect(build([failed], [{ state: 'failed', merge: 'merged', branch: 'codex/task-1-x' }], { results: { 0: ready([file('a', 1, 0)]) } })[0].kept).toBe('');
   });
 
   it('never says a failed task kept nothing, because an empty or missing answer proves nothing', () => {
@@ -277,4 +281,17 @@ describe('mergedTotals', () => {
   it('is zero when nothing merged yet', () => {
     expect(mergedTotals([])).toEqual({ added: 0, removed: 0, fileCount: 0, taskCount: 0 });
   });
+});
+
+describe('reviewSummary', () => {
+  const verdict = '{"verdict":"fail","evidence":"The title says helo."}';
+  it.each([
+    ['only a verdict', verdict, 'The title says helo.'],
+    ['a report and a verdict', `I opened the page.\n\n${verdict}`, 'I opened the page.'],
+    ['a report and a fenced verdict', `I opened the page.\n\`\`\`json\n${verdict}\n\`\`\``, 'I opened the page.'],
+    ['a report that quotes a verdict in the middle', `It printed ${verdict} and stopped.`, `It printed ${verdict} and stopped.`],
+    ['broken JSON', 'Done {"verdict": oops}', 'Done {"verdict": oops}'],
+    ['a verdict without evidence', '{"verdict":"pass"}', '{"verdict":"pass"}'],
+    ['nothing', undefined, ''],
+  ])('reads %s', (_name, reply, expected) => { expect(reviewSummary(reply)).toBe(expected); });
 });

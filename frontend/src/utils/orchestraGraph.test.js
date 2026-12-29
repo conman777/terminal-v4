@@ -572,3 +572,20 @@ describe('workerSnapshot helpers', () => {
     expect(workerSnapshot({ messages: [prompt, helper, reply] })).toMatchObject({ state: 'done', reply: reply.content, helpers: [{ title: 'Scan', status: 'done' }] });
   });
 });
+
+describe('errors from the lead', () => {
+  const plan = '```orchestra\n{"type":"plan","tasks":[{"title":"Add filters"}]}\n```';
+  const request = { role: 'user', content: 'Build it', messageId: 'u0' };
+  const failed = { role: 'error', content: ' Not logged in. Run codex login. ', messageId: 'e1' };
+
+  it('shows why the lead could not answer', () => {
+    expect(buildOrchestraGraph({ messages: [request, failed, { role: 'error', content: ' ', messageId: 'e2' }] }).steps)
+      .toEqual([expect.objectContaining({ kind: 'user', text: 'Build it' }), { kind: 'error', key: expect.any(String), text: 'Not logged in. Run codex login.' }]);
+  });
+
+  it('keeps an error during the work inside the build step', () => {
+    const { steps } = buildOrchestraGraph({ messages: [request, { role: 'assistant', content: plan, messageId: 'p1' }, { role: 'user', content: 'Looks good. Start the plan.', messageId: 'u1' }, failed] });
+    expect(steps.filter(step => step.kind === 'error')).toEqual([]);
+    expect(steps.at(-1).events.filter(event => event.kind === 'error').map(event => event.text)).toEqual(['Not logged in. Run codex login.']);
+  });
+});

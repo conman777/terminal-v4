@@ -184,6 +184,20 @@ function keptNote({ leftover, result, branch }) {
   return `${pluralFiles(result.files.length)} changed, kept ${branch ? `on branch ${branch}` : 'in the shared folder'}`;
 }
 
+// A reviewer ends its report with a JSON verdict for the server. People read the report without it, or
+// the verdict's evidence when there is no other text.
+export function reviewSummary(reply) {
+  const text = String(reply || '').trim();
+  const match = /(?:```(?:json)?\s*)?(\{[^{}]*"verdict"[\s\S]*\})(?:\s*```)?$/.exec(text);
+  if (!match) return text;
+  try {
+    const { evidence } = JSON.parse(match[1]);
+    return text.slice(0, match.index).trim() || (typeof evidence === 'string' && evidence.trim()) || text;
+  } catch {
+    return text;
+  }
+}
+
 // One tile per task. `tasks` are the board's tasks (status, note, reply, steps), `control` the server run
 // (per-task state, merge, startedAt), `results` the changes fetched for each finished worker.
 export function buildResultTiles({ tasks, control, results = {}, workers = {}, failures = {}, labels = [], now }) {
@@ -203,7 +217,7 @@ export function buildResultTiles({ tasks, control, results = {}, workers = {}, f
     }
     if (task.outcome === 'failed' || info.state === 'failed' || failure) {
       const leftover = control?.leftovers?.find(item => item.task === index);
-      const kept = lookOnly ? '' : keptNote({ leftover, result, branch: info.branch });
+      const kept = lookOnly || info.merge === 'merged' ? '' : keptNote({ leftover, result, branch: info.branch });
       return { ...base, kind: 'failed', error: firstText(task.error || info.error || failure), kept, canRetry: canRetryTask({ info, failure, workerFailed: task.outcome === 'failed' }) };
     }
     const unmerged = task.outcome === 'unmerged';

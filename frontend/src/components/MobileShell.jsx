@@ -34,6 +34,7 @@ import { useInstalledSkills } from '../hooks/useInstalledSkills';
 import { withOrchestraInstructions } from '../utils/orchestraMode';
 import { useOrchestraView } from '../hooks/useOrchestraView';
 import { buildOrchestraGraph } from '../utils/orchestraGraph';
+import { useOrchestraResults } from '../hooks/useOrchestraResults';
 import { useOrchestraTeam } from '../hooks/useOrchestraTeam';
 import { OrchestraWorkerWatch } from './OrchestraWorkerWatch';
 import { OrchestraMark } from './OrchestraMark';
@@ -384,12 +385,13 @@ function MobileShellContent({
     lead: currentSession ? { id: currentSession.id } : null,
     messages: structuredMessages, steps: orchestraGraph.steps, sessions, leadStreaming: structuredIsStreaming,
   });
+  const orchestraResults = useOrchestraResults({ tasks: orchestraTeam.control.tasks, workers: orchestraTeam.workers, workspacePath: sessionCwd, lookOnly: orchestraTeam.control.lookOnly === true });
   const orchestraTeamView = useMemo(() => (orchestraTeam.team ? {
     control: sessionInputAllowed && agentExecutionAllowed ? orchestraTeam.control : undefined,
-    members: orchestraTeam.team.members, workers: orchestraTeam.workers, snapshots: orchestraTeam.snapshots, states: orchestraTeam.states,
+    members: orchestraTeam.team.members, workers: orchestraTeam.workers, snapshots: orchestraTeam.snapshots, states: orchestraTeam.states, results: orchestraResults,
     failures: orchestraTeam.failures, unmerged: orchestraTeam.unmerged, notice: orchestraTeam.notice, onApproveWorker: orchestraTeam.approveWorker, onRetryWorker: orchestraTeam.retryWorker, onOpenWorker: selectSession,
   } : null), [sessionInputAllowed, agentExecutionAllowed, orchestraTeam.control, orchestraTeam.team, orchestraTeam.workers, orchestraTeam.snapshots, orchestraTeam.states, orchestraTeam.failures, orchestraTeam.unmerged, orchestraTeam.notice,
-    orchestraTeam.approveWorker, orchestraTeam.retryWorker, selectSession]);
+    orchestraTeam.approveWorker, orchestraTeam.retryWorker, selectSession, orchestraResults]);
   const markOrchestraStart = orchestraTeam.markStart;
   const sendOrchestraReply = useCallback(async (text) => {
     // Pressing Start is what asks the server to run the plan; the mark goes back if the message is not sent.

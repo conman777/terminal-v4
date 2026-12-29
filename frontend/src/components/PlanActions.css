@@ -17,4 +17,7 @@
   display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 6px; background: var(--accent-fill);
   color: var(--accent-fill-foreground); font-size: 11px; font-weight: 600; line-height: 18px; vertical-align: 1px;
 }
+.cc-team-results { margin-top: 6px; color: var(--text-secondary); font-size: 13px; }
+.cc-team-results summary { width: fit-content; cursor: pointer; }
+.cc-team-results[open] { white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (pointer: coarse) { .plan-actions-buttons button { min-height: 44px; } }

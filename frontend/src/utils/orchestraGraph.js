@@ -147,6 +147,8 @@ export function buildOrchestraGraph({ messages = [], toolCalls = [], pendingAppr
       } else {
         addWork(message.toolName, key, false);
       }
+    } else if (message?.role === 'error' && typeof message.content === 'string' && message.content.trim()) {
+      steps.push({ kind: 'error', key, text: message.content.trim() });
     }
   });
 
@@ -311,6 +313,8 @@ function buildStep(planStep, acceptStep, block, finished) {
       needs = null;
     } else if (step.kind === 'approval') {
       approvals.push(step);
+    } else if (step.kind === 'error') {
+      events.push(step);
     }
   }
   if (finished) tasks.forEach(task => { if (task.status === 'working') task.status = 'done'; });
