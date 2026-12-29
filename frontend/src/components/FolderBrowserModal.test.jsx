@@ -526,3 +526,35 @@ describe('FolderBrowserModal launch lifecycle', () => {
     expect(onSelect.mock.calls).toEqual([['/workspace', undefined, undefined]]);
   });
 });
+
+it('confirms a pasted clone in the selected folder, then opens the resulting project for inspection', async () => {
+  apiFetchMock.mockReset();
+  apiFetchMock.mockImplementation(async url => ({
+    ok: true,
+    json: async () => url === '/api/workspace/git/clone' ? { path: '/work/shop' }
+      : { path: url.includes('shop') ? '/work/shop' : '/work', folders: [], parent: '/' },
+  }));
+  const onSelect = vi.fn();
+  render(<FolderBrowserModal isOpen onClose={vi.fn()} currentPath="/work" recentFolders={[]} onSelect={onSelect} />);
+  await screen.findByText('No subfolders');
+  fireEvent.change(screen.getByLabelText('Search folders'), { target: { value: 'gh repo clone acme/shop' } });
+  expect(apiFetchMock.mock.calls.some(([url]) => url === '/api/workspace/git/clone')).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Clone acme/shop' }));
+  expect(apiFetchMock).toHaveBeenCalledWith('/api/workspace/git/clone', { method: 'POST', body: { path: '/work', repository: 'acme/shop' } });
+  await screen.findByRole('button', { name: 'shop' });
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
+it('keeps the parent folder and shows the server error if the clone destination exists', async () => {
+  apiFetchMock.mockReset();
+  apiFetchMock.mockImplementation(async url => url.endsWith('/clone')
+    ? { ok: false, json: async () => ({ error: 'A folder with that name already exists.' }) }
+    : { ok: true, json: async () => ({ path: '/work', folders: ['shop'], parent: '/' }) });
+  render(<FolderBrowserModal isOpen onClose={vi.fn()} currentPath="/work" recentFolders={[]} onSelect={vi.fn()} />);
+  await screen.findByRole('button', { name: 'shop' });
+  fireEvent.change(screen.getByLabelText('Search folders'), { target: { value: 'git clone https://github.com/acme/shop.git' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Clone acme/shop' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('A folder with that name already exists.');
+  fireEvent.click(screen.getByRole('button', { name: 'Clear folder search' }));
+  expect(screen.getByRole('button', { name: 'shop' })).toBeVisible();
+});

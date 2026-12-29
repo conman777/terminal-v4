@@ -41,6 +41,16 @@ impl StructuredSessionManager {
                 "User images require an owned V4 conversation",
             ));
         }
+        if mime == "audio/wav"
+            && !user_images::supports_voice_notes(
+                &state.provider,
+                state.model.as_deref().unwrap_or_default(),
+            )
+        {
+            return Err(StructuredControlError::invalid(
+                "The selected model does not support voice notes",
+            ));
+        }
         let engine = engine_session_id(id).map_err(StructuredControlError::internal)?;
         let mut store = Store::open(
             &self.inner.config.data_dir,

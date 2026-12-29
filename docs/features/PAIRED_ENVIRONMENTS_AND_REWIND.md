@@ -49,8 +49,11 @@ Suspend live workspace sessions before applying. Suspension stops the process
 while retaining its saved transcript. Queued/running workspace tasks block the
 coordinator rather than being silently cancelled.
 
-**Apply rewind** first captures a recovery checkpoint of the current files.
-It then creates a new provider-native branch before the selected user turn and
+**Apply rewind** first checks the selected checkpoint, detects ignored files or
+symlinks in the way, and asks Git to dry-run both the working tree and index
+restore. A failed preflight leaves the plan and conversation untouched. After
+the native source is verified, V4 captures a recovery checkpoint of the current
+files. It then creates a new provider-native branch before the selected user turn and
 restores the selected files checkpoint. The original provider conversation stays
 available. **Open resumed conversation** starts or reopens the resulting native
 branch in Terminal v4. This uses real provider conversation state, rather than a
@@ -82,3 +85,9 @@ not delete native branches or attempt to reverse external tool side effects.
 
 See [API architecture](../architecture/API_ARCHITECTURE.md) for route contracts
 and [Testing guide](../development/TESTING_GUIDE.md) for isolated checks.
+
+## Reviewed text handoff
+
+In the desktop thread details for a structured conversation, choose **Prepare handoff**. Review the editable text, remove any sensitive content, and choose **Copy handoff**. Switch to the destination environment and paste into a new draft. No message is sent automatically. Transfer permission is required on the source. The clipboard belongs to the device and can be shared by its operating system.
+
+The draft includes the most recent visible text that fits the handoff budget, including excerpts or comments already sent as message text. Common credentials are masked on a best-effort basis. The draft excludes tool messages, unsent annotations, files, approvals and live processes. Browser state and the original conversation remain on the source.

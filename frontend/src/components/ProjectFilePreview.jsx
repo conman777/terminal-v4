@@ -32,7 +32,7 @@ function copyWithSelection(text) {
   finally { field.remove(); if (previous?.isConnected) previous.focus?.({ preventScroll: true }); }
 }
 
-export function ProjectFilePreview({ sessionId, root, file, onClose, onShowInFiles }) {
+export function ProjectFilePreview({ sessionId, root, file, onClose, onShowInFiles, onQuote, editable = false }) {
   const fileScope = JSON.stringify([sessionId, root, file.path, file.line]);
   const [navigation, setNavigation] = useState({ fileScope, line: file.line, previousLine: null, attempt: 0 });
   const page = navigation.fileScope === fileScope ? navigation : { fileScope, line: file.line, previousLine: null, attempt: 0 };
@@ -102,7 +102,91 @@ export function ProjectFilePreview({ sessionId, root, file, onClose, onShowInFil
       controller.abort();
       unsubscribeAuth(); unsubscribeEnvironment();
     };
-  }, [sessionId, root, file.path, page.line, page.attempt, fileScope]);
+  }, [sessionId, root, file.path, page.line, page.attempt, fileScope, scope]);
+
+  const editorRef = useRef(null);
+  const [editor, setEditor] = useState(null);
+  const [selection, setSelection] = useState(null);
+  const editing = editor?.scope === scope && visibleState.phase === 'ready' ? editor : null;
+  const dirty = editing && editing.value !== editing.original;
+  const initialText = editing?.original;
+  useLayoutEffect(() => {
+    if (initialText === undefined || !editorRef.current) return;
+    const field = editorRef.current;
+    let offset = 0;
+    for (let line = 1; line < page.line; line++) {
+      const newline = initialText.indexOf('\n', offset);
+      if (newline === -1) break;
+      offset = newline + 1;
+    }
+    field.focus();
+    field.setSelectionRange(offset, offset);
+    field.scrollTop = Math.max(0, page.line - 4) * parseFloat(getComputedStyle(field).lineHeight || '20');
+  }, [initialText, page.line]);
+  const selected = selection?.scope === scope ? selection.lines : [];
+  const quoteLines = selected.length ? selected : visibleState.data?.lines?.filter(row => row.line === page.line) || [];
+  const range = quoteLines.length > 1 ? `${quoteLines[0].line}–${quoteLines.at(-1).line}` : quoteLines[0]?.line;
+  useEffect(() => {
+    if (!onQuote || editing || visibleState.phase !== 'ready') return;
+    const update = () => {
+      const value = window.getSelection();
+      const container = linesRef.current;
+      const lines = value?.rangeCount && !value.isCollapsed && container?.contains(value.anchorNode) && container.contains(value.focusNode)
+        ? visibleState.data.lines.filter((_, i) => value.getRangeAt(0).intersectsNode(container.children[i]))
+        : [];
+      setSelection({ scope, lines });
+    };
+    document.addEventListener('selectionchange', update);
+    return () => document.removeEventListener('selectionchange', update);
+  }, [scope, visibleState.phase, visibleState.data, onQuote, editing]);
+  function canContinue() {
+    return mounted.current && scopeRef.current === scope && visibleState.phase === 'ready'
+      && isAuthScopeCurrent(visibleState.auth) && !visibleState.environment.aborted
+      && environmentAllows(getActiveEnvironment(), 'transfer');
+  }
+  function quote() {
+    if (!canContinue() || !quoteLines.length) return;
+    onQuote(`${file.path}:${range}\n${quoteLines.map(row => '> ' + row.text + (row.truncated ? '…' : '')).join('\n')}\n`);
+    onClose();
+  }
+  function cancelEditing() {
+    if (editing?.busy || (dirty && !window.confirm('Discard unsaved changes?'))) return false;
+    setEditor(null);
+    return true;
+  }
+  function close() {
+    if (!editing || cancelEditing()) onClose();
+  }
+  async function edit(save) {
+    if (!editable || !canContinue() || editing?.busy || !environmentAllows(getActiveEnvironment(), 'fileWrite')) return;
+    setSelection(null);
+    setRevealError(null);
+    setEditor({ ...editing, scope, busy: true, error: null });
+    try {
+      const change = save ? { revision: editing.revision, text: editing.value.replaceAll('\n', editing.newline) } : null;
+      const response = await apiFetch('/api/workspace/files/edit-content', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
+        body: JSON.stringify({ sessionId, root, path: file.path, change }),
+      });
+      const value = await response.json();
+      if (!canContinue()) return;
+      if (!response.ok) throw new Error(value.error || 'Could not edit this file.');
+      if (save) {
+        if (value.saved !== true) throw new Error('Save was not confirmed.');
+        setEditor(null);
+        const total = change.text.replace(/\n$/, '').split('\n').length;
+        setNavigation({ ...page, line: Math.min(page.line, total), attempt: page.attempt + 1 });
+      } else {
+        if (typeof value.text !== 'string' || !value.revision) throw new Error('Invalid editor response.');
+        const original = value.text.replaceAll('\r\n', '\n');
+        setEditor({ scope, revision: value.revision, original, value: original, newline: value.text.includes('\r\n') ? '\r\n' : '\n' });
+      }
+    } catch (error) {
+      if (!canContinue()) return;
+      setEditor(save ? { ...editing, error: error.message } : null);
+      if (!save) setRevealError({ scope, message: error.message });
+    }
+  }
 
   async function copyLocation() {
     if (visibleState.phase !== 'ready' || copyStatus === 'copying') return;
@@ -131,9 +215,9 @@ export function ProjectFilePreview({ sessionId, root, file, onClose, onShowInFil
   }
 
   function keyboard(event) {
-    if (event.key === 'Escape') { event.stopPropagation(); onClose(); return; }
+    if (event.key === 'Escape') { event.stopPropagation(); close(); return; }
     if (event.key !== 'Tab') return;
-    const controls = [...dialogRef.current.querySelectorAll('button, input, [tabindex="0"]')].filter(node => !node.disabled);
+    const controls = [...dialogRef.current.querySelectorAll('button, input, textarea, [tabindex="0"]')].filter(node => !node.disabled);
     if (!controls.length) return;
     const index = controls.indexOf(document.activeElement);
     if (event.shiftKey && index <= 0) { event.preventDefault(); controls.at(-1).focus(); }
@@ -152,9 +236,9 @@ export function ProjectFilePreview({ sessionId, root, file, onClose, onShowInFil
     if (direction === 'previous' && start > 1) setNavigation({ fileScope, line: Math.max(1, start - 8), previousLine: page.line, attempt: 0 });
     if (direction === 'next' && end < ready.totalLines) setNavigation({ fileScope, line: Math.min(ready.totalLines, end + 8), previousLine: page.line, attempt: 0 });
   }
-  return createPortal(<div className="project-file-preview-overlay" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+  return createPortal(<div className="project-file-preview-overlay" onMouseDown={event => { if (event.target === event.currentTarget) close(); }}>
     <section className="project-file-preview" role="dialog" aria-modal="true" aria-label={`File preview: ${file.path}, line ${page.line}`} ref={dialogRef} onKeyDown={keyboard}>
-      <header><strong>{file.path}:{page.line}</strong><button type="button" ref={closeRef} onClick={onClose} aria-label="Close file preview">×</button></header>
+      <header><strong>{file.path}:{page.line}</strong><button type="button" ref={closeRef} onClick={close} aria-label="Close file preview">×</button></header>
       {visibleState.phase === 'loading' && <p role="status">Opening file…</p>}
       {visibleState.phase === 'unavailable' && <p role="status">This file preview is no longer available in the current account or environment.</p>}
       {visibleState.phase === 'error' && <p role="alert">{visibleState.message}</p>}
@@ -163,16 +247,27 @@ export function ProjectFilePreview({ sessionId, root, file, onClose, onShowInFil
         {page.previousLine && <button type="button" onClick={() => { restoreAfterRetry.current = true; setNavigation({ fileScope, line: page.previousLine, previousLine: null, attempt: 0 }); }}>Return to previous lines</button>}
         {page.line > 1 && page.previousLine !== 1 && <button type="button" onClick={() => { restoreAfterRetry.current = true; setNavigation({ fileScope, line: 1, previousLine: null, attempt: 0 }); }}>Go to first line</button>}
       </div>}
-      {showNavigation && <nav className="project-file-preview-navigation" aria-label="File lines">
+      {editing && <>
+        {editing.value !== undefined && <textarea ref={editorRef} className="project-file-editor" wrap="off" spellCheck={false} aria-label={`Edit ${file.path}`} value={editing.value} readOnly={editing.busy} onChange={event => setEditor({ ...editing, value: event.target.value })} />}
+        <footer>
+          {editing.error && <span role="alert">{editing.error}</span>}
+          {editing.busy && <span role="status">{editing.value === undefined ? 'Opening editor…' : 'Saving…'}</span>}
+          <button type="button" disabled={editing.busy} onClick={cancelEditing}>Cancel</button>
+          <button type="button" disabled={!dirty || editing.busy} onClick={() => edit(true)}>Save changes</button>
+        </footer>
+      </>}
+      {!editing && showNavigation && <nav className="project-file-preview-navigation" aria-label="File lines">
         <button type="button" aria-label="Previous lines" aria-disabled={!ready || first <= 1} onClick={() => changePage('previous')}>Previous</button>
         <span aria-live="polite" aria-atomic="true">{ready ? `Lines ${first}–${last} of ${displayData.totalLines}` : 'Loading lines…'}</span>
         <button type="button" aria-label="Next lines" aria-disabled={!ready || last >= displayData.totalLines} onClick={() => changePage('next')}>Next</button>
       </nav>}
-      {visibleState.phase === 'ready' && <div ref={linesRef} className="project-file-preview-lines" role="region" aria-label="File lines" tabIndex={0}>
+      {!editing && visibleState.phase === 'ready' && <div ref={linesRef} className="project-file-preview-lines" role="region" aria-label="File lines" tabIndex={0}>
         {visibleState.data.totalLines === 0 && <p className="project-file-preview-empty">This file is empty.</p>}
         {visibleState.data.lines.map(row => <div key={row.line} ref={row.line === page.line ? lineRef : undefined}><span>{row.line}</span><code aria-current={row.line === page.line ? 'true' : undefined}>{row.text}{row.truncated ? '…' : ''}</code></div>)}
       </div>}
-      {visibleState.phase === 'ready' && <footer>
+      {!editing && visibleState.phase === 'ready' && <footer>
+        {onQuote && quoteLines.length > 0 && <button type="button" onMouseDown={event => event.preventDefault()} onClick={quote}>Quote {quoteLines.length > 1 ? 'lines' : 'line'} {range}</button>}
+        {editable && environmentAllows(getActiveEnvironment(), 'fileWrite') && <button type="button" onClick={() => edit(false)}>Edit file</button>}
         {onShowInFiles && <button type="button" onClick={showInFiles}>Show in Files</button>}
         <button type="button" aria-label="Copy file location" aria-disabled={copyStatus === 'copying'} onClick={copyLocation}>Copy location</button>
         {copyStatus === 'copied' && <span role="status">Location copied</span>}

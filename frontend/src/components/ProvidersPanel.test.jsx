@@ -88,6 +88,17 @@ describe('ProvidersPanel CLI Agents', () => {
     expect(within(cardFor('codex')).getByRole('switch', { name: 'Disable Codex' })).toHaveAttribute('aria-checked', 'true');
   });
 
+  it('shows how to finish sign-in inside an installed terminal-only agent', async () => {
+    const pi = cli({ id: 'pi-cli', label: 'Pi', command: 'pi', structured: false, authenticated: null, loginCommand: 'pi', help: 'Enter /login inside Pi.' });
+    mockApi({ providers: [pi] });
+    const launch = vi.fn();
+    render(<ProvidersPanel onLaunchProviderTerminal={launch} />);
+    await screen.findByText('Pi');
+    expect(screen.getByText(pi.help)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in to Pi' }));
+    expect(launch).toHaveBeenCalledWith(pi, { mode: 'login' });
+  });
+
   it('toggles a provider through PUT and announces the catalog change', async () => {
     mockApi();
     api.apiPut.mockResolvedValue({ provider: cli({ id: 'grok', label: 'Grok CLI', command: 'grok', enabled: true, status: 'ready' }) });
@@ -319,5 +330,39 @@ describe('ProvidersPanel Local Servers', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Local Servers' }));
     fireEvent.click(screen.getByText('Local servers test panel'));
     expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+  });
+});
+
+describe('GitHub Copilot CLI subscription sessions', () => {
+  const copilot = cli({ id: 'copilot-cli', command: 'copilot', label: 'GitHub Copilot CLI', structured: false, authenticated: null, loginCommand: 'copilot login' });
+  it('keeps login independent of session model and lets the CLI select a session to resume', async () => {
+    mockApi({ providers: [copilot] });
+    const launch = vi.fn();
+    render(<ProvidersPanel onLaunchProviderTerminal={launch} />);
+    await screen.findByText(copilot.label);
+    const mode = screen.getByLabelText('Copilot session');
+    fireEvent.change(mode, { target: { value: 'auto' } });
+    fireEvent.click(screen.getByLabelText('Sign in to GitHub Copilot CLI'));
+    fireEvent.click(screen.getByLabelText('Open GitHub Copilot CLI terminal'));
+    fireEvent.change(mode, { target: { value: 'resume' } });
+    fireEvent.click(screen.getByLabelText('Open GitHub Copilot CLI terminal'));
+    expect(launch.mock.calls).toEqual([
+      [copilot, { mode: 'login' }],
+      [{ ...copilot, launchArgs: ['--model=auto'] }, { mode: 'run' }],
+      [{ ...copilot, launchArgs: ['--resume'] }, { mode: 'run' }],
+    ]);
+  });
+  it('restricts the requested model to a single identifier', async () => {
+    mockApi({ providers: [copilot] });
+    const launch = vi.fn();
+    render(<ProvidersPanel onLaunchProviderTerminal={launch} />);
+    fireEvent.change(await screen.findByLabelText('Copilot session'), { target: { value: 'model' } });
+    const model = screen.getByLabelText('Copilot model ID');
+    const start = screen.getByLabelText('Open GitHub Copilot CLI terminal');
+    fireEvent.change(model, { target: { value: 'x && echo unwanted' } });
+    expect(start).toBeDisabled();
+    fireEvent.change(model, { target: { value: 'example-model.2' } });
+    fireEvent.click(start);
+    expect(launch.mock.calls).toEqual([[{ ...copilot, launchArgs: ['--model=example-model.2'] }, { mode: 'run' }]]);
   });
 });

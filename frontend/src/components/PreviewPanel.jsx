@@ -1653,10 +1653,17 @@ export function PreviewPanel({ url, onClose, onUrlChange, projectInfo, onStartPr
   const handleUrlSubmit = useCallback((e) => {
     e.preventDefault();
     if (inputUrl && onUrlChange) {
-      onUrlChange(inputUrl);
+      const target = inputUrl.trim();
+      const cwd = projectInfo?.cwd;
+      const relativeHtml = cwd && !/^[/\\]/.test(target) && !target.includes(':')
+        && /\.html?$/i.test(target) && !target.split(/[/\\]/).includes('..');
+      const separator = cwd?.includes('\\') ? '\\' : '/';
+      onUrlChange(relativeHtml
+        ? [cwd.replace(/[/\\]+$/, ''), ...target.split(/[/\\]/).filter(part => part && part !== '.')].join(separator)
+        : target);
     }
     setShowUrlInput(false);
-  }, [inputUrl, onUrlChange]);
+  }, [inputUrl, onUrlChange, projectInfo?.cwd]);
 
   const handleOpenExternal = openInNewTab;
 
@@ -2959,7 +2966,7 @@ export function PreviewPanel({ url, onClose, onUrlChange, projectInfo, onStartPr
                 <>
                   <div className="preview-empty-icon"><PreviewIcon name="browser" /></div>
                   <h3>No URL</h3>
-                  <p>Enter a URL or an absolute path to an HTML file on this server.</p>
+                  <p>{projectInfo?.cwd ? 'Enter a URL or an HTML file path, such as index.html.' : 'Enter a URL or an absolute path to an HTML file on this server.'}</p>
                   {activePreviewScope?.appLabel && <p className="preview-empty-scope">Project: <strong>{activePreviewScope.appLabel}</strong></p>}
                 </>
               )}
@@ -3910,7 +3917,7 @@ export function PreviewPanel({ url, onClose, onUrlChange, projectInfo, onStartPr
                   <>
                     <div className="preview-empty-icon"><PreviewIcon name="browser" /></div>
                     <h3>No URL</h3>
-                    <p>Enter a URL or an absolute path to an HTML file on this server.</p>
+                    <p>{projectInfo?.cwd ? 'Enter a URL or an HTML file path, such as index.html.' : 'Enter a URL or an absolute path to an HTML file on this server.'}</p>
                     {activePreviewScope?.appLabel && <p className="preview-empty-scope">Project: <strong>{activePreviewScope.appLabel}</strong></p>}
                     {uniqueFrontendPorts.length > 0 && (
                       <div className="preview-empty-actions">

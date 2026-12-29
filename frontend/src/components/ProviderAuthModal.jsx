@@ -1,3 +1,4 @@
+import { apiKeyLabel } from '../utils/aiProviders';
 import { getActiveEnvironment, subscribeEnvironment } from '../utils/remoteEnvironments';
 import { useEffect, useLayoutEffect, useState, useRef, useId, useSyncExternalStore } from 'react';
 import './AccountAccess.css';
@@ -115,7 +116,7 @@ function OpenProviderAuthModal({ onClose, sessionId, remoteEnvironment, writing,
       await apiPut(`/api/agent/auth/${provider.id}/api-key`, { apiKey: value });
       if (!mounted.current) return;
       setValues(current => ({ ...current, [provider.id]: '' }));
-      setNotice(`${provider.label} API key saved securely.`);
+      setNotice(`${apiKeyLabel(provider.label)} saved securely.`);
       await load();
     } catch (saveError) {
       if (mounted.current) setError(saveError?.message || `Unable to save ${provider.label} credentials`);
@@ -136,7 +137,7 @@ function OpenProviderAuthModal({ onClose, sessionId, remoteEnvironment, writing,
     try {
       await apiDelete(`/api/agent/auth/${provider.id}/api-key`);
       if (!mounted.current) return;
-      setNotice(`${provider.label} API key removed.`);
+      setNotice(`${apiKeyLabel(provider.label)} removed.`);
       await load();
     } catch (removeError) {
       if (mounted.current) setError(removeError?.message || `Unable to remove ${provider.label} credentials`);
@@ -237,7 +238,7 @@ function OpenProviderAuthModal({ onClose, sessionId, remoteEnvironment, writing,
                         onChange={event => setValues(current => ({ ...current, [provider.id]: event.target.value }))}
                         placeholder={provider.masked || 'Paste API key'}
                         autoComplete="off"
-                        aria-label={`${provider.label} API key`}
+                        aria-label={apiKeyLabel(provider.label)}
                       />
                       <button type="button" className="btn-primary" disabled={Boolean(remoteEnvironment) || !values[provider.id]?.trim() || saving !== null || pending} onClick={() => save(provider)}>{saving === provider.id ? 'Saving…' : provider.configured ? 'Replace' : 'Save'}</button>
                       {provider.configured && <button type="button" className="btn-secondary" disabled={Boolean(remoteEnvironment) || saving !== null || pending} onClick={() => remove(provider)}>Remove</button>}

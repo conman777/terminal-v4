@@ -1,7 +1,9 @@
 //! Worker worktrees whose branch is already merged into the lead's branch but were left behind,
-//! for example because the server stopped between the merge and the removal. Worktrees that are
-//! not merged (a conflict, a failed or skipped task) hold work that exists nowhere else and are
-//! never touched, and neither is any run that is still running or waiting to be retried.
+//! for example because the server stopped between the merge and the removal, or because the lead
+//! merged the task itself. Git is asked again first, since a worker can be given more to do in the
+//! meantime. Worktrees that are not merged (a conflict, a failed or skipped task) hold work that
+//! exists nowhere else and are never touched, and neither is any run that is still running or
+//! waiting to be retried.
 use super::run::{self, MergeState, RunStatus};
 use std::path::Path;
 
@@ -16,16 +18,26 @@ pub(crate) async fn remove_merged_leftovers(data_dir: &Path) -> (u64, u64) {
         if !matches!(run.status, RunStatus::Reported | RunStatus::Failed) {
             continue;
         }
-        for task in &run.tasks {
-            let Some(tree) = task
-                .worktree
-                .as_ref()
-                .filter(|_| task.merge == MergeState::Merged)
-            else {
+        let trees: Vec<_> = run
+            .tasks
+            .iter()
+            .flat_map(|task| {
+                task.worktree
+                    .iter()
+                    .filter(move |_| task.merge == MergeState::Merged)
+                    .chain(
+                        task.previous
+                            .iter()
+                            .filter_map(|attempt| attempt.merged_tree.as_ref()),
+                    )
+            })
+            .collect();
+        for tree in trees {
+            let checkout = Path::new(&tree.path);
+            let Some(repository) = run.repository.as_ref().filter(|_| checkout.exists()) else {
                 continue;
             };
-            let checkout = Path::new(&tree.path);
-            if !checkout.exists() {
+            if !super::git::is_merged(repository, tree).await {
                 continue;
             }
             let size = crate::storage::tree_size(checkout).0;

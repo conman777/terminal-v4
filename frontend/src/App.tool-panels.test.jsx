@@ -2,6 +2,7 @@ import { it, expect, vi } from 'vitest';
 import { openSidebarApp } from './test/sidebarApps.js';
 import { render, fireEvent, screen, waitFor, cleanup } from '@testing-library/react';
 import App from './App';
+import { getEnvironmentStorage } from './utils/remoteEnvironments';
 import { installSelectionPaneR1Fixture, R1 } from './test/selectionPaneR1Fixture';
 
 vi.mock('./components/WorkspaceBrowser', () => ({ default: ({ onClose }) => <section aria-label="Workspace browser"><button onClick={onClose}>Close browser pane</button></section> }));
@@ -10,7 +11,9 @@ vi.mock('./components/SettingsModal', () => ({ SettingsModal: ({ isOpen, onOpenS
 vi.mock('./components/SystemResourcesView', () => ({ SystemResourcesView: () => <section aria-label="System resources" /> }));
 
 it('places the mobile server selector in navigation without a separate top bar', async () => {
-  const fixture = installSelectionPaneR1Fixture();
+  const fixture = installSelectionPaneR1Fixture({
+    environments: [{ id: 'test-server', label: 'Test server', url: 'https://server.example.test' }],
+  });
   const width = Object.getOwnPropertyDescriptor(window, 'innerWidth');
   const viewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
@@ -36,6 +39,7 @@ it('switches from Browser to Preview through the same keyboard action as the sid
   const fixture = installSelectionPaneR1Fixture();
   const host = document.createElement('div'); document.body.append(host);
   try {
+    getEnvironmentStorage().setItem('terminal_preview_url', 'http://127.0.0.1:43102/');
     render(<App />, { container: host });
     fireEvent.change(await screen.findByLabelText('Username'), { target: { value: R1.username } });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: R1.password } });
@@ -46,6 +50,10 @@ it('switches from Browser to Preview through the same keyboard action as the sid
     fireEvent.keyDown(document.body, { key: 'p', metaKey: true, ctrlKey: true });
     await waitFor(() => expect(host.querySelector('.main-content')).toHaveClass('with-preview'));
     expect(host.querySelector('.main-content')).not.toHaveClass('with-browser');
+    fireEvent.click(screen.getByRole('button', { name: 'Preview', exact: true }));
+    expect(host.querySelector('.main-content')).not.toHaveClass('with-preview');
+    fireEvent.click(screen.getByRole('button', { name: 'Preview', exact: true }));
+    expect(host.querySelector('.main-content')).toHaveClass('with-preview');
     expect(fixture.sendCalls()).toEqual([]);
   } finally { cleanup(); host.remove(); fixture.restore(); }
 });

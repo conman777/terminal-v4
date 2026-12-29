@@ -1,5 +1,6 @@
 .orc-shell { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
 .orc-copy-link { position: sticky; top: 0; z-index: 2; height: 0; }
+.orchestra-view:has(.orc-map) .orc-copy-link { position: relative; }
 .orc-copy-bar { position: absolute; top: 3px; right: 12px; display: flex; align-items: center; gap: 6px; }
 .orc-copy-btn { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--text-muted); cursor: pointer; }
 .orc-copy-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
@@ -321,6 +322,10 @@ button.orc-mchip:has(.orc-sq) { padding-left: 5px; }
 .orc-steps li.is-now::before { content: '›'; color: var(--orc-model, var(--accent-primary)); }
 .orc-detail-result { max-height: 320px; overflow: auto; font-size: 13px; }
 .orc-pane .orc-detail-result { max-height: none; }
+.orc-revision, .orc-attempts { margin-top: 12px; overflow-wrap: anywhere; }
+.orc-revision .orc-textarea { display: block; width: 100%; margin: 6px 0; font-weight: normal; letter-spacing: normal; text-transform: none; }
+.orc-attempts summary { font-size: 13px; cursor: pointer; }
+@media (pointer: coarse) { .orc-revision .orc-textarea { font-size: 16px; } }
 .orc-detail .orc-lane { margin-top: 12px; }
 .orc-detail .orc-result { max-height: 240px; }
 @keyframes orc-blink { 50% { opacity: .25; } }
@@ -354,3 +359,9 @@ button.orc-mchip:has(.orc-sq) { padding-left: 5px; }
 /* After the chip, select and link button rules, so the larger touch size is not overridden by them. */
 @media (pointer: coarse) { .orc-copy-btn { position: relative; } .orc-copy-btn::after { content: ''; position: absolute; inset: -10px; } }
 @media (max-width: 768px), (pointer: coarse) { .orc-pm-trigger, .orc-pm-item, .orc-mchip-x, .orc-link-btn, .orc-mode, .orc-look-only { min-height: 44px; } .orc-mchip-x { min-width: 44px; } .orc-more-btn { min-width: 44px; } .orc-link-btn { padding: 2px 10px; } .orc-detail-close { width: 44px; height: 44px; } }
+.orc-test-planner { font-size: 13px; color: var(--text-secondary); margin-block: 8px; }
+.orc-test-planner summary { cursor: pointer; padding-block: 6px; }
+.orc-test-planner > div { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+.orc-test-planner label { display: grid; gap: 4px; }
+.orc-test-planner select { color: var(--text-primary); background: var(--bg-surface); padding: 6px; border-radius: 6px; border: 1px solid var(--border-default); min-height: 36px; }
+.orc-test-planner p { margin: 8px 0; line-height: 1.5; }

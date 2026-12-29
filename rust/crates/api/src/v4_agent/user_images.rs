@@ -62,12 +62,23 @@ pub(crate) fn validate_descriptor(image: &ImageAttachment) -> Result<(), Error> 
             .name
             .chars()
             .any(|c| c.is_control() || matches!(c, '/' | '\\'))
-        || artifacts::extension(&image.mime_type).is_err()
+        || artifacts::attachment_extension(&image.mime_type).is_err()
     {
         return Err(Error::invalid("Invalid image attachment descriptor"));
     }
     Ok(())
 }
+pub(crate) fn supports_voice_notes(provider: &str, model: &str) -> bool {
+    provider == "openrouter"
+        && provider_config::definition(provider)
+            .and_then(|entry| entry["models"].as_array())
+            .is_some_and(|models| {
+                models
+                    .iter()
+                    .any(|item| item["id"] == model && item["audioInput"] == true)
+            })
+}
+
 pub(crate) fn validate_manifest(images: &[ImageAttachment]) -> Result<(), Error> {
     if images.is_empty() || images.len() > 8 {
         return Err(Error::invalid(
@@ -252,7 +263,7 @@ impl Store {
         Ok(format!(
             "{}.{}",
             image.artifact_id,
-            artifacts::extension(&image.mime_type)?
+            artifacts::attachment_extension(&image.mime_type)?
         ))
     }
     fn bytes(&self, image: &ImageAttachment) -> Result<Vec<u8>, Error> {
@@ -303,7 +314,8 @@ impl Store {
                 continue;
             }
             if let Some((id, ext)) = name.rsplit_once('.') {
-                if artifacts::valid_id(id) && matches!(ext, "png" | "jpg" | "gif" | "webp") {
+                if artifacts::valid_id(id) && matches!(ext, "png" | "jpg" | "gif" | "webp" | "wav")
+                {
                     // Do not follow or delete a substituted file or arbitrary entry.
                     let bytes = self.directory.read_file(&name)?.ok_or_else(|| {
                         Error::internal("Staged image disappeared during collection")
@@ -312,6 +324,7 @@ impl Store {
                         "png" => "image/png",
                         "jpg" => "image/jpeg",
                         "gif" => "image/gif",
+                        "wav" => "audio/wav",
                         _ => "image/webp",
                     };
                     if artifacts::image_id(mime, &bytes) != id {
@@ -391,7 +404,7 @@ impl Store {
                 let mime = image["mimeType"]
                     .as_str()
                     .ok_or_else(|| Error::internal("Invalid retained image MIME type"))?;
-                keep.insert(format!("{}.{}", id, artifacts::extension(mime)?));
+                keep.insert(format!("{}.{}", id, artifacts::attachment_extension(mime)?));
             }
         }
         for (name, image) in existing {
@@ -626,7 +639,7 @@ fn crash_temporary(name: &str) -> bool {
     let parts = value.split('.').collect::<Vec<_>>();
     parts.len() == 3
         && artifacts::valid_id(parts[0])
-        && matches!(parts[1], "png" | "jpg" | "gif" | "webp")
+        && matches!(parts[1], "png" | "jpg" | "gif" | "webp" | "wav")
         && canonical_uuid(parts[2])
 }
 
@@ -668,6 +681,13 @@ pub(crate) fn preflight(
     events: &[StructuredSessionEvent],
 ) -> Result<(), Error> {
     let selection = provider_config::select(provider, model).map_err(Error::invalid)?;
+    if images.iter().any(|item| item.mime_type == "audio/wav")
+        && !supports_voice_notes(provider, model)
+    {
+        return Err(Error::invalid(
+            "This model cannot receive voice notes. Remove the recording or switch models.",
+        ));
+    }
     if selection.image_input != Some(true) {
         return Err(Error::invalid("The selected model has no confirmed image-input support; keep the draft and choose a supported model"));
     }
@@ -2473,6 +2493,55 @@ mod image_admission_tests {
                 !serde_json::to_string(&body).unwrap().contains("\"_v4"),
                 "private host provenance must never appear in provider input"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod voice_note_tests {
+    use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    #[test]
+    fn voice_note_stages_hydrates_and_only_reaches_an_audio_model() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().canonicalize().unwrap();
+        let engine = uuid::Uuid::new_v4().to_string();
+        let mut store = Store::open(&data, "owner", &data, &engine, 1000).unwrap();
+        let bytes = b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\x00\x7d\0\0\x02\0\x10\0data\x02\0\0\0\x01\x02";
+        let id = uuid::Uuid::new_v4().to_string();
+        let upload = |store: &mut Store, data: &[u8]| {
+            store.upload(&id, "audio/wav", "voice.wav", data.to_vec())
+        };
+        for length in 0..bytes.len() {
+            assert!(upload(&mut store, &bytes[..length]).is_err());
+        }
+        assert!(artifacts::validate_image("audio/wav", bytes).is_err());
+        let (note, _, _) = upload(&mut store, bytes).unwrap();
+        let notes = &[note];
+        let media = store.manifest_bytes(notes).unwrap();
+        Publication::begin(&data, "owner", &data, &engine, &media)
+            .unwrap()
+            .commit();
+        let message = user_message("Listen", notes);
+        let encoded = STANDARD.encode(bytes);
+        assert!(!message.to_string().contains(&encoded));
+        let history =
+            artifacts::hydrate_history(&data, "owner", &data, &engine, &[message]).unwrap();
+        let request = |provider, transport, model| {
+            protocol::request(provider, transport, model, "", &history, &[], None)
+        };
+        assert_eq!(
+            request("openrouter", "openai-chat", "google/gemini-3.8-flash")["messages"][1]
+                ["content"][1],
+            json!({"type":"input_audio","input_audio":{"data":encoded,"format":"wav"}})
+        );
+        for body in [
+            request("openrouter", "openai-chat", "openai/gpt-4o"),
+            request("openai-api", "openai-responses", "gpt-5.4"),
+            request("anthropic-api", "anthropic-messages", "claude-fable-5"),
+        ] {
+            assert!(!body.to_string().contains(&encoded));
         }
     }
 }

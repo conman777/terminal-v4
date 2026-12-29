@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { setActiveEnvironment, getEnvironmentStorage } from '../utils/remoteEnvironments';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { checkServerInfo, resetServerCapabilitiesForTests } from '../utils/serverCapabilities';
 import { FolderProvider, useFolders } from './FolderContext';
 
 const { apiFetch } = vi.hoisted(() => ({
@@ -19,10 +20,11 @@ vi.mock('./AuthContext', () => ({
 }));
 
 function TestConsumer() {
-  const { recentFolders, pinnedFolders, sidebarProjects } = useFolders();
+  const { recentFolders, pinnedFolders, sidebarProjects, projects } = useFolders();
 
   return (
     <>
+      <span data-testid="scanned">{projects.map(project => project.path).join("|")}</span>
       <span data-testid="recent-folders">{recentFolders.join('|')}</span>
       <span data-testid="pinned-folders">{pinnedFolders.join('|')}</span>
       <span data-testid="sidebar-projects">{sidebarProjects.map((project) => project.path).join('|')}</span>
@@ -33,8 +35,40 @@ function TestConsumer() {
 describe('FolderContext', () => {
   beforeEach(() => {
     setActiveEnvironment(null);
+    resetServerCapabilitiesForTests();
     localStorage.clear();
     apiFetch.mockReset();
+  });
+
+  it('collapses Recent and scanned macOS temporary aliases only after the host identifies itself', async () => {
+    const paths = ['/tmp/demo', '/private/tmp/demo', '/tmp/demo/notes', '/private/tmp-extra/demo'];
+    apiFetch.mockImplementation(async url => ({
+      ok: true,
+      json: async () => url === '/api/settings' ? { recentFolders: paths } : { projects: paths.map(path => ({ path })) }
+    }));
+    render(<FolderProvider><TestConsumer /></FolderProvider>);
+    const displayed = () => ['recent-folders', 'scanned'].map(id => screen.getByTestId(id).textContent);
+    await waitFor(() => expect(displayed()).toEqual([paths.join('|'), paths.join('|')]));
+    await act(async () => {
+      await checkServerInfo({ fetcher: async () => ({ ok: true, json: async () => ({ macPathAliases: true }) }) });
+    });
+    expect(displayed()).toEqual(Array(2).fill('/tmp/demo|/tmp/demo/notes|/private/tmp-extra/demo'));
+  });
+
+  it('restores a single sidebar project for macOS temporary directory aliases', async () => {
+    apiFetch.mockImplementation(async url => ({
+      ok: true,
+      json: async () => url === '/api/settings' ? {
+        sidebarProjects: ['/tmp/shop', '/private/tmp/shop', '/tmp/shop/notes', '/private/tmp-extra/shop'].map(path => ({ path }))
+      } : { projects: [] }
+    }));
+    render(<FolderProvider><TestConsumer /></FolderProvider>);
+    await waitFor(() => expect(screen.getByTestId('sidebar-projects').textContent)
+      .toBe('/tmp/shop|/private/tmp/shop|/tmp/shop/notes|/private/tmp-extra/shop'));
+    await act(async () => {
+      await checkServerInfo({ fetcher: async () => ({ ok: true, json: async () => ({ macPathAliases: true }) }) });
+    });
+    expect(screen.getByTestId('sidebar-projects').textContent).toBe('/tmp/shop|/tmp/shop/notes|/private/tmp-extra/shop');
   });
 
   it('hydrates shared folder state from backend settings', async () => {

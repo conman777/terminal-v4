@@ -17,7 +17,7 @@ use std::{
 mod retention;
 mod usage;
 
-use retention::Removed;
+use retention::{Action, Removed};
 pub(crate) use usage::tree_size;
 use usage::Category;
 
@@ -53,9 +53,12 @@ impl Roots {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Report {
+struct Report {
     pub total_bytes: u64,
     pub categories: Vec<Category>,
+    pub disk: Option<usage::DiskSpace>,
+    pub cleanup_preview: Vec<Cleaned>,
+    pub team_worktrees: Vec<usage::TeamWorktree>,
     /// Milliseconds since the epoch when the sizes were measured.
     pub measured_at: u64,
 }
@@ -77,8 +80,13 @@ pub(crate) struct CleanupReport {
     pub items: Vec<Cleaned>,
 }
 
-static CACHE: LazyLock<Mutex<HashMap<PathBuf, (Instant, Report)>>> =
-    LazyLock::new(Default::default);
+struct CachedReport {
+    taken: Instant,
+    owner: String,
+    report: Report,
+}
+
+static CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedReport>>> = LazyLock::new(Default::default);
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -87,27 +95,37 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
-fn measure(roots: &Roots) -> Report {
-    let categories = usage::measure(roots);
+fn measure(roots: &Roots, owner: &str) -> Report {
+    let (categories, team_worktrees) = usage::measure(roots, owner);
     Report {
         total_bytes: categories.iter().map(|category| category.bytes).sum(),
         categories,
+        disk: usage::disk_space(&roots.data),
+        cleanup_preview: file_rules(roots, Action::Preview(Default::default())),
+        team_worktrees,
         measured_at: now_ms(),
     }
 }
 
 /// The size report, reusing one measured in the last minute.
-pub(crate) fn report(roots: &Roots) -> Report {
+fn report(roots: &Roots, owner: &str) -> Report {
     let mut cache = CACHE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((taken, report)) = cache.get(&roots.data) {
-        if taken.elapsed() < CACHE_FOR {
-            return report.clone();
+    if let Some(cached) = cache.get(&roots.data) {
+        if cached.owner == owner && cached.taken.elapsed() < CACHE_FOR {
+            return cached.report.clone();
         }
     }
-    let fresh = measure(roots);
-    cache.insert(roots.data.clone(), (Instant::now(), fresh.clone()));
+    let fresh = measure(roots, owner);
+    cache.insert(
+        roots.data.clone(),
+        CachedReport {
+            taken: Instant::now(),
+            owner: owner.to_owned(),
+            report: fresh.clone(),
+        },
+    );
     fresh
 }
 
@@ -125,6 +143,45 @@ fn cleaned(id: &'static str, label: &'static str, removed: Removed) -> Cleaned {
         files: removed.files,
         bytes: removed.bytes,
     }
+}
+
+fn file_rules(files: &Roots, mut action: Action) -> Vec<Cleaned> {
+    let now = SystemTime::now();
+    [
+        cleaned(
+            "screenshots",
+            "Old screenshots",
+            retention::prune_screenshots(&files.screenshots, now, &mut action),
+        ),
+        cleaned(
+            "recordings",
+            "Old recordings",
+            retention::prune_recordings(&files.recordings, now, &mut action),
+        ),
+        cleaned(
+            "ideas",
+            "Corrupt Ideas and statistics files",
+            retention::prune_quarantined(&files.data, now, &mut action),
+        ),
+        cleaned(
+            "staged",
+            "Half-written files from a crash",
+            retention::prune_staged_files(&files.data, now, &mut action),
+        ),
+        cleaned(
+            "transfers",
+            "Abandoned file transfers",
+            retention::prune_abandoned_transfers(&files.data, now, &mut action),
+        ),
+        cleaned(
+            "turn-changes",
+            "Changes of deleted conversations",
+            retention::prune_orphaned_turn_changes(&files.data, now, &mut action),
+        ),
+    ]
+    .into_iter()
+    .filter(|item| item.files > 0)
+    .collect()
 }
 
 /// Applies every retention rule once.
@@ -156,43 +213,9 @@ pub(crate) async fn clean_up(roots: &Roots) -> CleanupReport {
     ));
 
     let files = roots.clone();
-    let file_rules = tokio::task::spawn_blocking(move || {
-        let now = SystemTime::now();
-        vec![
-            cleaned(
-                "screenshots",
-                "Old screenshots",
-                retention::prune_screenshots(&files.screenshots, now),
-            ),
-            cleaned(
-                "recordings",
-                "Old recordings",
-                retention::prune_recordings(&files.recordings, now),
-            ),
-            cleaned(
-                "ideas",
-                "Unreadable Ideas files set aside",
-                retention::prune_quarantined(&files.data, now),
-            ),
-            cleaned(
-                "staged",
-                "Half-written files from a crash",
-                retention::prune_staged_files(&files.data, now),
-            ),
-            cleaned(
-                "transfers",
-                "Abandoned file transfers",
-                retention::prune_abandoned_transfers(&files.data, now),
-            ),
-            cleaned(
-                "turn-changes",
-                "Changes of deleted conversations",
-                retention::prune_orphaned_turn_changes(&files.data, now),
-            ),
-        ]
-    })
-    .await
-    .unwrap_or_default();
+    let file_rules = tokio::task::spawn_blocking(move || file_rules(&files, Action::Remove))
+        .await
+        .unwrap_or_default();
     items.extend(file_rules);
 
     forget_report(roots);
@@ -242,10 +265,10 @@ fn log(report: &CleanupReport) {
 
 async fn storage_route(
     axum::extract::State(state): axum::extract::State<AppState>,
-    Extension(_user): Extension<AuthenticatedUser>,
+    Extension(user): Extension<AuthenticatedUser>,
 ) -> Result<Json<Report>, ApiError> {
     let roots = Roots::resolve(&state.config().data_dir);
-    tokio::task::spawn_blocking(move || report(&roots))
+    tokio::task::spawn_blocking(move || report(&roots, &user.user_id))
         .await
         .map(Json)
         .map_err(|_| ApiError::internal("Storage sizes could not be measured"))
@@ -369,6 +392,74 @@ mod tests {
                 true,
             )
         );
+    }
+
+    #[tokio::test]
+    async fn preview_counts_each_eligible_file_once_without_deleting_it() {
+        let data = tempfile::tempdir().unwrap();
+        let state = state_at(data.path());
+        let shot = stale_screenshot(data.path(), 1000);
+        let transfer = data.path().join("file-transfers/owner/.tmp-old");
+        std::fs::create_dir_all(transfer.parent().unwrap()).unwrap();
+        std::fs::write(&transfer, [0u8; 50]).unwrap();
+        std::fs::File::open(&transfer)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(10 * 24 * 60 * 60))
+            .unwrap();
+
+        let (_, report) = call(&state, "GET", "/api/system/storage", true).await;
+        assert!(shot.exists() && transfer.exists());
+        assert_eq!(
+            report["cleanupPreview"],
+            serde_json::json!([
+                {"id":"screenshots","label":"Old screenshots","files":1,"bytes":1000},
+                {"id":"staged","label":"Half-written files from a crash","files":1,"bytes":50}
+            ])
+        );
+        let (_, cleanup) = call(&state, "POST", "/api/system/storage/cleanup", true).await;
+        assert_eq!(report["cleanupPreview"], cleanup["items"]);
+        let (_, after) = call(&state, "GET", "/api/system/storage", true).await;
+        assert_eq!(after["cleanupPreview"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn worktree_details_use_only_owned_managed_checkouts_and_hide_paths() {
+        use sha2::{Digest, Sha256};
+        let data = tempfile::tempdir().unwrap();
+        let state = state_at(data.path());
+        for (owner, size) in [("storage-fixture", 400), ("other-owner", 800)] {
+            let key = hex::encode(Sha256::digest(owner.as_bytes()));
+            let id = uuid::Uuid::new_v4();
+            let path = data
+                .path()
+                .join("workspace-git")
+                .join(&key[..32])
+                .join("project/checkouts")
+                .join(id.to_string());
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("example"), vec![0u8; size]).unwrap();
+            let runs = data.path().join("orchestra-runs").join(key);
+            std::fs::create_dir_all(&runs).unwrap();
+            let mut run: serde_json::Value =
+                serde_json::from_str(include_str!("orchestra/fixtures/old_run.json")).unwrap();
+            run["owner"] = owner.into();
+            run["tasks"][1]["worktree"] =
+                serde_json::json!({"id": id,"path":path,"branch":"test","cwd":path});
+            std::fs::write(runs.join("example.json"), run.to_string()).unwrap();
+        }
+        let other = report(&Roots::resolve(data.path()), "other-owner");
+        assert_eq!(
+            serde_json::to_value(other.team_worktrees).unwrap(),
+            serde_json::json!([{"project":"repo", "task":2,"title":"Add editing","bytes":800}])
+        );
+        let (_, report) = call(&state, "GET", "/api/system/storage", true).await;
+        assert_eq!(
+            report["teamWorktrees"],
+            serde_json::json!([
+                {"project":"repo", "task":2,"title":"Add editing","bytes":400}
+            ])
+        );
+        assert_eq!(category(&report, "worktrees")["bytes"], 1200);
     }
 
     #[tokio::test]

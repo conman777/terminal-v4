@@ -1840,6 +1840,7 @@ impl TerminalManager {
                 return Ok(());
             }
             let event = TerminalStreamEvent {
+                pty_size: Some([state.current_cols as u16, state.current_rows as u16]),
                 text,
                 ts: now_millis(),
                 seq: Some(state.next_seq),
@@ -3564,6 +3565,7 @@ fn find_history_start_index_by_seq(history: &[TerminalStreamEvent], after_seq: i
 mod tests {
     fn event(text: &str, seq: i64) -> super::TerminalStreamEvent {
         super::TerminalStreamEvent {
+            pty_size: None,
             text: text.to_string(),
             ts: seq,
             seq: Some(seq),
@@ -6998,6 +7000,10 @@ os._exit(0)
             .expect("pty size should be available");
         assert_eq!(original_size.cols, 90);
         assert_eq!(original_size.rows, 28);
+        manager
+            .record_output(live_session.clone(), "before resize".into())
+            .await
+            .unwrap();
 
         let resized = manager
             .resize(
@@ -7030,6 +7036,23 @@ os._exit(0)
 
         assert_eq!(resized_size.cols, 132);
         assert_eq!(resized_size.rows, 41);
+        manager
+            .record_output(live_session.clone(), "after resize".into())
+            .await
+            .unwrap();
+        let sizes: Vec<_> = live_session
+            .state
+            .lock()
+            .await
+            .history
+            .iter()
+            .filter(|event| event.text.ends_with(" resize"))
+            .map(|event| serde_json::to_value(event).unwrap()["ptySize"].clone())
+            .collect();
+        assert_eq!(
+            sizes,
+            vec![serde_json::json!([90, 28]), serde_json::json!([132, 41])]
+        );
         let _ = manager.close(user_id, &session.id).await;
     }
 
@@ -7822,6 +7845,7 @@ mod thread_terminal_admission_tests {
                 created_at: iso_timestamp(),
                 updated_at: iso_timestamp(),
                 history: vec![TerminalStreamEvent {
+                    pty_size: None,
                     text: "prior output".into(),
                     ts: 1,
                     seq: Some(1),
@@ -8166,6 +8190,7 @@ mod thread_terminal_admission_tests {
             let seq = state.next_seq;
             state.next_seq += 1;
             state.history.push(TerminalStreamEvent {
+                pty_size: None,
                 text: format!("e{index}"),
                 ts: index as i64,
                 seq: Some(seq),

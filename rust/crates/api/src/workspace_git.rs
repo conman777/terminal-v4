@@ -23,6 +23,7 @@ use std::{
 use tokio::io::{AsyncRead, AsyncReadExt};
 use uuid::Uuid;
 
+mod clone;
 mod history;
 mod selective_commit;
 mod text_generation;
@@ -165,6 +166,10 @@ struct WorktreeLifecycleInput {
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route(
+            "/api/workspace/git/clone",
+            axum::routing::post(clone::route),
+        )
         .route(
             "/api/workspace/git/status",
             axum::routing::get(status_route),
@@ -1096,7 +1101,11 @@ async fn base_refs(path: &str) -> Result<Value, ApiError> {
             (symbolic_target.is_empty() && validate_ref(reference).is_ok()).then_some(reference)
         })
         .collect();
-    Ok(json!({ "branches": branches, "truncated": truncated }))
+    let current = current_branch_cached(&repo)
+        .await
+        .ok()
+        .filter(|branch| !branch.is_empty());
+    Ok(json!({ "branches": branches, "currentBranch": current, "truncated": truncated }))
 }
 async fn base_refs_route(
     State(state): State<AppState>,
@@ -1285,7 +1294,7 @@ async fn push_branch(path: &str) -> Result<String, ApiError> {
     Ok(branch)
 }
 async fn create_pull_request_with(
-    program: &str,
+    program: crate::workspace_pull_request::GithubCli<'_>,
     path: &str,
     title: &str,
     body: &str,
@@ -1299,7 +1308,8 @@ async fn create_pull_request_with(
     let branch = current_branch(&repo).await?;
     let output = tokio::time::timeout(
         Duration::from_secs(60),
-        tokio::process::Command::new(program)
+        program
+            .command()
             .current_dir(&repo)
             .args([
                 "pr",
@@ -1339,6 +1349,8 @@ async fn create_pull_request_with(
 #[derive(Deserialize)]
 struct PullRequestQuery {
     path: String,
+    #[serde(rename = "githubAccount")]
+    github_account: Option<String>,
 }
 
 async fn pull_request_status_route(
@@ -1348,7 +1360,8 @@ async fn pull_request_status_route(
 ) -> Result<Json<Value>, ApiError> {
     authorize_workspace_path(&state, &user, &query.path).await?;
     Ok(Json(
-        crate::workspace_pull_request::status(&query.path).await?,
+        crate::workspace_pull_request::status(&query.path, &user, query.github_account.as_deref())
+            .await?,
     ))
 }
 
@@ -1399,6 +1412,8 @@ async fn push_route(
 #[derive(Deserialize)]
 struct PullRequestInput {
     path: String,
+    #[serde(rename = "githubAccount")]
+    github_account: Option<String>,
     title: String,
     #[serde(default)]
     body: String,
@@ -1409,8 +1424,13 @@ async fn pull_request_route(
     Json(input): Json<PullRequestInput>,
 ) -> Result<Json<Value>, ApiError> {
     authorize_workspace_path(&state, &user, &input.path).await?;
+    let accounts = crate::workspace_pull_request::profiles(&user);
+    let program = crate::workspace_pull_request::GithubCli::selected(
+        &accounts,
+        input.github_account.as_deref(),
+    )?;
     push_branch(&input.path).await?;
-    let url = create_pull_request_with("gh", &input.path, &input.title, &input.body).await?;
+    let url = create_pull_request_with(program, &input.path, &input.title, &input.body).await?;
     crate::workspace_pull_request::invalidate_cache();
     Ok(Json(json!({ "url": url })))
 }
@@ -2132,10 +2152,7 @@ pub(crate) async fn rewind_files(
             .into_iter()
             .map(|record| record.checkpoint)
             .collect(),
-        fingerprint: digest(&format!(
-            "{}:{}:{}",
-            current.tree, current.index_tree, current.head
-        )),
+        fingerprint: current.fingerprint(),
     })
 }
 pub(crate) async fn checkpoint_matches(
@@ -2164,6 +2181,11 @@ struct Snapshot {
     index_tree: String,
     head: String,
     index: tempfile::TempDir,
+}
+impl Snapshot {
+    fn fingerprint(&self) -> String {
+        digest(&format!("{}:{}:{}", self.tree, self.index_tree, self.head))
+    }
 }
 async fn snapshot(repo: &Path) -> Result<Snapshot, ApiError> {
     let files = git_run(
@@ -2310,41 +2332,53 @@ pub(crate) async fn capture_checkpoint_before_shutdown(
     drop(guard);
     Some(result)
 }
-pub(crate) async fn restore_checkpoint(
+pub(crate) async fn preflight_rewind(
     data_dir: &Path,
-    user_id: &str,
+    owner: &str,
     path: &str,
     id: Uuid,
+    fingerprint: &str,
 ) -> Result<(), ApiError> {
     let _guard = MUTATIONS.lock().await;
     let repo = repository(path).await?;
-    if !managed_checkout(data_dir, user_id, path).await? {
-        return Err(ApiError::bad_request(
-            "File restore requires your managed isolated worktree",
-        ));
+    let records = checkpoint_records(data_dir, owner, &repo).await?;
+    let current = snapshot(&repo).await?;
+    if !managed_checkout(data_dir, owner, path).await?
+        || current.fingerprint() != fingerprint
+        || records.len() > 95
+    {
+        return Err(ApiError::bad_request("Workspace files, index, HEAD, or checkpoint capacity changed; create a new rewind plan"));
     }
-    let records = checkpoint_records(data_dir, user_id, &repo).await?;
     let target = records
         .iter()
         .find(|record| record.checkpoint.id == id)
         .ok_or_else(|| ApiError::bad_request("Checkpoint is unavailable for this workspace"))?;
-    let latest = records
-        .last()
-        .ok_or_else(|| ApiError::bad_request("No checkpoint is available"))?;
-    let current = snapshot(&repo).await?;
-    if current.tree != latest.tree
-        || current.index_tree != latest.index_tree
-        || current.head != latest.head
-    {
-        return Err(ApiError::bad_request("Files, staged changes, or HEAD changed since the latest checkpoint. Save and review those changes before restoring."));
-    }
-    if records.len() >= 100 {
-        return Err(ApiError::bad_request(
-            "Checkpoint limit reached; restore cannot record its result",
-        ));
-    }
-    let additions = git_run(
+    check_restore_paths(&repo, &current, target).await?;
+    let private_index = current.index.path().join("index");
+    git_text(
         &repo,
+        &[
+            "read-tree",
+            "--dry-run",
+            "-m",
+            "-u",
+            &current.tree,
+            &target.tree,
+        ],
+        Some(&private_index),
+    )
+    .await?;
+    git_text(&repo, &["read-tree", "--dry-run", &target.index_tree], None).await?;
+    Ok(())
+}
+
+async fn check_restore_paths(
+    repo: &Path,
+    current: &Snapshot,
+    target: &CheckpointRecord,
+) -> Result<(), ApiError> {
+    let additions = git_run(
+        repo,
         &[
             "diff",
             "--no-ext-diff",
@@ -2378,7 +2412,7 @@ pub(crate) async fn restore_checkpoint(
                 "An ignored or untracked file would be overwritten by this restore",
             ));
         }
-        let mut parent = repo.clone();
+        let mut parent = repo.to_owned();
         let components: Vec<_> = Path::new(relative.as_ref()).components().collect();
         for component in components.iter().take(components.len().saturating_sub(1)) {
             parent.push(component);
@@ -2391,6 +2425,43 @@ pub(crate) async fn restore_checkpoint(
             }
         }
     }
+    Ok(())
+}
+
+pub(crate) async fn restore_checkpoint(
+    data_dir: &Path,
+    user_id: &str,
+    path: &str,
+    id: Uuid,
+) -> Result<(), ApiError> {
+    let _guard = MUTATIONS.lock().await;
+    let repo = repository(path).await?;
+    if !managed_checkout(data_dir, user_id, path).await? {
+        return Err(ApiError::bad_request(
+            "File restore requires your managed isolated worktree",
+        ));
+    }
+    let records = checkpoint_records(data_dir, user_id, &repo).await?;
+    let target = records
+        .iter()
+        .find(|record| record.checkpoint.id == id)
+        .ok_or_else(|| ApiError::bad_request("Checkpoint is unavailable for this workspace"))?;
+    let latest = records
+        .last()
+        .ok_or_else(|| ApiError::bad_request("No checkpoint is available"))?;
+    let current = snapshot(&repo).await?;
+    if current.tree != latest.tree
+        || current.index_tree != latest.index_tree
+        || current.head != latest.head
+    {
+        return Err(ApiError::bad_request("Files, staged changes, or HEAD changed since the latest checkpoint. Save and review those changes before restoring."));
+    }
+    if records.len() >= 100 {
+        return Err(ApiError::bad_request(
+            "Checkpoint limit reached; restore cannot record its result",
+        ));
+    }
+    check_restore_paths(&repo, &current, target).await?;
     let private_index = current.index.path().join("index");
     // Two-tree checkout refuses edits that race the drift check; the user's index stays separate.
     git_text(
@@ -2951,7 +3022,7 @@ mod integration_tests {
     async fn pull_request_explains_when_the_github_cli_is_missing() {
         let repo = repository();
         let result = create_pull_request_with(
-            "gh-not-installed-for-test",
+            crate::workspace_pull_request::GithubCli::test_program("gh-not-installed-for-test"),
             repo.path().to_str().unwrap(),
             "Title",
             "Body",
@@ -3001,7 +3072,7 @@ mod integration_tests {
         let result = base_refs(repo.path().to_str().unwrap()).await.unwrap();
         assert_eq!(
             result,
-            json!({"branches": ["refs/heads/feature/review", "refs/heads/main", "refs/remotes/origin/stable"], "truncated": false})
+            json!({"branches": ["refs/heads/feature/review", "refs/heads/main", "refs/remotes/origin/stable"], "currentBranch": "main", "truncated": false})
         );
         assert!(base_refs("relative/path").await.is_err());
     }
@@ -3636,7 +3707,7 @@ mod route_tests {
         .unwrap();
         assert_eq!(
             branches,
-            json!({"branches": ["refs/heads/main"], "truncated": false})
+            json!({"branches": ["refs/heads/main"], "currentBranch": "main", "truncated": false})
         );
         let body =
             json!({"path":path,"name":"API task","baseRef":"HEAD","operationId":Uuid::new_v4()});
@@ -3865,6 +3936,39 @@ mod route_tests {
     }
 
     #[tokio::test]
+    async fn clone_route_requires_a_new_folder_in_an_allowed_workspace() {
+        let data = tempfile::tempdir().unwrap();
+        let allowed = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        permit_roots_for_test(&[allowed.path()]);
+        let app = authorized_app(data.path(), "clone-secret");
+        let uri = "/api/workspace/git/clone";
+        std::fs::create_dir(allowed.path().join("shop")).unwrap();
+        for (path, repository, expected) in [
+            (allowed.path(), "owner/shop", StatusCode::CONFLICT),
+            (outside.path(), "owner/shop", StatusCode::FORBIDDEN),
+            (allowed.path(), "owner/../shop", StatusCode::BAD_REQUEST),
+            (allowed.path(), "owner/tool;echo", StatusCode::BAD_REQUEST),
+            (
+                allowed.path(),
+                "https://other.example/owner/shop",
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            let (status, _) = call(
+                &app,
+                "clone-secret",
+                "owner",
+                "POST",
+                uri,
+                json!({"path":path,"repository":repository}),
+            )
+            .await;
+            assert_eq!(status, expected, "{repository}");
+        }
+    }
+
+    #[tokio::test]
     async fn every_git_route_refuses_repositories_outside_permitted_workspaces_before_running_anything(
     ) {
         let data = tempfile::tempdir().unwrap();
@@ -3913,6 +4017,16 @@ mod route_tests {
                 "POST",
                 "/api/workspace/git/pull-request/action".into(),
                 json!({"path":p,"repository":p,"headSha":"1111111","url":"u","action":"ready","number":7,"confirm":"ready #7 @ 1111111"}),
+            ),
+            (
+                "POST",
+                "/api/workspace/git/pull-request/action".into(),
+                json!({"path":p,"repository":p,"headSha":"1111111","url":"u","action":"logs","runId":"123","number":7,"confirm":""}),
+            ),
+            (
+                "POST",
+                "/api/workspace/git/pull-request/action".into(),
+                json!({"path":p,"repository":p,"headSha":"1111111","url":"u","action":"rerun","runId":"123","number":7,"confirm":"rerun 123 #7 @ 1111111"}),
             ),
             (
                 "GET",

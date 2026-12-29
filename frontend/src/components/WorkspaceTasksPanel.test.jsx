@@ -10,6 +10,20 @@ const schedule = { id: 'schedule-one', name: 'Morning review', provider: 'claude
 describe('WorkspaceTasksPanel', () => {
   beforeEach(() => { apiFetch.mockReset(); apiFetch.mockResolvedValue({ ok: true, json: async () => ({ tasks: [], schedules: [] }) }); });
 
+  it('preserves a paused schedule draft after a concurrent edit and sends the original prompt for comparison', async () => {
+    apiFetch.mockImplementation(async (url, options) => options?.method === 'PATCH'
+      ? { ok: false, json: async () => ({ error: 'Another device edited this schedule' }) }
+      : { ok: true, json: async () => ({ tasks: [], schedules: [{ ...schedule, prompt: 'Review' }] }) });
+    render(<WorkspaceTasksPanel workspacePath={path} />);
+    fireEvent.click(await screen.findByText('Edit prompt'));
+    const field = screen.getByLabelText('Scheduled prompt');
+    fireEvent.change(field, { target: { value: 'Review checkout' } });
+    fireEvent.click(screen.getByText('Save prompt'));
+    expect(await screen.findByText('Another device edited this schedule')).toBeVisible();
+    expect(field).toHaveValue('Review checkout');
+    expect(apiFetch).toHaveBeenCalledWith('/api/workspace/schedules/schedule-one', { method: 'PATCH', body: { promptEdit: { expected: 'Review', prompt: 'Review checkout' } } });
+  });
+
   it('describes a cron schedule using its expression and zone', () => {
     expect(describeSchedule({ at: { cron: '0 9 * * MON-FRI', hour: 0, minute: 0, weekdays: [], timeZone: 'Europe/London' } }, true))
       .toBe('Cron 0 9 * * MON-FRI · Europe/London');

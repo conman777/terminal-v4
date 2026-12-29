@@ -27,9 +27,9 @@ const ready = (files, extra = {}) => ({
 const idle = { state: 'waiting', merge: 'pending', mergeNote: '', error: '', skippedBecause: null, waitingForApprovalSince: null, lastActivityAt: null, startedAt: null, reply: '' };
 const now = Date.now();
 
-function makeTeam({ infos, states, results = {}, snapshots = {}, failures = {}, status = 'running', lookOnly = false, busy = false, onRetryWorker = vi.fn(), onOpenWorker = vi.fn(), mergeAgain = vi.fn() }) {
+function makeTeam({ infos, states, unmerged = {}, results = {}, snapshots = {}, failures = {}, status = 'running', lookOnly = false, busy = false, onRetryWorker = vi.fn(), onOpenWorker = vi.fn(), mergeAgain = vi.fn() }) {
   return {
-    members: team.members, workers: Object.fromEntries(titles.map((_, index) => [index, { sessionId: `ss-${index}` }])), snapshots, states, failures, results,
+    members: team.members, workers: Object.fromEntries(titles.map((_, index) => [index, { sessionId: `ss-${index}` }])), snapshots, states, failures, unmerged, results,
     control: { members: null, tasks: titles.map((_, index) => ({ ...idle, ...infos[index] })), status, lookOnly, leftovers: [], startError: '', actionError: '', busy,
       stopTask: vi.fn(), stopRun: vi.fn(), mergeAgain, resumeRun: vi.fn(), retryStart: vi.fn(), ...(infos.leftovers ? { leftovers: infos.leftovers } : {}) },
     onApproveWorker: vi.fn(), onOpenWorker, onRetryWorker,
@@ -142,10 +142,10 @@ describe('OrchestraResultsWall live updates', () => {
     expect([tile('Dark mode toggle').dataset.kind, tile('Dark mode toggle').querySelector('.orw-vis').textContent]).toEqual(['failed', 'No activity for 20 minutes, so V4 stopped it.Changes kept on branch codex/task-1-dark-0123']);
   });
 
-  it('shows the merge refusal and merges again from the tile', () => {
+  it('says a task is not merged and merges again from the tile', () => {
     const mergeAgain = vi.fn();
-    render(view(makeTeam({ mergeAgain, states: { 0: 'done', 1: 'working' }, infos: [{ state: 'done', merge: 'notMerged', mergeNote: 'FEATURES.md conflicts with main' }, { state: 'working' }], results: { 0: ready([file('FEATURES.md', 3, 0)]) } })));
-    expect(tile('Dark mode toggle').querySelector('.orw-merge').textContent).toBe('Not merged: FEATURES.md conflicts with main');
+    render(view(makeTeam({ mergeAgain, states: { 0: 'done', 1: 'working' }, unmerged: { 0: { note: 'It clashes with other changes in FEATURES.md.' } }, infos: [{ state: 'done', merge: 'notMerged' }, { state: 'working' }], results: { 0: ready([file('FEATURES.md', 3, 0)]) } })));
+    expect(tile('Dark mode toggle').querySelector('.orw-merge').textContent).toBe('Not merged');
     fireEvent.click(within(tile('Dark mode toggle')).getByRole('button', { name: 'Merge task 1 again' }));
     expect(mergeAgain).toHaveBeenCalledWith(0);
   });
@@ -188,7 +188,7 @@ describe('OrchestraResultsWall interaction', () => {
 
   it('totals only what merged, counting a shared file once', () => {
     render(view(makeTeam({
-      states: { 0: 'done', 1: 'done', 2: 'done' }, infos: [merged, merged, { state: 'done', merge: 'notMerged', mergeNote: 'conflict' }],
+      states: { 0: 'done', 1: 'done', 2: 'done' }, infos: [merged, merged, { state: 'done', merge: 'notMerged' }], unmerged: { 2: { note: 'It clashes.' } },
       results: { 0: ready([file('a.rs', 10, 2), file('shared.rs', 4, 0)]), 1: ready([file('shared.rs', 1, 1)]), 2: ready([file('z.rs', 99, 99)]) },
     })));
     expect(screen.getByRole('group', { name: 'Merged so far' }).textContent).toBe('All merged so far+15−3· 2 files');
@@ -240,4 +240,13 @@ describe('OrchestraResultsWall visibility', () => {
     rerender(<OrchestraView steps={one} model="claude-sonnet" team={single} />);
     expect([without, screen.queryByRole('region', { name: 'Task results' })]).toEqual([null, null]);
   });
+});
+
+it('counts only explicit tester verdicts and groups repeated failures by symptom', () => {
+  const replies = ['QA ISSUE | Save fails', 'QA PASS | Saved', 'QA ISSUE | save fails', 'QA BLOCKED | No login', 'PASS', 'QA PASS | '];
+  const infos = replies.map(reply => ({ state: 'done', reply }));
+  render(view(makeTeam({ lookOnly: true, infos, states: Object.fromEntries(infos.map((_, index) => [index, 'done'])) })));
+  const summary = within(wall()).getByRole('region', { name: 'Tester reports' });
+  expect(summary).toHaveTextContent('1 passed · 2 flagged · 1 blocked · 2 unclassified');
+  expect(summary).toHaveTextContent('Save fails · Tasks 1, 3');
 });

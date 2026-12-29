@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-copy-file"
+description = "Stage one bounded file and write its reference to the native clipboard."
+commands.allow = ["copy_file"]

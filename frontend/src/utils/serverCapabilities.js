@@ -9,6 +9,7 @@ export const REQUIRED_API_LEVEL = 2;
 export const EIGHT_BUILDERS_API_LEVEL = 2;
 // The first level whose server runs a team plan look only when the start message asks for it.
 export const LOOK_ONLY_API_LEVEL = 3;
+export const ORCHESTRA_REVISIONS_API_LEVEL = 4;
 
 const CHECK_GAP_MS = 5 * 60 * 1000;
 const DISMISSED_KEY = 'terminal-v4-server-banner-dismissed';
@@ -31,6 +32,7 @@ function publish(next) {
 export function parseServerInfo(body) {
   const level = Number(body?.apiLevel);
   return {
+    ...(body?.macPathAliases === true ? { macPathAliases: true } : {}),
     apiLevel: Number.isInteger(level) && level > 0 ? level : 0,
     gitSha: typeof body?.gitSha === 'string' ? body.gitSha : '',
     builtAt: typeof body?.builtAt === 'string' ? body.builtAt : '',

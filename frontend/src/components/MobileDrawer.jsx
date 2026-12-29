@@ -345,6 +345,8 @@ export function MobileDrawer({
       if (other.length) otherGroups.push({ ...group, sessions: other });
     }
     return { workingGroups, otherGroups, workingCount, activeCount };
+  // isSnoozedThread reads the clock. Recompute when the expiry timer fires without a session change.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visibleThreadGroups, sessionActivity, activeSessionId, sessionLoadError, searchingThreads, snoozeTick]);
   const tabShelf = useMemo(() => {
     const query = threadSearch.trim().toLowerCase();
@@ -531,8 +533,7 @@ export function MobileDrawer({
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  const normalizePath = (value) => value?.toLowerCase().replace(/\/$/, '');
-  const currentNormalized = normalizePath(currentPath);
+  const currentNormalized = normalizeProjectPath(currentPath);
 
   const filteredProjects = useMemo(() => {
     if (!searchQuery.trim()) return projects;
@@ -843,10 +844,10 @@ export function MobileDrawer({
                     filteredProjects.map((project) => (
                       <div
                         key={project.path}
-                        className={`md-project-row${normalizePath(project.path) === currentNormalized ? ' active' : ''}`}
+                        className={`md-project-row${normalizeProjectPath(project.path) === currentNormalized ? ' active' : ''}`}
                       >
                         <button
-                          className={`md-project-item${normalizePath(project.path) === currentNormalized ? ' active' : ''}`}
+                          className={`md-project-item${normalizeProjectPath(project.path) === currentNormalized ? ' active' : ''}`}
                           onClick={() => { onFolderSelect(project.path); onClose(); }}
                           type="button"
                         >

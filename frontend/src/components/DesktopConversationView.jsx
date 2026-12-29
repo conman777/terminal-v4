@@ -1016,6 +1016,7 @@ export function DesktopConversationView({
   privateReviewVisible = true,
   filePreviewVisible = true,
   onRevealProjectFile,
+  onQuoteFile,
   onImplementPlan,
   onImplementPlanInNewThread,
   onEditMessage,
@@ -1228,7 +1229,7 @@ export function DesktopConversationView({
   return (
     <div className="desktop-conversation-view mode-conversation" data-conversation-session-id={sessionId}>
       {canPreviewFiles && filePreview?.sessionId === sessionId && filePreview.root === workspacePath && <ProjectFilePreview
-        sessionId={sessionId} root={workspacePath} file={filePreview.file} onClose={() => setFilePreview(null)} onShowInFiles={onRevealProjectFile} />}
+        sessionId={sessionId} root={workspacePath} file={filePreview.file} onClose={() => setFilePreview(null)} editable onShowInFiles={onRevealProjectFile} onQuote={onQuoteFile} />}
       {shouldRenderHeader && (
         <div className="desktop-conversation-header">
           <div className="desktop-conversation-header-main">

@@ -107,7 +107,7 @@ export function useUserImageComposer(options) {
   const blocked = unavailable || options.readOnly || options.conversationBusy || options.requiresCleanup || localBusy;
   const hasAuthority = Boolean(options.store.getImageStore?.() || facade.imageRecovery);
   const canSend = !blocked && !held && (!hasAuthority || storage?.storageState === 'ready')
-    && (!imagesPresent || admission.state === 'allowed' && items.every(item => item.status === 'ready'));
+    && (!imagesPresent || admission.state === 'allowed' && items.every(item => item.status === 'ready' && (item.mimeType !== 'audio/wav' || admission.audioInput)));
   const userImages = owned ? {
     scopeKey, generation: token.generation, items, admission,
     canAdd: !blocked && admission.state === 'allowed', canSend,

@@ -16,18 +16,23 @@ const errorText = (data, status) => (typeof data?.error === 'string' && data.err
 const matchesBuild = (run, build) => Array.isArray(run?.tasks) && run.tasks.length === build.tasks.length
   && run.tasks.every((task, index) => task.title === build.tasks[index].title);
 
+const isUnmerged = task => task.state === 'done' && task.merge === 'notMerged';
+
 function runNotice(run) {
   if (!run) return '';
   if (run.status === 'interrupted') return run.error || 'The server restarted while the team was working. Retry the stopped tasks to carry on.';
   if (run.status === 'failed') return run.error || 'The team could not deliver its results to the lead.';
-  if (run.attention?.length) return `Needs attention: ${run.attention.join(' ')}`;
+  // An unmerged task says so in its own box; its attention note, written for the lead, is not repeated here.
+  const onTask = run.tasks.flatMap((task, index) => (isUnmerged(task) ? [`Task ${index + 1} · ${task.title}: `] : []));
+  const attention = (run.attention || []).filter(note => !onTask.some(prefix => note.startsWith(prefix)));
+  if (attention.length) return `Needs attention: ${attention.join(' ')}`;
   if (run.status === 'running' && run.error) return run.error;
   return '';
 }
 
 // Shows an Orchestra team from the lead's thread: once the plan is started the server gives each
 // task to a worker thread on its member's model, a wave at a time, and reports to the lead at the end.
-export function useOrchestraTeam({ lead, messages, steps, sessions }) {
+export function useOrchestraTeam({ lead, messages, steps, sessions, leadStreaming = false }) {
   const team = useMemo(() => readTeam(messages), [messages]);
   const build = useMemo(() => [...steps].reverse().find(step => step.kind === 'build') || null, [steps]);
   const active = Boolean(team && build && lead?.id);
@@ -109,26 +114,39 @@ export function useOrchestraTeam({ lead, messages, steps, sessions }) {
     };
     // The first read of a thread is shared with whoever else just asked; the timer, a return to the
     // page and a change we made ask the server again.
-    const refresh = async ({ fresh = false } = {}) => {
+    let latest = 0;
+    let pending = false;
+    let confirmedMissing = false;
+    const refresh = async ({ fresh = false, periodic = false } = {}) => {
+      if (periodic && pending) return;
+      const request = ++latest;
+      pending = true;
+      const current = () => !cancelled && request === latest;
       try {
         const list = await readOrchestraRuns(leadId, { fresh });
-        if (list && !cancelled) setRuns(list);
+        if (!current()) return;
+        if (list?.length) confirmedMissing = false;
+        if (list) setRuns(list);
         await start();
         // A plan that was started but never reached the server (the page that started it closed first) can be started again by hand.
         // The notice waits for a second, fresh read, so a run that is just being created is not reported as missing.
         const missing = () => !asked && wantsStart.current && !planStartRequested(leadId) && !planStartInFlight(leadId);
-        if (list && !list.length && !cancelled && missing()) {
+        if (list && !list.length && !confirmedMissing && current() && missing()) {
           const again = await readOrchestraRuns(leadId, { fresh: true });
-          if (cancelled || !again) return;
+          if (!current() || !again) return;
           if (again.length) setRuns(again);
-          else if (missing()) setStartError(NOT_BEGUN);
+          else if (missing()) {
+            confirmedMissing = true;
+            setStartError(NOT_BEGUN);
+          }
         }
       } catch { /* Keep the last confirmed run; the next refresh tries again. */ }
+      finally { if (current()) pending = false; }
     };
     const visible = () => globalThis.document?.visibilityState !== 'hidden';
     const schedule = () => {
       clearInterval(timer);
-      timer = visible() ? setInterval(() => { if (runningRef.current) void refresh({ fresh: true }); }, TEAM_REFRESH_MS) : null;
+      timer = visible() ? setInterval(() => { if (runningRef.current) void refresh({ fresh: true, periodic: true }); }, TEAM_REFRESH_MS) : null;
     };
     const onVisibility = () => {
       if (visible()) void refresh({ fresh: true });
@@ -153,7 +171,7 @@ export function useOrchestraTeam({ lead, messages, steps, sessions }) {
     return Object.fromEntries(run.tasks.flatMap((task, index) => {
       if (!task.workerId) return [];
       const session = known.get(task.workerId);
-      return [[index, { sessionId: task.workerId, runtime: session?.runtime, status: session?.status, statusSeq: session?.statusSeq, member: task.member }]];
+      return [[index, { sessionId: task.workerId, runtime: session?.runtime, status: session?.status, statusSeq: session?.statusSeq, taskRunning: ['starting', 'working'].includes(task.state), member: task.member }]];
     }));
   }, [run, sessions]);
 
@@ -178,16 +196,30 @@ export function useOrchestraTeam({ lead, messages, steps, sessions }) {
     }));
   }, [run]);
 
+  const unmerged = useMemo(() => Object.fromEntries((run?.tasks || []).flatMap((task, index) => (
+    isUnmerged(task) ? [[index, { note: task.mergeNote || '', path: task.worktree?.path || '', branch: task.worktree?.branch || '' }]] : []))), [run]);
+
+  // The lead may merge a refused task itself, after the run was reported and the timer stopped.
+  const hasUnmerged = Object.keys(unmerged).length > 0;
+  const leadWasStreaming = useRef(false);
+  useEffect(() => {
+    if (leadWasStreaming.current && !leadStreaming && hasUnmerged) void refreshRef.current();
+    leadWasStreaming.current = leadStreaming;
+  }, [leadStreaming, hasUnmerged]);
+
   const control = useMemo(() => {
     if (!run) return { members: null, tasks: [], status: '', leftovers: [], startError, actionError, busy: acting };
     return {
+      runId: run.id,
       members: run.tasks.map(task => task.member || null),
       tasks: run.tasks.map(task => ({
-        state: task.state, error: task.error || '', merge: task.merge, mergeNote: task.mergeNote || '', skippedBecause: task.skippedBecause ?? null,
+        attempt: task.attempt, revision: task.revision, pendingRevision: task.pendingRevision, previous: task.previous,
+        state: task.state, error: task.error || '', merge: task.merge, skippedBecause: task.skippedBecause ?? null,
         waitingForApprovalSince: task.waitingForApprovalSince || null, lastActivityAt: task.lastActivityAt || null,
         startedAt: task.startedAt ?? null, reply: task.reply || '', branch: task.worktree?.branch || '',
       })),
       status: run.status,
+      autoRepair: run.autoRepair === true, repairTask: run.repairTask,
       lookOnly: run.lookOnly === true,
       error: run.error || '',
       leftovers: Array.isArray(run.leftovers) ? run.leftovers : [],
@@ -214,14 +246,18 @@ export function useOrchestraTeam({ lead, messages, steps, sessions }) {
   }, []);
   const approveWorker = useCallback((sessionId, approved, answers, options) => approvers.current.get(sessionId)?.(approved, answers, options), []);
   // One call for every control: the answer replaces the run, a refusal says why where the user is looking.
-  const act = useCallback(async (label, path) => {
+  const act = useCallback(async (label, path, body) => {
     if (!run) return;
     setActionError('');
     setActing(true);
+    let accepted = false;
     try {
-      const response = await apiFetch(`/api/orchestra/runs/${encodeURIComponent(run.id)}${path}`, { method: 'POST' });
+      const response = await apiFetch(`/api/orchestra/runs/${encodeURIComponent(run.id)}${path}`, {
+        method: 'POST', ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+      });
       const data = await response.json().catch(() => null);
       if (response.ok && data?.run) {
+        accepted = true;
         setStarted(current => (current?.id === data.run.id ? data.run : current));
         setRuns(current => (current || []).map(candidate => (candidate.id === data.run.id ? data.run : candidate)));
       } else {
@@ -232,7 +268,11 @@ export function useOrchestraTeam({ lead, messages, steps, sessions }) {
     }
     setActing(false);
     void refreshRef.current();
+    return accepted;
   }, [run]);
+  const reviseTask = useCallback((index, message) => act('revise the task', `/tasks/${index}/revise`, {
+    workerId: run?.tasks[index]?.workerId, message,
+  }), [act, run]);
   const retryWorker = useCallback(index => act('retry the task', `/tasks/${index}/retry`), [act]);
   const stopTask = useCallback(index => act('stop the task', `/tasks/${index}/cancel`), [act]);
   const mergeAgain = useCallback(index => act('merge the task', `/tasks/${index}/merge`), [act]);
@@ -246,8 +286,8 @@ export function useOrchestraTeam({ lead, messages, steps, sessions }) {
     requestPlanStart(leadId);
     return () => cancelPlanStart(leadId);
   }, [leadId]);
-  const controls = useMemo(() => ({ ...control, stopTask, stopRun, mergeAgain, resumeRun, retryStart }),
-    [control, stopTask, stopRun, mergeAgain, resumeRun, retryStart]);
+  const controls = useMemo(() => ({ ...control, reviseTask, stopTask, stopRun, mergeAgain, resumeRun, retryStart }),
+    [control, reviseTask, stopTask, stopRun, mergeAgain, resumeRun, retryStart]);
 
-  return { team, active, run, workers, states, snapshots, failures, notice: runNotice(run), control: controls, markStart, reportWorker, registerApprover, approveWorker, retryWorker };
+  return { team, active, run, workers, states, snapshots, failures, unmerged, notice: runNotice(run), control: controls, markStart, reportWorker, registerApprover, approveWorker, retryWorker };
 }

@@ -1,3 +1,4 @@
+import { useWorkspaceGitStatus } from '../hooks/useWorkspaceGitStatus';
 import { environmentAllows } from '../utils/runtimePermissions';
 import { getActiveEnvironment, getEnvironmentSignal, subscribeEnvironment } from '../utils/remoteEnvironments';
 import { captureAuthScope, isAuthScopeCurrent } from '../utils/auth';
@@ -353,6 +354,7 @@ function MobileShellContent({
   const [orchestraOn, setOrchestraEnabled] = useOrchestraView(currentSession?.id, structuredMessages);
   const orchestraAvailable = isV4Session || isClaudeChat || isCodexSession;
   const orchestraActive = orchestraAvailable && orchestraOn;
+  const orchestraGit = useWorkspaceGitStatus(sessionCwd, { enabled: visible && orchestraActive });
   const [ideasOpen, setIdeasOpen] = useState(false);
   // Outside Orchestra the pad loads on first open and stays loaded, so closing it never drops a pending save.
   const [ideasRequested, setIdeasRequested] = useState(false);
@@ -380,12 +382,13 @@ function MobileShellContent({
   );
   const orchestraTeam = useOrchestraTeam({
     lead: currentSession ? { id: currentSession.id } : null,
-    messages: structuredMessages, steps: orchestraGraph.steps, sessions,
+    messages: structuredMessages, steps: orchestraGraph.steps, sessions, leadStreaming: structuredIsStreaming,
   });
   const orchestraTeamView = useMemo(() => (orchestraTeam.team ? {
+    control: sessionInputAllowed && agentExecutionAllowed ? orchestraTeam.control : undefined,
     members: orchestraTeam.team.members, workers: orchestraTeam.workers, snapshots: orchestraTeam.snapshots, states: orchestraTeam.states,
-    failures: orchestraTeam.failures, notice: orchestraTeam.notice, onApproveWorker: orchestraTeam.approveWorker, onRetryWorker: orchestraTeam.retryWorker, onOpenWorker: selectSession,
-  } : null), [orchestraTeam.team, orchestraTeam.workers, orchestraTeam.snapshots, orchestraTeam.states, orchestraTeam.failures, orchestraTeam.notice,
+    failures: orchestraTeam.failures, unmerged: orchestraTeam.unmerged, notice: orchestraTeam.notice, onApproveWorker: orchestraTeam.approveWorker, onRetryWorker: orchestraTeam.retryWorker, onOpenWorker: selectSession,
+  } : null), [sessionInputAllowed, agentExecutionAllowed, orchestraTeam.control, orchestraTeam.team, orchestraTeam.workers, orchestraTeam.snapshots, orchestraTeam.states, orchestraTeam.failures, orchestraTeam.unmerged, orchestraTeam.notice,
     orchestraTeam.approveWorker, orchestraTeam.retryWorker, selectSession]);
   const markOrchestraStart = orchestraTeam.markStart;
   const sendOrchestraReply = useCallback(async (text) => {
@@ -754,7 +757,7 @@ function MobileShellContent({
                     sessionInputAllowed, agentExecutionAllowed, isCodexSession, isClaudeChat,
                     onSend: sendOrchestraReply, selectedStep: orchestraStep, onSelectStep: setOrchestraStep,
                     onFileClick: visible && onRevealProjectFile ? target => onRevealProjectFile({ ...target, mobile: true }) : undefined,
-                    team: orchestraTeamView,
+                    team: orchestraTeamView, onOpenThread: selectSession, sharedFolder: orchestraGit.notRepository === true,
                   })} />
                   </ErrorBoundary>
                   <LazyOrchestraIdeasPanel
@@ -824,6 +827,7 @@ function MobileShellContent({
                     onReviewApproval={agentExecutionAllowed ? structuredReviewApproval : undefined}
                     allowApprovalForSession={isCodexSession || (isStructuredSession && !isManagedConversation)}
                     exactSessionAllow={isClaudeChat}
+                    onQuoteFile={sessionInputAllowed ? handleEditMessage : undefined}
                     onEditMessage={sessionInputAllowed ? handleEditMessage : undefined}
                     onImplementPlan={(isCodexSession || isClaudeChat) && conversationActionsAllowed ? handleImplementPlan : undefined}
                     onImplementPlanInNewThread={(isCodexSession || isClaudeChat) && conversationActionsAllowed && onSubmitPrompt && sessionCwd ? plan => handleStartThread(`Implement this plan:\n\n${plan}`) : undefined}

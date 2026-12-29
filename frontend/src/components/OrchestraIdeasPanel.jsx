@@ -52,7 +52,6 @@ export function OrchestraIdeasPanel({
   canPlan = true,
   onPlanTasks,
   onClose,
-  variant = 'side',
   planTarget = 'orchestra',
 }) {
   const toComposer = planTarget === 'composer';
@@ -296,7 +295,7 @@ export function OrchestraIdeasPanel({
     <>
       {mobile && <div className="orc-ideas-scrim" onClick={onClose} aria-hidden="true" />}
       <aside
-        className={`orc-ideas-panel${mobile ? ' is-mobile' : variant === 'overlay' ? ' is-overlay' : ''}`}
+        className={`orc-ideas-panel${mobile ? ' is-mobile' : ''}`}
         aria-label="Project ideas"
         onClick={() => { if (menuOpen) setMenuOpen(false); }}
       >

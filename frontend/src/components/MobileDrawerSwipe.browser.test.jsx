@@ -13,6 +13,7 @@ beforeAll(async () => {
     import './src/styles.css';
     import './src/WorkspaceUI.css';
     import './src/ProUI.css';
+    import { FolderBrowserModal } from './src/components/FolderBrowserModal';
     import { MobileDrawer } from './src/components/MobileDrawer';
     const make = (id, topic, extra = {}) => ({ id, title: topic, cwd: '/repo', updatedAt: '2026-03-05T18:00:00.000Z', thread: { topic, projectPath: '/repo', ...extra } });
     window.__log = [];
@@ -20,8 +21,9 @@ beforeAll(async () => {
       const [list, setList] = useState([make('a', 'Alpha conversation about layout'), make('b', 'Bravo fork of alpha'), make('c', 'Charlie delegated child task'), make('d', 'Delta running job')]);
       const patch = (id, thread) => setList(items => items.map(item => (item.id === id ? { ...item, thread: { ...item.thread, ...thread } } : item)));
       const live = list.filter(item => !item.thread.archived);
+      if (location.hash === '#picker') return <FolderBrowserModal isOpen currentPath="/tmp/project-with-a-very-long-folder-name/another-folder/home" recentFolders={[]} />;
       return <MobileDrawer
-        isOpen onClose={() => window.__log.push('close')} onCreateSession={() => {}} projects={[]} onViewChange={() => {}}
+        isOpen onClose={() => window.__log.push('close')} onCreateSession={() => {}} projects={[{ name: 'Repo', path: '/repo' }]} onViewChange={() => {}}
         activeSessions={live} archivedSessions={list.filter(item => item.thread.archived)} activeSessionId=""
         sessionActivity={{ d: { isBusy: true, busySince: Date.now() } }}
         sessionsGroupedByProject={[{ projectName: 'Repo', projectPath: '/repo', sessions: live }]}
@@ -38,6 +40,10 @@ beforeAll(async () => {
   server = createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
     const send = (code, body, type = 'application/json') => { res.statusCode = code; res.setHeader('Content-Type', type); res.end(typeof body === 'string' ? body : JSON.stringify(body)); };
+    if (url.pathname === '/api/fs/list') {
+      const path = url.searchParams.get('path');
+      return send(200, { path, folders: path.endsWith('home') ? ['demo57'] : [], parent: '/tmp' });
+    }
     if (url.pathname === '/fixture.js') return send(200, bundle.find(f => f.path.endsWith('.js')).text, 'text/javascript');
     if (url.pathname === '/fixture.css') return send(200, bundle.find(f => f.path.endsWith('.css')).text, 'text/css');
     if (url.pathname === '/api/thread-order' && req.method === 'GET') return send(200, orderState);
@@ -264,4 +270,50 @@ describe.each([360, 390])('phone drawer row swipe in a real browser at %ipx', wi
       await page.waitForFunction(() => window.__log.includes('close'));
     } finally { await context.close(); }
   }, 60000);
+});
+
+it('keeps the current folder visible after navigating a deep path on a phone', async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
+  try {
+    await page.goto(origin + '/#picker');
+    await page.getByRole('button', { name: 'demo57', exact: true }).click();
+    const active = page.locator('.pro-fb-breadcrumb-btn.active');
+    await page.locator('.pro-fb-breadcrumb-btn.active', { hasText: 'demo57' }).waitFor();
+    const rect = await active.boundingBox();
+    expect(rect.x + rect.width).toBeLessThanOrEqual(390);
+  } finally { await page.close(); }
+});
+
+it('leaves room for the search icon in the phone Projects field', async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
+  try {
+    await page.goto(origin);
+    await page.getByRole('button', { name: 'Projects', exact: true }).click({ timeout: 4000 });
+    const field = page.getByLabel('Search projects');
+    const icon = await page.locator('.md-project-toolbar .md-search-icon').boundingBox();
+    const textStart = await field.evaluate(el => el.getBoundingClientRect().left + parseFloat(getComputedStyle(el).paddingLeft));
+    expect(textStart).toBeGreaterThanOrEqual(icon.x + icon.width + 4);
+  } finally { await page.close(); }
+});
+
+it('shows the repository and destination before a phone user confirms a clone', async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
+  try {
+    const submissions = [];
+    await page.route('**/api/workspace/git/clone', route => {
+      const body = route.request().postDataJSON();
+      submissions.push(body);
+      return route.fulfill({ json: { path: body.path + '/demo57' } });
+    });
+    await page.goto(origin + '/#picker');
+    await page.getByRole('button', { name: 'demo57' }).waitFor();
+    await page.getByLabel('Search folders').fill('git clone https://github.com/example/demo57.git');
+    const clone = page.getByRole('button', { name: 'Clone example/demo57' });
+    const box = await clone.boundingBox();
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+    expect(submissions).toEqual([]);
+    await clone.click();
+    await page.locator('.pro-fb-breadcrumb-btn.active', { hasText: 'demo57' }).waitFor();
+    expect(submissions).toEqual([{ path: '/tmp/project-with-a-very-long-folder-name/another-folder/home', repository: 'example/demo57' }]);
+  } finally { await page.close(); }
 });

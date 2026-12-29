@@ -1,8 +1,16 @@
-.storage-summary-total { display: grid; gap: 2px; margin-bottom: 10px; padding: 10px 12px; border: 1px solid var(--border-default); border-radius: 10px; background: var(--bg-surface); }
-.storage-summary-total small { color: var(--text-secondary); }
+.storage-overview { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-bottom: 10px; padding: 10px 12px; border: 1px solid var(--border-default); border-radius: 10px; background: var(--bg-surface); }
+.storage-overview > div, .storage-preview { display: grid; gap: 2px; }
+.storage-overview small, .storage-preview small { color: var(--text-secondary); }
+.storage-team, .storage-preview { font: 13px/1.4 var(--font-ui); margin-bottom: 12px; }
+.storage-team summary { cursor: pointer; }
+.storage-preview { gap: 4px; border-top: 1px solid var(--border-default); padding-top: 10px; }
+.storage-summary ul { margin: 4px 0; list-style: none; padding: 0; }
+.storage-summary li { display: flex; align-items: baseline; gap: 10px; justify-content: space-between; padding: 3px 0; overflow-wrap: anywhere; }
+.storage-summary li span:last-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .storage-summary-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 4px 0 10px; }
 .storage-summary-actions button { padding: 6px 12px; border: 1px solid var(--border-default); border-radius: 8px; background: transparent; color: var(--text-primary); font: 13px var(--font-ui); cursor: pointer; }
 .storage-summary-actions button:hover:not(:disabled) { background: var(--bg-hover); }
 .storage-summary-actions button:disabled { opacity: 0.6; cursor: default; }
 .storage-summary-actions [role="status"] { color: var(--text-secondary); font: 13px var(--font-ui); }
 .storage-summary [role="alert"] { margin: 0 0 8px; color: var(--error); font: 13px var(--font-ui); }
+.storage-summary thead th:last-child { text-align: right; }

@@ -45,6 +45,9 @@ export async function runNativeImageMessage({ mode, text, attachments, sessionId
     const admission = await readUserImageAdmission({ aiType: selection.aiType, model: selection.model,
       scope: [auth.userId, auth.home, 'home', sessionId], signal, isCurrent: current });
     if (!current()) return false;
+    if (!admission.audioInput && (intent?.attachments || attachments)?.some(item => item.mimeType === 'audio/wav')) {
+      throw new Error('This model cannot receive voice notes. Remove the recording or switch models.');
+    }
     if (admission.state !== 'allowed') throw new Error(admission.reason || 'Image support is not confirmed for this model.');
     return true;
   };

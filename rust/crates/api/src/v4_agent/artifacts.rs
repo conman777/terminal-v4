@@ -48,6 +48,14 @@ pub(super) fn extension(mime: &str) -> Result<&'static str, String> {
     }
 }
 
+pub(super) fn attachment_extension(mime: &str) -> Result<&'static str, String> {
+    if mime == "audio/wav" {
+        Ok("wav")
+    } else {
+        extension(mime)
+    }
+}
+
 fn dimensions(width: u32, height: u32) -> Result<(), String> {
     if width == 0
         || height == 0
@@ -72,13 +80,14 @@ fn u16_le(bytes: &[u8]) -> u32 {
 
 // This checks signatures, container framing and dimensions, not pixel/codec validity.
 pub(super) fn validate_image(mime: &str, bytes: &[u8]) -> Result<(), String> {
+    extension(mime)?;
     validate_image_policy(mime, bytes, false)
 }
 pub(super) fn validate_user_image(mime: &str, bytes: &[u8]) -> Result<(), String> {
     validate_image_policy(mime, bytes, true)
 }
 fn validate_image_policy(mime: &str, bytes: &[u8], still_only: bool) -> Result<(), String> {
-    extension(mime)?;
+    attachment_extension(mime)?;
     if bytes.is_empty() || bytes.len() > IMAGE_BYTES {
         return Err("An image must contain 1 byte–8 MiB of decoded data".into());
     }
@@ -288,6 +297,23 @@ fn validate_image_policy(mime: &str, bytes: &[u8], still_only: bool) -> Result<(
                 }
             })
         }
+        // Accept only the recorder's fixed 16 kHz mono PCM layout, at most two minutes.
+        "audio/wav" => {
+            if !(46..=44 + 32_000 * 120).contains(&bytes.len())
+                || bytes.len() % 2 != 0
+                || &bytes[..4] != b"RIFF"
+                || u32_le(&bytes[4..8]) as usize != bytes.len() - 8
+                || &bytes[8..40]
+                    != b"WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\x00\x7d\0\0\x02\0\x10\0data"
+                || u32_le(&bytes[40..44]) as usize != bytes.len() - 44
+            {
+                return Err(
+                    "Invalid voice note. Use a mono 16 kHz PCM WAV recording up to two minutes."
+                        .into(),
+                );
+            }
+            Ok(())
+        }
         _ => unreachable!(),
     }
 }
@@ -397,14 +423,14 @@ fn prepare_images(images: &[(String, String)]) -> Result<Vec<PreparedImage>, Str
     let mut total = 0usize;
     let mut prepared = Vec::with_capacity(images.len());
     for (mime, encoded) in images {
-        let extension = extension(mime)?;
+        let extension = attachment_extension(mime)?;
         if encoded.len() > IMAGE_BYTES.div_ceil(3) * 4 {
             return Err("Encoded image exceeds its limit".into());
         }
         let bytes = STANDARD
             .decode(encoded)
             .map_err(|_| "Image data must be canonical standard base64")?;
-        validate_image(mime, &bytes)?;
+        validate_image_policy(mime, &bytes, false)?;
         total = total
             .checked_add(bytes.len())
             .ok_or("Image batch byte limit exceeded")?;
@@ -1091,7 +1117,7 @@ pub(super) fn hydrate_history(
                 let mime = object["mimeType"]
                     .as_str()
                     .ok_or("Invalid image artifact MIME type")?;
-                let ext = extension(mime)?;
+                let ext = attachment_extension(mime)?;
                 if directory.is_none() {
                     *directory = Some(Directory::open(scope.0, scope.1, false)?);
                 }
@@ -1105,7 +1131,7 @@ pub(super) fn hydrate_history(
                 if image_id(mime, &bytes) != id {
                     return Err("Stored image artifact failed its integrity check".into());
                 }
-                validate_image(mime, &bytes)?;
+                validate_image_policy(mime, &bytes, false)?;
                 *total = total
                     .checked_add(bytes.len())
                     .ok_or("Hydrated image byte limit exceeded")?;
@@ -2134,7 +2160,7 @@ fn image_registry_test_after_rename(directory: &Directory, bytes: &[u8]) -> Resu
                 image["artifactId"]
                     .as_str()
                     .ok_or("Missing image test hash")?,
-                extension(
+                attachment_extension(
                     image["mimeType"]
                         .as_str()
                         .ok_or("Missing image test MIME")?
@@ -2297,6 +2323,7 @@ pub(super) fn clear_image_scope(
             "jpg" => "image/jpeg",
             "gif" => "image/gif",
             "webp" => "image/webp",
+            "wav" => "audio/wav",
             _ => return Err("Unexpected immutable image directory entry".into()),
         };
         if !valid_id(id) {

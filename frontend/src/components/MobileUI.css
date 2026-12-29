@@ -444,6 +444,7 @@
   color: var(--text-primary);
   font: 400 16px/1.4 var(--font-ui);
 }
+.mobile-drawer-modern.mobile-ui .md-project-toolbar .md-search-input { padding-left: 34px; }
 .mobile-drawer-modern.mobile-ui .md-search-input:focus {
   border-color: var(--border-default);
 }

@@ -198,10 +198,10 @@ function cleanEditedTask(item) {
 
 // `lookOnly` rides in the same block (rust/crates/api/src/orchestra/plan.rs reads it): the server then
 // runs the team with read-only agents in the lead's folder, with no worktrees or merges.
-export function withPlanEdits(text, tasks, { lookOnly = false } = {}) {
+export function withPlanEdits(text, tasks, { lookOnly = false, autoRepair = false } = {}) {
   const edited = (Array.isArray(tasks) ? tasks : []).map(cleanEditedTask).filter(Boolean).slice(0, MAX_PLAN_TASKS);
   if (!edited.length) return text;
-  const json = JSON.stringify(lookOnly ? { tasks: edited, lookOnly: true } : { tasks: edited }).replace(/</g, '\\u003c');
+  const json = JSON.stringify(lookOnly ? { tasks: edited, lookOnly: true } : autoRepair ? { tasks: edited, autoRepair: true } : { tasks: edited }).replace(/</g, '\\u003c');
   return `${text}\n\n<orchestra-plan-edits>\nThe user edited the plan. Use exactly these tasks:\n${json}\n</orchestra-plan-edits>`;
 }
 
@@ -419,8 +419,9 @@ const finishedStep = message => PAST_TENSE.reduce((text, [pattern, past]) => tex
 
 // What an Orchestra worker thread is doing now: its state, one line of activity, its last reply,
 // the tool steps it finished this turn (a count and a short list) and any helpers it delegated to. Steps and helpers are left
-// out when there are none.
-export function workerSnapshot({ messages = [], toolCalls = [], pendingApproval = null, isStreaming = false, status } = {}) {
+// out when there are none. `taskRunning` is the server's word that the task is still going: a session can
+// read as idle while its turn runs, so without a reply that alone is then not a failure.
+export function workerSnapshot({ messages = [], toolCalls = [], pendingApproval = null, isStreaming = false, status, taskRunning = false } = {}) {
   const lastUser = messages.map(message => message?.role).lastIndexOf('user');
   if (lastUser < 0) return { state: 'working', activity: 'Starting…', reply: '' };
   const turn = messages.slice(lastUser + 1);
@@ -439,7 +440,7 @@ export function workerSnapshot({ messages = [], toolCalls = [], pendingApproval 
   }
   const running = toolCalls.find(call => call?.status === 'running');
   const failed = ['failed', 'interrupted', 'cancelled', 'cleanup_required', 'reconciliation_required', 'error'];
-  if (failed.includes(status) || ['idle', 'completed', 'stopped'].includes(status) && !reply
+  if (failed.includes(status) || !taskRunning && ['idle', 'completed', 'stopped'].includes(status) && !reply
     || !isStreaming && (failed.includes(answer?.completionStatus) || turn.some(message => message?.role === 'error'))) {
     return withHelpers({ state: 'failed', activity: 'Worker ended without a reply.', reply: '' });
   }

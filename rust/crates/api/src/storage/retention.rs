@@ -57,25 +57,47 @@ fn name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn remove_file(path: &Path) -> Removed {
-    let bytes = std::fs::symlink_metadata(path)
-        .map(|meta| meta.len())
-        .unwrap_or_default();
-    match std::fs::remove_file(path) {
-        Ok(()) => Removed { files: 1, bytes },
-        Err(_) => Removed::default(),
-    }
+pub(super) enum Action {
+    // A staged transfer may also qualify as abandoned. Cleanup removes it only once.
+    Preview(std::collections::HashSet<PathBuf>),
+    Remove,
 }
 
-fn remove_tree(path: &Path) -> Removed {
-    let (bytes, files) = tree_size(path);
-    match std::fs::remove_dir_all(path) {
-        Ok(()) => Removed { files, bytes },
-        Err(_) => {
-            let (left_bytes, left_files) = tree_size(path);
-            Removed {
-                files: files.saturating_sub(left_files),
-                bytes: bytes.saturating_sub(left_bytes),
+impl Action {
+    fn file(&mut self, path: &Path) -> Removed {
+        if let Self::Preview(seen) = self {
+            if !seen.insert(path.to_path_buf()) {
+                return Removed::default();
+            }
+            return std::fs::symlink_metadata(path)
+                .map(|meta| Removed {
+                    files: 1,
+                    bytes: meta.len(),
+                })
+                .unwrap_or_default();
+        }
+        let bytes = std::fs::symlink_metadata(path)
+            .map(|meta| meta.len())
+            .unwrap_or_default();
+        match std::fs::remove_file(path) {
+            Ok(()) => Removed { files: 1, bytes },
+            Err(_) => Removed::default(),
+        }
+    }
+
+    fn tree(&self, path: &Path) -> Removed {
+        let (bytes, files) = tree_size(path);
+        if let Self::Preview(_) = self {
+            return Removed { bytes, files };
+        }
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => Removed { files, bytes },
+            Err(_) => {
+                let (left_bytes, left_files) = tree_size(path);
+                Removed {
+                    files: files.saturating_sub(left_files),
+                    bytes: bytes.saturating_sub(left_bytes),
+                }
             }
         }
     }
@@ -88,7 +110,7 @@ fn newest_first(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
 
 /// Screenshots: each account keeps its newest ones, and older ones go after 30 days.
 /// `root` is the screenshot folder that holds `owners/<account>/*.png`.
-pub(crate) fn prune_screenshots(root: &Path, now: SystemTime) -> Removed {
+pub(super) fn prune_screenshots(root: &Path, now: SystemTime, action: &mut Action) -> Removed {
     let mut removed = Removed::default();
     for owner in children(&root.join("owners"))
         .into_iter()
@@ -100,7 +122,7 @@ pub(crate) fn prune_screenshots(root: &Path, now: SystemTime) -> Removed {
             .collect();
         for path in newest_first(shots).into_iter().skip(SCREENSHOTS_KEPT) {
             if older_than(&path, SCREENSHOT_AGE, now) {
-                removed.add(remove_file(&path));
+                removed.add(action.file(&path));
             }
         }
     }
@@ -110,7 +132,7 @@ pub(crate) fn prune_screenshots(root: &Path, now: SystemTime) -> Removed {
 /// Recordings: each account keeps its newest few, and older ones go after 30 days. A recording
 /// is a folder; it counts as old only when everything inside it is old.
 /// `root` is the recording folder that holds `owners/<account>/<recording>/`.
-pub(crate) fn prune_recordings(root: &Path, now: SystemTime) -> Removed {
+pub(super) fn prune_recordings(root: &Path, now: SystemTime, action: &mut Action) -> Removed {
     let mut removed = Removed::default();
     for owner in children(&root.join("owners"))
         .into_iter()
@@ -126,7 +148,7 @@ pub(crate) fn prune_recordings(root: &Path, now: SystemTime) -> Removed {
                     .iter()
                     .all(|file| older_than(file, RECORDING_AGE, now));
             if settled {
-                removed.add(remove_tree(&path));
+                removed.add(action.tree(&path));
             }
         }
     }
@@ -135,7 +157,7 @@ pub(crate) fn prune_recordings(root: &Path, now: SystemTime) -> Removed {
 
 /// Unreadable Ideas files and statistics history that the server set aside are kept for
 /// 30 days in case the owner wants to repair them by hand, then removed.
-pub(crate) fn prune_quarantined(data: &Path, now: SystemTime) -> Removed {
+pub(super) fn prune_quarantined(data: &Path, now: SystemTime, action: &mut Action) -> Removed {
     let mut removed = Removed::default();
     let stale = |path: &Path| is_real_file(path) && older_than(path, QUARANTINE_AGE, now);
     for owner in children(&data.join("workspace-ideas"))
@@ -144,13 +166,13 @@ pub(crate) fn prune_quarantined(data: &Path, now: SystemTime) -> Removed {
     {
         for file in children(&owner) {
             if name(&file).contains(".corrupt-") && stale(&file) {
-                removed.add(remove_file(&file));
+                removed.add(action.file(&file));
             }
         }
     }
     let history = data.join("stats-history.corrupt.json");
     if stale(&history) {
-        removed.add(remove_file(&history));
+        removed.add(action.file(&history));
     }
     removed
 }
@@ -160,7 +182,7 @@ fn is_staged_leftover(file_name: &str) -> bool {
 }
 
 /// Half-written files left beside saved data by a crash, once a day has passed.
-pub(crate) fn prune_staged_files(data: &Path, now: SystemTime) -> Removed {
+pub(super) fn prune_staged_files(data: &Path, now: SystemTime, action: &mut Action) -> Removed {
     const FOLDERS: [&str; 8] = [
         "users",
         "structured-sessions",
@@ -184,7 +206,7 @@ pub(crate) fn prune_staged_files(data: &Path, now: SystemTime) -> Removed {
                     && is_staged_leftover(&name(&path))
                     && older_than(&path, STAGING_AGE, now)
                 {
-                    removed.add(remove_file(&path));
+                    removed.add(action.file(&path));
                 }
             }
         }
@@ -193,7 +215,11 @@ pub(crate) fn prune_staged_files(data: &Path, now: SystemTime) -> Removed {
 }
 
 /// Uploads and downloads nobody finished in a week: the partial file and its record.
-pub(crate) fn prune_abandoned_transfers(data: &Path, now: SystemTime) -> Removed {
+pub(super) fn prune_abandoned_transfers(
+    data: &Path,
+    now: SystemTime,
+    action: &mut Action,
+) -> Removed {
     let mut removed = Removed::default();
     for owner in children(&data.join("file-transfers"))
         .into_iter()
@@ -201,7 +227,7 @@ pub(crate) fn prune_abandoned_transfers(data: &Path, now: SystemTime) -> Removed
     {
         for file in children(&owner) {
             if is_real_file(&file) && older_than(&file, TRANSFER_AGE, now) {
-                removed.add(remove_file(&file));
+                removed.add(action.file(&file));
             }
         }
     }
@@ -211,7 +237,11 @@ pub(crate) fn prune_abandoned_transfers(data: &Path, now: SystemTime) -> Removed
 /// Turn-change records of conversations that no longer exist. An account is skipped when its
 /// conversation folder cannot be listed, so a missing or moved folder never looks like
 /// "everything was deleted".
-pub(crate) fn prune_orphaned_turn_changes(data: &Path, now: SystemTime) -> Removed {
+pub(super) fn prune_orphaned_turn_changes(
+    data: &Path,
+    now: SystemTime,
+    action: &mut Action,
+) -> Removed {
     let mut removed = Removed::default();
     for owner in children(&data.join("structured-turn-changes"))
         .into_iter()
@@ -231,7 +261,7 @@ pub(crate) fn prune_orphaned_turn_changes(data: &Path, now: SystemTime) -> Remov
                 && std::fs::symlink_metadata(sessions.join(format!("{session}.json")))
                     .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
             {
-                removed.add(remove_file(&file));
+                removed.add(action.file(&file));
             }
         }
     }
@@ -255,7 +285,7 @@ pub(crate) fn prune_leftover_browser_profiles(data: &Path, now: SystemTime) -> R
                     && is_real_dir(&profile)
                     && older_than(&profile, BROWSER_PROFILE_AGE, now)
                 {
-                    removed.add(remove_tree(&profile));
+                    removed.add(Action::Remove.tree(&profile));
                 }
             }
         }
@@ -307,7 +337,7 @@ mod tests {
         file(&owner.join("notes.txt"), 10, days(100));
         file(&root.path().join("owners/b/only.png"), 10, days(200));
 
-        let removed = prune_screenshots(root.path(), now());
+        let removed = prune_screenshots(root.path(), now(), &mut Action::Remove);
 
         assert_eq!(
             (
@@ -340,7 +370,10 @@ mod tests {
             file(&owner.join(format!("shot-{index:03}.png")), 1, days(2));
         }
 
-        assert_eq!(prune_screenshots(root.path(), now()), Removed::default());
+        assert_eq!(
+            prune_screenshots(root.path(), now(), &mut Action::Remove),
+            Removed::default()
+        );
     }
 
     #[test]
@@ -360,7 +393,7 @@ mod tests {
         file(&owner.join("growing/clip.webm"), 100, days(1));
         aged(&owner.join("growing"), days(95));
 
-        let removed = prune_recordings(root.path(), now());
+        let removed = prune_recordings(root.path(), now(), &mut Action::Remove);
 
         assert_eq!(
             (
@@ -400,7 +433,7 @@ mod tests {
             days(90),
         );
 
-        let removed = prune_quarantined(data.path(), now());
+        let removed = prune_quarantined(data.path(), now(), &mut Action::Remove);
 
         assert_eq!(
             (
@@ -447,7 +480,7 @@ mod tests {
         file(&data.path().join("workspace-tasks/.tmpXyz"), 5, days(3));
         file(&data.path().join("somewhere-else/.tmpXyz"), 5, days(3));
 
-        let removed = prune_staged_files(data.path(), now());
+        let removed = prune_staged_files(data.path(), now(), &mut Action::Remove);
 
         assert_eq!(
             (
@@ -476,7 +509,7 @@ mod tests {
         file(&owner.join("old.part"), 1000, days(8));
         file(&owner.join("active.part"), 1000, days(1));
 
-        let removed = prune_abandoned_transfers(data.path(), now());
+        let removed = prune_abandoned_transfers(data.path(), now(), &mut Action::Remove);
 
         assert_eq!(
             (removed, exists(&owner.join("active.part"))),
@@ -510,7 +543,7 @@ mod tests {
             days(90),
         );
 
-        let removed = prune_orphaned_turn_changes(data.path(), now());
+        let removed = prune_orphaned_turn_changes(data.path(), now(), &mut Action::Remove);
 
         assert_eq!(
             (
@@ -582,7 +615,7 @@ mod tests {
         )
         .unwrap();
 
-        let removed = prune_screenshots(data.path(), now());
+        let removed = prune_screenshots(data.path(), now(), &mut Action::Remove);
 
         assert_eq!(
             (
@@ -598,12 +631,12 @@ mod tests {
         let nowhere = tempfile::tempdir().unwrap().path().join("gone");
         assert_eq!(
             [
-                prune_screenshots(&nowhere, now()),
-                prune_recordings(&nowhere, now()),
-                prune_quarantined(&nowhere, now()),
-                prune_staged_files(&nowhere, now()),
-                prune_abandoned_transfers(&nowhere, now()),
-                prune_orphaned_turn_changes(&nowhere, now()),
+                prune_screenshots(&nowhere, now(), &mut Action::Remove),
+                prune_recordings(&nowhere, now(), &mut Action::Remove),
+                prune_quarantined(&nowhere, now(), &mut Action::Remove),
+                prune_staged_files(&nowhere, now(), &mut Action::Remove),
+                prune_abandoned_transfers(&nowhere, now(), &mut Action::Remove),
+                prune_orphaned_turn_changes(&nowhere, now(), &mut Action::Remove),
                 prune_leftover_browser_profiles(&nowhere, now()),
             ],
             [Removed::default(); 7]
@@ -619,7 +652,7 @@ mod tests {
         file(&owner.join("old.part"), 10, days(30));
         std::fs::set_permissions(&owner, std::fs::Permissions::from_mode(0o500)).unwrap();
 
-        let removed = prune_abandoned_transfers(data.path(), now());
+        let removed = prune_abandoned_transfers(data.path(), now(), &mut Action::Remove);
 
         std::fs::set_permissions(&owner, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(

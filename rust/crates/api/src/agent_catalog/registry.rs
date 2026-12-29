@@ -193,9 +193,11 @@ pub(super) fn load_preferences(
 }
 
 fn resolve(id: &str, builtin: Option<&BuiltinCli>, preference: Option<&Preference>) -> Cli {
+    // A user may already have registered a custom command under a new preset's id.
+    let builtin = builtin.filter(|_| !preference.is_some_and(|value| value.custom));
     let custom = builtin.is_none();
     let command_name = match (builtin, preference) {
-        (Some(_), _) => id.to_owned(),
+        (Some(cli), _) => cli.command().to_owned(),
         (None, Some(preference)) => preference.command.clone().unwrap_or_default(),
         (None, None) => String::new(),
     };
@@ -347,7 +349,7 @@ fn merge(
     if let Some(enabled) = input.enabled {
         preference.enabled = Some(enabled);
     }
-    if builtin {
+    if !preference.custom {
         return Ok(preference);
     }
     if let Some(label) = &input.label {
@@ -451,7 +453,8 @@ pub(super) async fn delete_provider(
     Extension(user): Extension<AuthenticatedUser>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    if builtin_cli(&id).is_some() || validate_custom_id(&id).is_err() {
+    let builtin = builtin_cli(&id).is_some();
+    if !builtin && validate_custom_id(&id).is_err() {
         return Err(bad("Only custom command-line providers can be removed"));
     }
     let removed = state
@@ -463,6 +466,9 @@ pub(super) async fn delete_provider(
         )
         .map_err(|_| ApiError::internal("Could not remove provider"))?;
     if removed == 0 {
+        if builtin {
+            return Err(bad("Only custom command-line providers can be removed"));
+        }
         return Err(ApiError::not_found("Custom provider not found"));
     }
     Ok(StatusCode::NO_CONTENT)

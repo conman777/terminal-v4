@@ -22,3 +22,5 @@
 .desktop-status-bar.user-image-composer .composer-input-options-menu .status-bar-btn { width: 100%; } }
 .desktop-status-bar.user-image-composer .status-bar-right { flex-wrap: wrap; }
 @media (max-width: 600px) { .user-image-draft-list { max-height: 180px; } .user-image-draft-actions { flex-basis: 100%; } }
+.voice-note { align-items: center; color: var(--text-secondary); font-size: 13px; }
+.voice-note audio, .user-image-draft-item audio, .v4-user-image audio { width: min(100%, 280px); height: 38px; }

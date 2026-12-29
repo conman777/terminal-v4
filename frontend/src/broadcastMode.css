@@ -1,0 +1,26 @@
+/* Keep controls operable while concealing common identifying labels on screen. */
+html[data-broadcast] :is(
+  .app-card-name, .shelf-group-title, .threads-session-topic, .threads-card-project, .threads-card-branch,
+  .threads-project-row-name, .threads-project-badge, .threads-history-result,
+  .ph-project-name, .ph-cwd, .ph-title, .ph-session-name, .ph-details-label,
+  .desktop-conversation-title, .desktop-conversation-subtitle, .desktop-conversation-path-block,
+  .thread-tab-label, .workspace-start-quick-title, .session-context-detail span:last-child,
+  .composer-picker-trigger[aria-label="Project"] > span,
+  .composer-picker-menu[aria-label="Project"] .composer-picker-option-copy,
+  .pro-fb-footer-path, .pro-fb-breadcrumb-btn, .pro-fb-item-name, .folder-dropdown-item,
+  .mobile-header-current-thread, .mobile-header-project-context, .mobile-header-title-full, .mobile-header-title-path,
+  .mobile-shell-session-title, .thread-item-title-modern, .thread-item-subtitle-modern,
+  .md-project-name, .md-project-path, .providers-card-command,
+  .providers-key-row input, .tv4-provider-auth-key-row input, input[type="password"],
+  input[autocomplete="username"], input[type="email"], .session-settings-field input[type="text"]
+) {
+  transition: none !important;
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  text-shadow: none !important;
+  background: var(--border-default) !important;
+}
+
+html[data-broadcast] :is(.providers-key-row, .tv4-provider-auth-key-row) input::placeholder {
+  color: transparent;
+}

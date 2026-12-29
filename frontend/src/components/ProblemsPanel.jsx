@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '../utils/api';
 import { deleteProblem, listProblems, problemTitle, updateProblem } from '../utils/problemReport';
+import { SetupChecklist } from './SetupChecklist';
 import './ProblemReports.css';
 
 function Thumbnail({ problem }) {
@@ -45,13 +46,17 @@ const STATUS_LABEL = { open: 'Open', fixing: 'Agent working', dismissed: 'Done' 
 
 export function ProblemsPanel({ open, onClose, onFix, onOpenThread, onReport }) {
   const [state, setState] = useState({ problems: null, sourceDir: null });
+  const [diagnostics, setDiagnostics] = useState(false);
   const [showDone, setShowDone] = useState(false);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const load = useCallback(async () => {
     try { setState(await listProblems()); setError(''); } catch (failure) { setError(failure.message); }
   }, []);
-  useEffect(() => { if (open) load(); }, [load, open]);
+  useEffect(() => {
+    if (open) load();
+    else setDiagnostics(false);
+  }, [load, open]);
   if (!open) return null;
 
   const act = async (problem, action) => {
@@ -96,7 +101,7 @@ export function ProblemsPanel({ open, onClose, onFix, onOpenThread, onReport }) 
           <button type="button" className="modal-close" aria-label="Close" onClick={onClose}>×</button>
         </header>
         {error && <p className="problem-report-error" role="alert">{error}</p>}
-        {state.problems === null ? <p role="status">Loading…</p>
+        {state.problems === null ? !error && <p role="status">Loading…</p>
           : shown.length === 0 ? <p className="problems-empty">{all.length ? 'Nothing open.' : 'No problems reported yet.'} Use “Report a problem” from the menu while you work.</p>
             : <ul className="problems-list">
               {shown.map(problem => (
@@ -123,7 +128,12 @@ export function ProblemsPanel({ open, onClose, onFix, onOpenThread, onReport }) 
                 </li>
               ))}
             </ul>}
+        {diagnostics && <SetupChecklist />}
         <footer className="problems-footer">
+          {error && <button type="button" className="btn-secondary" onClick={load}>Reload reports</button>}
+          <button type="button" className="btn-secondary" aria-expanded={diagnostics} onClick={() => setDiagnostics(value => !value)}>
+            {diagnostics ? 'Hide diagnostics' : 'Run diagnostics'}
+          </button>
           {all.length > active.length && (
             <button type="button" className="btn-secondary" onClick={() => setShowDone(value => !value)}>
               {showDone ? 'Hide done' : `Show done (${all.length - active.length})`}

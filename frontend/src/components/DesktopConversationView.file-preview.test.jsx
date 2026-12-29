@@ -81,3 +81,20 @@ describe('conversation file references', () => {
     expect(screen.queryByRole('dialog', { name: /File preview/ })).toBeNull();
   });
 });
+
+it('quotes selected lines from a chat link into the draft without sending', async () => {
+  const quote = vi.fn();
+  apiFetch.mockResolvedValue({ ok: true, json: async () => ({ root: '/work/project', path: 'src/app.js', line: 2, totalLines: 2,
+    lines: [{ line: 1, text: 'first', truncated: false }, { line: 2, text: 'target line', truncated: false }] }) });
+  render(<DesktopConversationView mode="structured" sessionId="ss-one" workspacePath="/work/project" onQuoteFile={quote} structuredToolCalls={[]} structuredMessages={[
+    { role: 'assistant', messageId: 'answer', content: 'Review [source](/work/project/src/app.js:2).' },
+  ]} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open source at line 2' }));
+  const line = await screen.findByText('target line');
+  const selection = window.getSelection();
+  selection.setBaseAndExtent(screen.getByText('first').firstChild, 1, line.firstChild, 2);
+  fireEvent(document, new Event('selectionchange'));
+  fireEvent.click(screen.getByRole('button', { name: 'Quote lines 1–2' }));
+  expect(quote).toHaveBeenCalledWith('src/app.js:1–2\n> first\n> target line\n');
+  expect(screen.queryByRole('dialog')).toBeNull();
+});

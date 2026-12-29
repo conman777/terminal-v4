@@ -20,6 +20,7 @@ describe('SetupChecklist', () => {
     vi.mocked(apiGet).mockResolvedValueOnce(report(false)).mockResolvedValueOnce(report(true));
     render(<SetupChecklist />);
     const missing = await screen.findByText('Install Claude Code.');
+    expect(screen.getByText(/Other configured agents may still work/)).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
     await waitFor(() => expect(screen.queryByText('Install Claude Code.')).toBeNull());
     expect([missing !== null, screen.getByText('2.1.0') !== null, vi.mocked(apiGet).mock.calls.length]).toEqual([true, true, 2]);

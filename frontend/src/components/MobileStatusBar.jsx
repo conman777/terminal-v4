@@ -8,6 +8,7 @@ import { useAutocorrectInput } from '../hooks/useAutocorrectInput';
 import { useAutocorrect } from '../contexts/AutocorrectContext';
 import { AI_TYPE_OPTIONS, getAiDisplayLabel, getAiTypeOptions } from '../utils/aiProviders';
 import { useReadyAiOptions } from '../hooks/useReadyAiOptions';
+import { useComposerSuggestions } from '../hooks/useComposerSuggestions';
 import { getComposerSlashSuggestions } from '../utils/slashCommands';
 import { buildTerminalAttachmentPrefix } from '../utils/mobileTerminalInput';
 
@@ -61,10 +62,11 @@ export function MobileStatusBar({
   const allAiOptions = useMemo(() => getAiTypeOptions(customAiProviders), [customAiProviders]);
   const aiOptions = useReadyAiOptions(allAiOptions, aiType);
   const activeRuntimeProviderId = runtimeInfo?.providerId ?? aiType ?? null;
-  const slashSuggestions = useMemo(
+  const suggestions = useMemo(
     () => getComposerSlashSuggestions(inputText, activeRuntimeProviderId, customAiProviders),
     [activeRuntimeProviderId, customAiProviders, inputText]
   );
+  const { menuRef, slashSuggestions } = useComposerSuggestions(inputRef, inputText, suggestions);
   const selectedAiOption = aiOptions.find((option) => option.id === aiType)
     ?? (aiType ? { id: aiType, label: getAiDisplayLabel(aiType, customAiProviders), color: 'var(--accent-primary-light)' } : null)
     ?? aiOptions[0]
@@ -310,7 +312,7 @@ export function MobileStatusBar({
 
       <form className="mobile-composer-form" onSubmit={handleSubmit}>
         {slashSuggestions.length > 0 && (
-          <div className="mobile-slash-menu" role="listbox" aria-label="Slash commands">
+          <div className="mobile-slash-menu" ref={menuRef} role="listbox" aria-label="Slash commands">
             {slashSuggestions.map((suggestion, index) => (
               <button
                 key={suggestion.cmd}

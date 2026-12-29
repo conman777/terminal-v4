@@ -4,7 +4,7 @@ import { sha256Hex } from './sha256';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HASH = /^[0-9a-f]{64}$/;
-const TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'audio/wav']);
 const STATUSES = new Set(['accepted', 'running', 'completed', 'failed', 'cancelled', 'interrupted', 'cleanup_required', 'reconciliation_required']);
 const LIMIT = { image: 8388608, message: 16777216, count: 8, bytes: 67108864, rows: 256, scopes: 128, head: 4194304, legacy: 1000000 };
 const enc = new TextEncoder();

@@ -113,3 +113,6 @@ a.thread-details-row:hover { background: var(--bg-hover); }
 .thread-details-folders button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
 .thread-details-folders button:disabled { opacity: .55; cursor: default; }
 @media (pointer: coarse) { .thread-details-folders button { width: 44px; height: 44px; } }
+.thread-handoff { display: grid; gap: 8px; padding: 10px; min-width: 0; font-size: 13px; }
+.thread-handoff textarea { display: block; box-sizing: border-box; width: 100%; margin-top: 6px; padding: 6px; background: var(--bg-surface); color: var(--text-primary); border: 1px solid var(--border-default); resize: vertical; }
+.thread-handoff button { min-height: 36px; padding: 6px 10px; border-radius: 6px; background: var(--bg-tertiary); color: var(--text-primary); margin-right: 6px; }

@@ -863,8 +863,7 @@ fn request_accepts_gzip(headers: &axum::http::HeaderMap) -> bool {
             let mut kv = param.splitn(2, '=');
             let key = kv.next().unwrap_or("").trim();
             let val = kv.next().unwrap_or("").trim();
-            key.eq_ignore_ascii_case("q")
-                && val.parse::<f32>().is_ok_and(|q| q <= 0.0)
+            key.eq_ignore_ascii_case("q") && val.parse::<f32>().is_ok_and(|q| q <= 0.0)
         })
     })
 }
@@ -2604,6 +2603,8 @@ async fn get_terminal_session_history(
         "createdAt": snapshot.created_at,
         "updatedAt": snapshot.updated_at,
         "history": snapshot.history,
+        "currentCols": snapshot.current_cols,
+        "currentRows": snapshot.current_rows,
         "usesTmux": snapshot.uses_tmux,
         "sandbox": snapshot.sandbox,
         "nextCursor": next_cursor,
@@ -4603,7 +4604,7 @@ struct PreviewFileQuery {
 async fn get_preview_file(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Extension(_user): Extension<AuthenticatedUser>,
+    Extension(user): Extension<AuthenticatedUser>,
     Query(query): Query<PreviewFileQuery>,
 ) -> Result<axum::response::Response, ApiError> {
     let parent = query
@@ -4640,16 +4641,17 @@ async fn get_preview_file(
             Some(&query.path),
         )
     });
-    let file = preview::static_files::load_preview_file(&query.path, query.file.as_deref())
-        .await
-        .map_err(|message| {
-            let status = if message.starts_with("Access denied") {
-                StatusCode::FORBIDDEN
-            } else {
-                StatusCode::NOT_FOUND
-            };
-            ApiError { status, message }
-        })?;
+    let file =
+        preview::static_files::load_preview_file(&state, &user, &query.path, query.file.as_deref())
+            .await
+            .map_err(|message| {
+                let status = if message.starts_with("Access denied") {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::NOT_FOUND
+                };
+                ApiError { status, message }
+            })?;
 
     file_access::FileDenyRules::current()
         .check(
@@ -8348,7 +8350,7 @@ mod tests {
                     keys
                 })
                 .unwrap_or_default(),
-            ["apiLevel", "builtAt", "gitSha", "status"]
+            ["apiLevel", "builtAt", "gitSha", "macPathAliases", "status"]
         );
         assert!(
             std::str::from_utf8(&body)
@@ -8971,7 +8973,7 @@ mod tests {
                 "updatedAt": "2026-04-05T12:30:00Z",
                 "history": [
                     { "text": "first", "ts": 1000 },
-                    { "text": "second", "ts": 2000 },
+                    { "text": "second", "ts": 2000, "ptySize": [85, 40] },
                     { "text": "third", "ts": 3000, "seq": 9 }
                 ]
             }),
@@ -9003,6 +9005,10 @@ mod tests {
         assert_eq!(payload["usesTmux"], false);
         assert_eq!(payload["history"][0]["seq"], 1);
         assert_eq!(payload["history"][1]["seq"], 2);
+        assert_eq!(payload["history"][1]["ptySize"], json!([85, 40]));
+        assert!(payload["history"][0].get("ptySize").is_none());
+        assert_eq!(payload.get("currentCols"), Some(&Value::Null));
+        assert_eq!(payload.get("currentRows"), Some(&Value::Null));
         assert_eq!(payload["history"][2]["seq"], 9);
         assert_eq!(payload["nextCursor"], 3000);
         assert_eq!(payload["nextSeq"], 9);
@@ -10455,6 +10461,55 @@ mod tests {
         assert!(list_body.contains("ok.txt"), "{list_body}");
         assert!(!list_body.contains("server-data"), "{list_body}");
         assert!(!folders_body.contains("server-data"), "{folders_body}");
+    }
+
+    #[tokio::test]
+    async fn preview_accepts_open_sidebar_project_but_not_its_sibling() {
+        let state = test_state();
+        let token = issue_access_token(&state.config().jwt_secret, "preview-owner", "conor");
+        let app = app(state);
+        let workspace = tempfile::tempdir_in(terminal_v4_core::home_dir().unwrap()).unwrap();
+        let project = workspace.path().join("demo");
+        let sibling = workspace.path().join("demo-other");
+        for path in [&project, &sibling] {
+            fs::create_dir(path).unwrap();
+            fs::write(path.join("index.html"), "demo").unwrap();
+        }
+        let settings = json!({"sidebarProjects": [{"path": project, "name": "demo"}]});
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/api/settings")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(settings.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        for (path, expected) in [
+            (&sibling, StatusCode::FORBIDDEN),
+            (&project, StatusCode::OK),
+        ] {
+            let query = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("path", path.to_str().unwrap())
+                .finish();
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/preview?{query}"))
+                        .header("Authorization", format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected);
+        }
     }
 
     #[tokio::test]

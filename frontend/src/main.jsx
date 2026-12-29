@@ -6,9 +6,12 @@ import { installBuildFreshnessReloader } from './utils/buildFreshness';
 import { enableComposerDraftSync } from './utils/composerDraftSync';
 import { installDesktopVisibility } from './utils/desktopVisibility';
 import { installProblemCapture } from './utils/problemCapture';
+import { restoreBroadcastMode } from './utils/broadcastMode';
+import './broadcastMode.css';
 import './styles.css';
 import './WorkspaceUI.css';
 
+restoreBroadcastMode();
 applyAppearance(loadAppearance());
 const root = ReactDOM.createRoot(document.getElementById('root'));
 

@@ -36,6 +36,38 @@ describe('StorageSummary', () => {
       .toEqual(['Total used5.7 MB', '/api/system/storage']);
   });
 
+  it('shows disk pressure, eligible files and the largest owned team worktrees before cleanup', async () => {
+    vi.mocked(apiGet).mockResolvedValue({
+      ...report(),
+      disk: { totalBytes: 1_000_000_000_000, availableBytes: 40_000_000_000 },
+      cleanupPreview: [
+        { id: 'screenshots', label: 'Old screenshots', bytes: 15_000, files: 2 },
+        { id: 'transfers', label: 'Abandoned file transfers', bytes: 35_000, files: 1 },
+      ],
+      teamWorktrees: [{ project: 'Shop', task: 4, title: 'Share favourites', bytes: 2_000_000 }],
+    });
+    render(<StorageSummary />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Low disk space');
+    expect(screen.getByText('40 GB of 1 TB available')).toBeVisible();
+    expect(screen.getByText('50 KB in 3 files')).toBeVisible();
+    expect(screen.getByText('Old screenshots').closest('li')).toHaveTextContent('2 files · 15 KB');
+    expect(screen.getByText('Abandoned file transfers').closest('li')).toHaveTextContent('1 file · 35 KB');
+    fireEvent.click(screen.getByText('Your largest team worktrees'));
+    expect(screen.getByText('Shop · Task 4 · Share favourites').closest('li')).toHaveTextContent('2 MB');
+    expect(apiPost).not.toHaveBeenCalled();
+  });
+
+  it('explains the remaining cleanup rules when no old files are eligible', async () => {
+    vi.mocked(apiGet).mockResolvedValue({
+      ...report(), cleanupPreview: [], disk: { totalBytes: 100_000_000_000, availableBytes: 50_000_000_000 },
+    });
+    render(<StorageSummary />);
+    expect(await screen.findByText('No old files eligible')).toBeVisible();
+    expect(screen.getByText(/task history and merged worktrees/i)).toBeVisible();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText('Your largest team worktrees')).toBeNull();
+  });
+
   it('cleans up on request, says what was freed and shows the new sizes', async () => {
     vi.mocked(apiGet).mockResolvedValueOnce(report()).mockResolvedValueOnce({ ...report(), totalBytes: 5_500_000, categories: [category('conversations', 'Conversations', 5_500_000, 40)] });
     vi.mocked(apiPost).mockResolvedValue({ freedBytes: 200_000, removedFiles: 3, items: [] });

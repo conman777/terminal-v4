@@ -256,3 +256,39 @@ describe('buildProviderTerminalCommand', () => {
     expect(buildProviderTerminalCommand({}, 'run')).toBe('');
   });
 });
+
+describe('terminal agent discovery', () => {
+  it('offers enabled terminal presets only on hosts that advertise them', () => {
+    const ids = ['copilot-cli', 'kiro-cli', 'pi-cli'];
+    const catalog = [
+      { id: 'copilot-cli', enabled: false, available: true },
+      { id: 'kiro-cli', enabled: true, available: false },
+      { id: 'pi-cli', enabled: true, available: true },
+    ];
+    const ready = entries => filterReadyAiOptions(NEW_TAB_AI_OPTIONS, entries, null)
+      .filter(option => ids.includes(option.id)).map(option => [option.id, option.label, option.command]);
+    expect(ready(catalog)).toEqual([['pi-cli', 'Pi', 'pi']]);
+    expect(ready([])).toEqual([]);
+  });
+
+  it('keeps the custom name and launch command when a preset id was already in use', () => {
+    const existing = { id: 'pi-cli', enabled: true, available: true, custom: true, label: 'My Pi', launchCommand: 'custom-pi' };
+    const matches = filterReadyAiOptions(NEW_TAB_AI_OPTIONS, [existing], null).filter(option => option.id === existing.id);
+    expect(matches).toEqual([expect.objectContaining({ label: 'My Pi', title: 'My Pi', command: 'custom-pi' })]);
+  });
+
+  it('restores terminal agent identifiers without treating ordinary words as Pi sessions', () => {
+    expect(['copilot-cli', 'kiro-cli', 'pi-cli'].map(aiType => inferSessionAiType({ thread: { aiType } })))
+      .toEqual(['copilot-cli', 'kiro-cli', 'pi-cli']);
+    expect(inferSessionAiType({ title: 'GitHub Copilot CLI' })).toBe('copilot-cli');
+    expect(inferSessionAiType({ title: 'Fix the pipeline' })).toBeNull();
+  });
+});
+
+it('provides interactive subscription commands for Copilot CLI terminal sessions', () => {
+  const provider = inferSessionAiType({ title: 'GitHub Copilot CLI' });
+  const commands = getAiComposerSlashCommands(provider).map(entry => entry.cmd);
+  expect(commands).toEqual(['/model', '/usage', '/user show', '/user switch', '/resume', '/login']);
+  expect(commands.map(command => rewriteTerminalAgentInput(command + '\n'))).toEqual(commands.map(command => command + '\n'));
+  expect(buildProviderTerminalCommand({ command: 'copilot', launchArgs: ['--model=example-model.2'] })).toBe('copilot --model=example-model.2');
+});

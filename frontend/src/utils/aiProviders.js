@@ -166,6 +166,28 @@ KNOWN_AI_PROVIDERS.push(
   { id: 'grok', label: 'Grok CLI', title: 'Grok CLI', launchCommand: 'grok', initialCommand: 'grok', color: '#64748b', slashCommands: [], capabilities: { ...CLI_STRUCTURED_CAPABILITIES } },
 );
 
+const COPILOT_SESSION_COMMANDS = [
+  { cmd: '/model', desc: 'Choose an available Copilot model' },
+  { cmd: '/usage', desc: 'See session usage by model' },
+  { cmd: '/user show', desc: 'Check the signed-in account' },
+  { cmd: '/user switch', desc: 'Switch Copilot accounts' },
+  { cmd: '/resume', desc: 'Choose a previous Copilot session' },
+  { cmd: '/login', desc: 'Sign in to GitHub Copilot' },
+];
+
+const TERMINAL_CLIS = [
+  { id: 'copilot-cli', label: 'GitHub Copilot CLI', command: 'copilot', color: '#7c3aed' },
+  { id: 'kiro-cli', label: 'Kiro CLI', command: 'kiro-cli', color: '#8b5cf6' },
+  { id: 'pi-cli', label: 'Pi', command: 'pi', color: '#d97706' },
+];
+const TERMINAL_COMMANDS = Object.fromEntries(TERMINAL_CLIS.map(({ id, command }) => [id, command]));
+for (const { id, label, command, color } of TERMINAL_CLIS) {
+  KNOWN_AI_PROVIDERS.push({
+    id, label, title: label, launchCommand: command, initialCommand: command, color,
+    slashCommands: id === 'copilot-cli' ? COPILOT_SESSION_COMMANDS : [], capabilities: { ...DEFAULT_AI_CAPABILITIES },
+  });
+}
+
 const KNOWN_PROVIDER_MAP = new Map(KNOWN_AI_PROVIDERS.map((provider) => [provider.id, provider]));
 const AGENT_SLASH_ALIASES = new Map([
   ['gemni', 'gemini'],
@@ -368,7 +390,7 @@ const API_AGENT_IDS = new Set([
   'upstage', 'kilocode', 'ai-gateway', 'opencode-zen', 'opencode-go',
   'ollama-cloud', 'lmstudio', 'tencent-tokenhub', 'bedrock', 'vertex', 'azure-foundry',
 ]);
-const NATIVE_AGENT_COMMANDS = { codex: 'codex', claude: 'claude', gemini: 'gemini', agy: 'agy', opencode: 'opencode', grok: 'grok', 'copilot-acp': 'copilot' };
+const NATIVE_AGENT_COMMANDS = { ...TERMINAL_COMMANDS, codex: 'codex', claude: 'claude', gemini: 'gemini', agy: 'agy', opencode: 'opencode', grok: 'grok', 'copilot-acp': 'copilot' };
 
 export function normalizeLaunchArgs(launchArgs) {
   if (Array.isArray(launchArgs)) return launchArgs.map(arg => String(arg).trim()).filter(Boolean);
@@ -483,7 +505,11 @@ function inferAiTypeFromText(value) {
   const normalized = value.trim().toLowerCase();
   if (!normalized) return null;
 
+  // Match these ids exactly. A substring like "pi" also occurs in ordinary project names.
+  const terminal = TERMINAL_CLIS.find(({ id, label }) => normalized === id || normalized === label.toLowerCase());
+  if (terminal) return terminal.id;
   for (const provider of KNOWN_AI_PROVIDERS) {
+    if (Object.hasOwn(TERMINAL_COMMANDS, provider.id)) continue;
     const tokens = [
       provider.id,
       provider.label,
@@ -549,8 +575,12 @@ export function filterReadyAiOptions(options, catalogAgents, selectedId) {
   const visible = options.filter(option => {
     if (option.id == null || option.id === selectedId) return true;
     const agent = byId.get(option.id);
-    if (!agent) return true;
+    if (!agent) return !Object.hasOwn(TERMINAL_COMMANDS, option.id);
     return agent.enabled !== false && agent.available === true;
+  }).map(option => {
+    const agent = byId.get(option.id);
+    if (!agent?.custom || !Object.hasOwn(TERMINAL_COMMANDS, option.id)) return option;
+    return { ...option, label: agent.label, title: agent.label, command: agent.launchCommand };
   });
   const present = new Set(visible.map(option => option.id));
   const customCli = catalogAgents
@@ -572,3 +602,7 @@ export function getNewTabAiOptions(customProviders = []) {
 }
 
 export const DEFAULT_CUSTOM_AI_PROVIDERS = [];
+
+export function apiKeyLabel(label) {
+  return /\bAPI$/i.test(label) ? `${label} key` : `${label} API key`;
+}

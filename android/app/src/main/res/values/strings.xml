@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">Terminal V4</string>
+    <string name="connect_title">Open your workspace</string>
+    <string name="intro">Enter the secure address of your Terminal V4 server. Your browser handles sign-in and keeps your session.</string>
+    <string name="server_label">Server address</string>
+    <string name="server_example">https://v4.example.com</string>
+    <string name="remember">Remember this address on this device</string>
+    <string name="connect">Open workspace</string>
+    <string name="privacy">Check the address before signing in. Unchecking the box forgets the saved address. Sign out inside the workspace to end your browser session.</string>
+    <string name="invalid_server">Use https:// followed by a host and optional port. Remove any login details, paths or sharing codes.</string>
+    <string name="no_browser">No browser could open this address. Check your default browser and try again.</string>
+</resources>

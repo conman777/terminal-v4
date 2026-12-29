@@ -27,3 +27,8 @@ describe('parseUnifiedDiff', () => {
     ]);
   });
 });
+
+it('starts untracked files without a hunk header at line one', () => {
+  expect(parseUnifiedDiff('--- /dev/null\n+++ b/cart.txt\n+Mint x 2\n+Basil x 1').map(line => [line.newNumber, line.text]))
+    .toEqual([[1, 'Mint x 2'], [2, 'Basil x 1']]);
+});

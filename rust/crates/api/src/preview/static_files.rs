@@ -1,3 +1,4 @@
+use crate::{auth::AuthenticatedUser, state::AppState};
 use std::path::{Component, Path, PathBuf};
 
 use tokio::fs;
@@ -42,10 +43,12 @@ pub struct StaticPreviewFile {
 }
 
 pub async fn load_preview_file(
+    state: &AppState,
+    user: &AuthenticatedUser,
     base_path: &str,
     file: Option<&str>,
 ) -> Result<StaticPreviewFile, String> {
-    let base_path = resolve_project_path(base_path).await?;
+    let base_path = resolve_project_path(state, user, base_path).await?;
     let relative = file.unwrap_or("index.html");
     let requested_path = sanitize_relative_path(relative)?;
     let full_path = resolve_descendant_path(&base_path, &requested_path).await?;
@@ -61,6 +64,8 @@ pub async fn load_preview_file(
     };
     let resolved_file = resolve_descendant_path(&base_path, &requested_path).await?;
 
+    crate::file_access::FileDenyRules::current()
+        .check(&resolved_file, crate::file_access::FileAccess::Read)?;
     let bytes = fs::read(&resolved_file)
         .await
         .map_err(|_| "File not found".to_string())?;
@@ -79,8 +84,12 @@ fn content_type_for_path(path: &Path) -> &'static str {
         .unwrap_or("application/octet-stream")
 }
 
-pub(crate) async fn validate_preview_root(path: &str) -> Result<(), String> {
-    let root = resolve_project_path(path).await?;
+pub(crate) async fn validate_preview_root(
+    state: &AppState,
+    user: &AuthenticatedUser,
+    path: &str,
+) -> Result<(), String> {
+    let root = resolve_project_path(state, user, path).await?;
     if fs::metadata(root)
         .await
         .is_ok_and(|metadata| metadata.is_dir())
@@ -91,16 +100,34 @@ pub(crate) async fn validate_preview_root(path: &str) -> Result<(), String> {
     }
 }
 
-async fn resolve_project_path(path: &str) -> Result<PathBuf, String> {
-    let requested = PathBuf::from(path);
-    let resolved = canonicalize_if_exists(&requested).await?;
-    let project_root = project_root();
-    let project_root = canonicalize_if_exists(&project_root).await?;
-    if is_within_base(&project_root, &resolved) {
-        Ok(resolved)
-    } else {
-        Err("Access denied: base path is outside project root".to_string())
+async fn resolve_project_path(
+    state: &AppState,
+    user: &AuthenticatedUser,
+    path: &str,
+) -> Result<PathBuf, String> {
+    let resolved = fs::canonicalize(path)
+        .await
+        .map_err(|_| "Preview project directory not found".to_string())?;
+    if let Ok(root) = fs::canonicalize(project_root()).await {
+        if is_within_base(&root, &resolved) {
+            return Ok(resolved);
+        }
     }
+    // An explicit deployment boundary always wins over user-selected workspaces.
+    if std::env::var_os("PREVIEW_PROJECT_ROOT").is_none() {
+        let projects = state
+            .get_settings(user)?
+            .sidebar_projects
+            .unwrap_or_default();
+        for project in projects {
+            if let Ok(root) = fs::canonicalize(&project.path).await {
+                if root.parent().is_some() && is_within_base(&root, &resolved) {
+                    return crate::files::resolve_existing_contained_path(path);
+                }
+            }
+        }
+    }
+    Err("Access denied: base path is outside project root".to_string())
 }
 
 async fn resolve_descendant_path(base: &Path, relative: &Path) -> Result<PathBuf, String> {

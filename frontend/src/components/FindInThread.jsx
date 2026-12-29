@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { FOLDED_SEARCH_CHANGED, foldedMessageMatches, foldedSearchItems } from '../utils/foldedConversationSearch';
+import { SearchAddon } from '@xterm/addon-search';
+import { useSearchTerminal } from '../utils/activeTerminalSearch';
 import './FindInThread.css';
+
+const decorations = {
+  matchBorder: '#e6ad32', matchOverviewRuler: '#e6ad32',
+  activeMatchBorder: '#ff762e', activeMatchColorOverviewRuler: '#ff762e',
+};
 
 const MESSAGE = '.cc-transcript-message';
 const SEARCHABLE = `${MESSAGE}, .structured-reasoning-text, .structured-plan, .structured-tool-partial, [data-folded-search-index]`;
@@ -47,9 +54,30 @@ function clearMarks() {
   document.querySelectorAll('.cc-find-match, .cc-find-current').forEach(node => node.classList.remove('cc-find-match', 'cc-find-current'));
 }
 
-// ⌘F for the conversation: highlights messages containing the text and steps through them.
+// Search the active terminal buffer or the conversation, including folded messages.
 export function FindInThread({ open, onClose, focusRequest }) {
   const [query, setQuery] = useState('');
+  const terminal = useSearchTerminal();
+  const terminalSearch = useRef(null);
+  const [results, setResults] = useState({ resultCount: 0, resultIndex: -1 });
+  useEffect(() => {
+    if (!open || !terminal) return;
+    const addon = new SearchAddon();
+    terminal.loadAddon(addon);
+    terminalSearch.current = addon;
+    const listener = addon.onDidChangeResults(setResults);
+    return () => {
+      listener.dispose();
+      terminalSearch.current = null;
+      addon.dispose();
+    };
+  }, [open, terminal]);
+  useEffect(() => {
+    const addon = terminalSearch.current;
+    if (!addon) return;
+    if (query.trim()) addon.findNext(query.trim(), { decorations, incremental: true });
+    else addon.clearDecorations();
+  }, [terminal, open, query]);
   const [matches, setMatches] = useState([]);
   const [current, setCurrent] = useState(0);
   const input = useRef(null);
@@ -126,7 +154,7 @@ export function FindInThread({ open, onClose, focusRequest }) {
     input.current?.focus();
   }, [open, focusRequest]);
   useEffect(() => {
-    const needle = query.trim().toLowerCase();
+    const needle = terminal ? '' : query.trim().toLowerCase();
     selectedRef.current = null;
     scrolledRef.current = null;
     revealRef.current = Boolean(open && needle);
@@ -171,7 +199,7 @@ export function FindInThread({ open, onClose, focusRequest }) {
     observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'inert', 'hidden', 'aria-hidden', 'open'] });
     document.addEventListener(FOLDED_SEARCH_CHANGED, scheduleRefresh);
     return () => { disposed = true; observer.disconnect(); document.removeEventListener(FOLDED_SEARCH_CHANGED, scheduleRefresh); };
-  }, [open, query]);
+  }, [open, query, terminal]);
   useEffect(() => {
     matches.forEach((item, index) => item.node?.classList.toggle('cc-find-current', index === current));
     reveal(matches[current] || null);
@@ -179,7 +207,16 @@ export function FindInThread({ open, onClose, focusRequest }) {
   useEffect(() => clearMarks, []);
 
   if (!open) return null;
+  const label = terminal ? 'Find in terminal' : 'Find in thread';
+  const count = terminal ? results.resultCount : matches.length;
+  const index = terminal ? results.resultIndex : current;
+  const resultText = index < 0 ? `${count}+ matches` : `${index + 1} of ${count}`;
   const step = direction => {
+    if (terminalSearch.current) {
+      if (direction > 0) terminalSearch.current.findNext(query.trim(), { decorations });
+      else terminalSearch.current.findPrevious(query.trim(), { decorations });
+      return;
+    }
     if (!matches.length) return;
     const next = (current + direction + matches.length) % matches.length;
     revealRef.current = true;
@@ -190,14 +227,14 @@ export function FindInThread({ open, onClose, focusRequest }) {
     <div ref={root} className="find-in-thread" role="search" onKeyDown={event => {
       if (event.key === 'Escape') { event.preventDefault(); onClose?.(); }
     }}>
-      <input ref={input} type="search" aria-label="Find in thread" placeholder="Find in thread" value={query}
+      <input ref={input} type="search" aria-label={label} placeholder={label} value={query}
         onChange={event => setQuery(event.target.value)}
         onKeyDown={event => {
           if (event.key === 'Enter') { event.preventDefault(); step(event.shiftKey ? -1 : 1); }
         }} />
-      <span className="find-in-thread-count" aria-live="polite">{query.trim() ? (matches.length ? `${current + 1} of ${matches.length}` : 'No matches') : ''}</span>
-      <button type="button" aria-label="Previous match" onClick={() => step(-1)} disabled={!matches.length}>↑</button>
-      <button type="button" aria-label="Next match" onClick={() => step(1)} disabled={!matches.length}>↓</button>
+      <span className="find-in-thread-count" aria-live="polite">{query.trim() ? (count ? resultText : 'No matches') : ''}</span>
+      <button type="button" aria-label="Previous match" onClick={() => step(-1)} disabled={!query.trim() || !count}>↑</button>
+      <button type="button" aria-label="Next match" onClick={() => step(1)} disabled={!query.trim() || !count}>↓</button>
       <button type="button" aria-label="Close find" onClick={onClose}>×</button>
     </div>
   );

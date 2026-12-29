@@ -68,7 +68,7 @@ function Picture({ tile }) {
 
 function mergeText(tile) {
   if (tile.merge === 'merged') return { text: '✓ merged', tone: 'ok' };
-  if (tile.merge === 'notMerged') return { text: `Not merged${tile.mergeNote ? `: ${tile.mergeNote}` : ''}`, tone: 'warn' };
+  if (tile.merge === 'notMerged') return { text: 'Not merged', tone: 'warn' };
   return { text: 'Merge pending', tone: '' };
 }
 
@@ -87,6 +87,26 @@ function Foot({ tile }) {
   if (tile.kind === 'failed') return <div className="orw-foot"><span className="orw-bad">Failed</span></div>;
   if (tile.kind === 'skipped') return <div className="orw-foot"><span>Skipped</span></div>;
   return <div className="orw-foot"><span>Not started</span></div>;
+}
+
+function TesterReports({ tiles }) {
+  const counts = { PASS: 0, ISSUE: 0, BLOCKED: 0 };
+  const issues = new Map();
+  for (const { report, number } of tiles) {
+    if (!report) continue;
+    counts[report.status] += 1;
+    if (report.status !== 'ISSUE') continue;
+    const key = report.summary.toLowerCase();
+    if (!issues.has(key)) issues.set(key, { summary: report.summary, tasks: [] });
+    issues.get(key).tasks.push(number);
+  }
+  const classified = counts.PASS + counts.ISSUE + counts.BLOCKED;
+  if (!classified) return null;
+  return <section className="orw-reports" aria-label="Tester reports">
+    <strong>Tester reports</strong>
+    <div>{counts.PASS} passed · {counts.ISSUE} flagged · {counts.BLOCKED} blocked · {tiles.length - classified} unclassified</div>
+    {[...issues.values()].map(({ summary, tasks }) => <div key={summary}>{summary} · {tasks.length > 1 ? 'Tasks' : 'Task'} {tasks.join(', ')}</div>)}
+  </section>;
 }
 
 function Tile({ tile, selected, busy, workspacePath, onChoose, onOpenThread, onOpenDiff, onRetry, onMerge }) {
@@ -138,6 +158,7 @@ export function OrchestraResultsWall({ tiles, totals, selectedKey, onSelect, wor
   const showBar = totals.taskCount > 0 || Boolean(onSumUp);
   return (
     <section className="orw" ref={root} aria-label="Task results">
+      <TesterReports tiles={tiles} />
       <ul className="orw-grid">
         {tiles.map(tile => (
           <Tile key={tile.key} tile={tile} selected={selectedKey === tile.key} busy={busy} workspacePath={workspacePath} onChoose={choose}

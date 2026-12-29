@@ -1,3 +1,4 @@
+import { setBroadcastMode } from '../utils/broadcastMode';
 import { AgentNotificationSetting } from './AgentNotificationSetting';
 import { PushNotificationSetting } from './PushNotificationSetting';
 import { AppearanceSetting } from './AppearanceSetting';
@@ -29,30 +30,30 @@ const SETTINGS_NAV_GROUPS = [
     id: 'general',
     label: 'General',
     items: [
-      { id: 'workspace', label: 'Workspace' },
-      { id: 'terminal', label: 'Terminal' },
-      { id: 'interface', label: 'Interface' },
-      { id: 'notifications', label: 'Notifications' },
-      { id: 'shortcuts', label: 'Keyboard shortcuts' },
+      { id: 'workspace', label: 'Workspace', keywords: 'working directory recent folders folder export download zip' },
+      { id: 'terminal', label: 'Terminal', keywords: 'terminal font size terminal renderer canvas webgl bookmarks' },
+      { id: 'interface', label: 'Interface', keywords: 'broadcast mode mask privacy screen sharing display theme appearance composer while reading compact scrolling sidebar threads tab status labels desktop typing' },
+      { id: 'notifications', label: 'Notifications', keywords: 'alerts sound desktop permissions' },
+      { id: 'shortcuts', label: 'Keyboard shortcuts', keywords: 'hotkeys key bindings' },
     ],
   },
   {
     id: 'agents',
     label: 'Agents',
     items: [
-      { id: 'providers', label: 'Providers' },
-      { id: 'mcp', label: 'MCP servers' },
-      { id: 'browser', label: 'Agent browser' },
-      { id: 'knowledge', label: 'Account knowledge' },
+      { id: 'providers', label: 'Providers', keywords: 'agents models API key Codex Claude' },
+      { id: 'mcp', label: 'MCP servers', keywords: 'tools' },
+      { id: 'browser', label: 'Agent browser', keywords: 'permissions' },
+      { id: 'knowledge', label: 'Account knowledge', keywords: 'memory' },
     ],
   },
   {
     id: 'integrations',
     label: 'Integrations',
     items: [
-      { id: 'voice', label: 'Voice' },
-      { id: 'messaging', label: 'Messaging' },
-      { id: 'processes', label: 'Processes' },
+      { id: 'voice', label: 'Voice', keywords: 'voice input microphone transcription' },
+      { id: 'messaging', label: 'Messaging', keywords: 'Telegram' },
+      { id: 'processes', label: 'Processes', keywords: 'process manager' },
     ],
   },
   {
@@ -60,8 +61,8 @@ const SETTINGS_NAV_GROUPS = [
     label: 'Diagnostics',
     items: [
       { id: 'usage', label: 'Usage' },
-      { id: 'storage', label: 'Storage' },
-      { id: 'setup', label: 'Setup check' },
+      { id: 'storage', label: 'Storage', keywords: 'disk space cleanup retention' },
+      { id: 'setup', label: 'Setup check', keywords: 'doctor diagnostics check again' },
     ],
   },
 ];
@@ -75,7 +76,7 @@ function filterSettingsNavGroups(groups, rawQuery) {
   return groups
     .map(group => {
       if (group.label.toLocaleLowerCase().includes(query)) return group;
-      const items = group.items.filter(item => item.label.toLocaleLowerCase().includes(query));
+      const items = group.items.filter(item => `${item.label} ${item.keywords || ''}`.toLocaleLowerCase().includes(query));
       return items.length ? { ...group, items } : null;
     })
     .filter(Boolean);
@@ -127,7 +128,8 @@ export function SettingsModal({
   const [workingDir, setWorkingDir] = useState(currentCwd || '');
   const [showDropdown, setShowDropdown] = useState(false);
   const [showFolderBrowser, setShowFolderBrowser] = useState(false);
-  const [activeSection, setActiveSection] = useState('workspace');
+  const [broadcast, setBroadcast] = useState(() => document.documentElement.hasAttribute('data-broadcast'));
+  const [selectedSection, setActiveSection] = useState('workspace');
   const [navFilter, setNavFilter] = useState('');
   const collapseOnScroll = useSyncExternalStore(subscribeComposerScrollPreference, getComposerScrollPreference, () => true);
   const sidebarProjectFolders = useSidebarProjectFolders();
@@ -142,10 +144,12 @@ export function SettingsModal({
   const [downloadError, setDownloadError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
+  const filteredNavGroups = useMemo(() => filterSettingsNavGroups(SETTINGS_NAV_GROUPS, navFilter), [navFilter]);
+  const activeSection = filteredNavGroups.some(group => group.items.some(item => item.id === selectedSection))
+    ? selectedSection : filteredNavGroups[0]?.items[0]?.id;
   const isWorkspaceSection = activeSection === 'workspace';
   const sectionSavesOwnSettings = OWN_SAVE_SECTIONS.includes(activeSection);
   const isInstantSaveSection = INSTANT_SAVE_SECTIONS.has(activeSection);
-  const filteredNavGroups = useMemo(() => filterSettingsNavGroups(SETTINGS_NAV_GROUPS, navFilter), [navFilter]);
   const resolvedWebglEnabled = resolveTerminalWebglEnabled(terminalWebglEnabled);
   const webglGuardReason = getTerminalRendererGuardReason();
   const webglLocked = Boolean(webglGuardReason);
@@ -202,7 +206,8 @@ export function SettingsModal({
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      onClose();
+      if (navFilter && event.target.matches('.session-settings-filter-input')) setNavFilter('');
+      else onClose();
       return;
     }
     if (event.key !== 'Tab') return;
@@ -338,7 +343,9 @@ export function SettingsModal({
                 <line x1="21" y1="21" x2="16.65" y2="16.65" />
               </svg>
               <input
-                type="search"
+                type="text"
+                role="searchbox"
+                inputMode="search"
                 className="session-settings-filter-input"
                 value={navFilter}
                 onChange={(e) => setNavFilter(e.target.value)}
@@ -349,7 +356,10 @@ export function SettingsModal({
                 <button
                   type="button"
                   className="session-settings-filter-clear"
-                  onClick={() => setNavFilter('')}
+                  onClick={() => {
+                    setNavFilter('');
+                    dialogRef.current?.querySelector('.session-settings-filter-input')?.focus();
+                  }}
                   aria-label="Clear settings filter"
                 >
                   ×
@@ -639,6 +649,17 @@ export function SettingsModal({
             <div className="session-settings-grid">
               <div className="session-settings-panel session-settings-panel-compact">
                 <AppearanceSetting />
+              </div>
+              <div className="session-settings-panel session-settings-panel-compact">
+                <div className="form-group session-settings-field">
+                  <label>
+                    <input type="checkbox" checked={broadcast} onChange={event => {
+                      setBroadcastMode(event.target.checked);
+                      setBroadcast(event.target.checked);
+                    }} /> Broadcast mode
+                  </label>
+                  <small>Mask common thread titles, project labels and credential fields in this tab. Chat, terminal output, previews, tooltips and browser titles can still reveal private information.</small>
+                </div>
               </div>
 
               <div className="session-settings-panel session-settings-panel-compact">

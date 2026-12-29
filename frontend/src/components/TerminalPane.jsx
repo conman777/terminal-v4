@@ -28,6 +28,7 @@ import { shouldFallbackToTerminalView } from '../utils/conversationMode';
 import { getAiInitialCommand, getAiTypeOptions, inferSessionAiType } from '../utils/aiProviders';
 import { useReadyAiOptions } from '../hooks/useReadyAiOptions';
 import { isStructuredSessionId, getStructuredAgentLabel, getComposerPlaceholder, getStructuredModelAgentId } from '../utils/structuredSessions';
+import { ThreadHandoff } from './ThreadHandoff';
 import { buildThreadHandoff } from '../utils/nativeHandoff';
 import { buildMentionThreads } from './composer-context/mentionThreads';
 import { TerminalAddToChat, useTerminalAddToChat } from './composer-context/TerminalAddToChat';
@@ -254,6 +255,7 @@ const TerminalPaneContent = function TerminalPaneContent({
   // Structured (non-PTY) agent sessions keep the conversation surface.
   const useConversationFirstLayout = isStructuredSession;
   const useTerminalFirstLayout = isTerminalBackedSession;
+  const findLabel = isTerminalBackedSession ? 'Find in terminal' : 'Find in thread';
   const shouldForcePromptDock = false;
   const isTerminalDockVisible = !isManagedConversation && (useTerminalFirstLayout || isTerminalPanelOpen);
   const shouldRenderTerminalRuntime = !isManagedConversation && (
@@ -350,13 +352,13 @@ const TerminalPaneContent = function TerminalPaneContent({
   const orchestraModelLabel = useMemo(() => modelLabelFor(leadCatalog, currentSession?.model, currentSession?.aiType), [leadCatalog, currentSession?.model, currentSession?.aiType]);
   const orchestraTeam = useOrchestraTeam({
     lead: currentSession ? { id: currentSession.id } : null,
-    messages: structuredMessages, steps: orchestraGraph.steps, sessions,
+    messages: structuredMessages, steps: orchestraGraph.steps, sessions, leadStreaming: structuredIsStreaming,
   });
   const orchestraResults = useOrchestraResults({ tasks: orchestraTeam.control.tasks, workers: orchestraTeam.workers, workspacePath: sessionCwd, lookOnly: orchestraTeam.control.lookOnly === true });
   const orchestraTeamView = useMemo(() => (orchestraTeam.team ? {
     members: orchestraTeam.team.members, workers: orchestraTeam.workers, snapshots: orchestraTeam.snapshots, states: orchestraTeam.states, results: orchestraResults,
-    failures: orchestraTeam.failures, notice: orchestraTeam.notice, control: orchestraTeam.control, onApproveWorker: orchestraTeam.approveWorker, onRetryWorker: orchestraTeam.retryWorker, onOpenWorker: selectSession,
-  } : null), [orchestraTeam.team, orchestraTeam.workers, orchestraTeam.snapshots, orchestraTeam.states, orchestraTeam.failures, orchestraTeam.notice, orchestraTeam.control,
+    failures: orchestraTeam.failures, unmerged: orchestraTeam.unmerged, notice: orchestraTeam.notice, control: sessionInputAllowed && agentExecutionAllowed ? orchestraTeam.control : undefined, onApproveWorker: orchestraTeam.approveWorker, onRetryWorker: orchestraTeam.retryWorker, onOpenWorker: selectSession,
+  } : null), [sessionInputAllowed, agentExecutionAllowed, orchestraTeam.team, orchestraTeam.workers, orchestraTeam.snapshots, orchestraTeam.states, orchestraTeam.failures, orchestraTeam.unmerged, orchestraTeam.notice, orchestraTeam.control,
     orchestraTeam.approveWorker, orchestraTeam.retryWorker, selectSession, orchestraResults]);
   // What the thread's team will be for the next message: the one set up on the canvas before Start, else its history's.
   const threadTeam = useOrchestraThreadTeam(pane.sessionId, orchestraTeam.team);
@@ -1188,14 +1190,21 @@ const TerminalPaneContent = function TerminalPaneContent({
                   onRemoveFolder={agentExecutionAllowed ? handleRemoveFolder : undefined}
                   onOpenFiles={onOpenFiles ? (path => { setDetailsOpen(false); onOpenFiles(path); }) : undefined}
                   renderChanges={({ icon, label }) => <WorkspaceToolsButton initialTool="git" ariaLabel="Review changes" icon={icon} label={label}
-                    workspacePath={sessionCwd} currentSessionId={pane.sessionId} onStartTask={onStartWorkspaceTask} />}
-                  editorAction={<OpenInEditorRow cwd={sessionCwd} />}
+                    workspacePath={sessionCwd} currentSessionId={pane.sessionId} onStartTask={onStartWorkspaceTask}
+                    onSelectSession={onSelectHistorySession}
+                    onInsertPrompt={isStructuredSession && sessionInputAllowed ? prompt => { insertIdeasPlan(prompt); setDetailsOpen(false); } : undefined} />}
+                  editorAction={<>
+                    <OpenInEditorRow cwd={sessionCwd} />
+                    {isStructuredSession && structuredMessages.length > 0 && environmentAllows(environment, 'transfer') &&
+                      <ThreadHandoff key={pane.sessionId} messages={structuredMessages} sourceLabel={getStructuredAgentLabel(currentSession)} />}
+                  </>}
                   scriptsAction={sessionCwd && environmentAllows(environment, 'terminalInput') ? <ProjectScripts cwd={sessionCwd} onRun={handleRunScript} /> : null}
                 >
                   {threadGit.branch && <ThreadGitActions cwd={sessionCwd} branch={threadGit.branch} files={threadGit.files} onChanged={threadGit.refresh}
                     agent={['claude', 'codex'].includes(modelAgentId) ? modelAgentId : undefined}
                     getLatestRequest={() => structuredMessages?.findLast?.(message => message.role === 'user' && typeof message.content === 'string')?.content || ''} />}
-                  {threadGit.branch && <PullRequestStatus cwd={sessionCwd} branch={threadGit.branch} />}
+                  {threadGit.branch && <PullRequestStatus cwd={sessionCwd} branch={threadGit.branch}
+                    onInsertPrompt={isStructuredSession && sessionInputAllowed ? prompt => { insertIdeasPlan(prompt); setDetailsOpen(false); } : undefined} />}
                 </ThreadDetailsCard>
               )}
             </div>
@@ -1248,12 +1257,12 @@ const TerminalPaneContent = function TerminalPaneContent({
 
             {moreMenuOpen && (
               <div className="ph-more-menu" id={moreMenuId} role="group" aria-label="More pane actions">
-                {isStructuredSession && onFindInThread && (
+                {pane.sessionId && onFindInThread && (
                   <button
                     type="button"
                     className="ph-menu-item"
-                    aria-label="Find in thread"
-                    title="Find in thread"
+                    aria-label={findLabel}
+                    title={findLabel}
                     onClick={event => {
                       event.stopPropagation();
                       const opener = moreTriggerRef.current || event.currentTarget;
@@ -1264,7 +1273,7 @@ const TerminalPaneContent = function TerminalPaneContent({
                     }}
                   >
                     <svg aria-hidden="true" className="ph-menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 4 4" /></svg>
-                    <span className="ph-menu-title">Find in thread</span>
+                    <span className="ph-menu-title">{findLabel}</span>
                   </button>
                 )}
 
@@ -1455,7 +1464,7 @@ const TerminalPaneContent = function TerminalPaneContent({
                     sessionInputAllowed, agentExecutionAllowed, isCodexSession, isClaudeChat,
                     onSend: sendOrchestraReply, selectedStep: orchestraStep, onSelectStep: setOrchestraStep,
                     onFileClick: isActive && onRevealProjectFile ? handleRevealProjectFile : undefined,
-                    team: orchestraTeamView, teamEdit: orchestraTeamEdit, modelLabel: orchestraModelLabel, sharedFolder: threadGit.notRepository === true,
+                    team: orchestraTeamView, onOpenThread: selectSession, teamEdit: orchestraTeamEdit, modelLabel: orchestraModelLabel, sharedFolder: threadGit.notRepository === true,
                   })} />
                   </ErrorBoundary>
                   <LazyOrchestraIdeasPanel
@@ -1471,18 +1480,6 @@ const TerminalPaneContent = function TerminalPaneContent({
               {orchestraTeam.active && Object.values(orchestraTeam.workers).map(worker => (
                 <OrchestraWorkerWatch key={worker.sessionId} worker={worker} onReport={orchestraTeam.reportWorker} onApprover={orchestraTeam.registerApprover} />
               ))}
-              {!orchestraActive && sessionCwd && (
-                <LazyOrchestraIdeasPanel
-                  open={ideasOpen}
-                  variant="overlay"
-                  planTarget="composer"
-                  workspacePath={sessionCwd}
-                  ideas={orchestraIdeas}
-                  canPlan={sessionInputAllowed && agentExecutionAllowed}
-                  onPlanTasks={insertIdeasPlan}
-                  onClose={() => setIdeasOpen(false)}
-                />
-              )}
               {!useTerminalFirstLayout && useConversationFirstLayout && !orchestraActive && (
                 <div className="desktop-conversation-surface">
                   <LazyDesktopConversationView
@@ -1530,6 +1527,7 @@ const TerminalPaneContent = function TerminalPaneContent({
                     exactSessionAllow={isClaudeChat}
                     onImplementPlan={(isCodexSession || isClaudeChat) && sessionInputAllowed ? handleImplementPlan : undefined}
                     onImplementPlanInNewThread={(isCodexSession || isClaudeChat) && onStartThreadWithPrompt ? handleImplementPlanInNewThread : undefined}
+                    onQuoteFile={isStructuredSession && sessionInputAllowed ? insertIdeasPlan : undefined}
                     onEditMessage={isStructuredSession && sessionInputAllowed ? setComposerValue : undefined}
                     onDiffComment={isStructuredSession && sessionInputAllowed ? handleDiffComment : undefined}
                     onForkFromMessage={(isCodexSession || isClaudeChat) && onStartThreadWithPrompt ? handleForkFromMessage : undefined}
@@ -1578,7 +1576,7 @@ const TerminalPaneContent = function TerminalPaneContent({
               {showLearningNudge && <div className="session-queued-message session-learning-nudge" role="status" aria-label="Save what was learned">
                 <span className="session-queued-text">Worth remembering anything from this conversation for next time?</span>
                 <WorkspaceToolsButton initialTool="learning" label="Review what to remember" workspacePath={sessionCwd} currentSessionId={pane.sessionId}
-                  latestAssistantText={latestResponse?.text || ''} onInsertPrompt={text => setComposerValue(text)} onStartTask={onStartWorkspaceTask} />
+                  latestAssistantText={latestResponse?.text || ''} onInsertPrompt={isStructuredSession && sessionInputAllowed ? insertIdeasPlan : undefined} onSelectSession={onSelectHistorySession} onStartTask={onStartWorkspaceTask} />
                 <button type="button" onClick={() => { dismissLearningNudge(pane.sessionId, userTurns); setLearningNudgeHidden(userTurns); }}>Not now</button>
               </div>}
               {queueError && <div role="alert" className="terminal-input-error">{queueError}</div>}
@@ -1704,6 +1702,17 @@ const TerminalPaneContent = function TerminalPaneContent({
                 sessionCwd={sessionCwd} fontSize={fontSize} webglEnabled={webglEnabled} isActive={isActive} fitSignal={fitSignal} owner={drawerOwner}
                 onRequestClose={() => setDrawerOpen(false)} onRequestReopen={() => setDrawerOpen(true)} />}
             </div>
+            {!orchestraActive && sessionCwd && (
+              <LazyOrchestraIdeasPanel
+                open={ideasOpen}
+                planTarget="composer"
+                workspacePath={sessionCwd}
+                ideas={orchestraIdeas}
+                canPlan={sessionInputAllowed && agentExecutionAllowed}
+                onPlanTasks={insertIdeasPlan}
+                onClose={() => setIdeasOpen(false)}
+              />
+            )}
           </div>
         ) : (
           <div className="pane-empty pane-home">

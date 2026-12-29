@@ -71,7 +71,9 @@ function UserImage({ sessionId, attachment, index, environmentSignal, authKey })
 
   return <figure className="v4-user-image" ref={elementRef}>
     {projected.status === 'ready'
-      ? <img src={projected.url} alt={`Attached image ${index + 1}: ${attachment.name}`} onError={() => {
+      ? attachment.mimeType === 'audio/wav'
+        ? <audio controls preload="none" aria-label={`Voice note ${index + 1}`} src={projected.url} />
+        : <img src={projected.url} alt={`Attached image ${index + 1}: ${attachment.name}`} onError={() => {
         if (scopeRef.current !== scope) return;
         if (urlRef.current?.scope === scope) { URL.revokeObjectURL(urlRef.current.url); urlRef.current = null; }
         setImage({ scope, status: 'unavailable', url: '' });
@@ -91,7 +93,7 @@ export function V4UserImages({ sessionId, attachments }) {
   }, [attachments]);
   if (!images || environment || !sessionId) return <p className="v4-user-image-unavailable" role="status">Attached image unavailable.</p>;
   if (!images.length) return null;
-  return <section className="v4-user-images" aria-label="Attached images">
+  return <section className="v4-user-images" aria-label={images.some(item => item.mimeType === 'audio/wav') ? 'Attachments' : 'Attached images'}>
     {images.map((attachment, index) => <UserImage key={`${sessionId}-${attachment.attachmentId}-${index}`} sessionId={sessionId}
       attachment={attachment} index={index} environmentSignal={signal} authKey={authKey} />)}
   </section>;

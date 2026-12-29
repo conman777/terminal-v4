@@ -84,6 +84,22 @@ describe('MobileStatusBar', () => {
     promptSpy.mockRestore();
   });
 
+  it('dismisses suggestions until the draft changes without losing text', () => {
+    render(<MobileStatusBar {...buildProps({ aiType: 'codex' })} />);
+    const composer = screen.getByRole('textbox', { name: 'Command composer' });
+    const menu = () => screen.queryByRole('listbox', { name: 'Slash commands' });
+    fireEvent.change(composer, { target: { value: '/' } });
+    expect(menu()).toBeVisible();
+    fireEvent.keyDown(composer, { key: 'Escape' });
+    expect(menu()).toBeNull();
+    expect(composer).toHaveValue('/');
+    fireEvent.change(composer, { target: { value: '/mo' } });
+    expect(menu()).toBeVisible();
+    fireEvent.pointerDown(document.body, { pointerType: 'touch' });
+    expect(menu()).toBeNull();
+    expect(composer).toHaveValue('/mo');
+  });
+
   it('submits the selected slash suggestion when Enter is pressed', () => {
     render(<MobileStatusBar {...buildProps({
       runtimeInfo: { providerId: 'codex', label: 'gpt-5.4 high · 100% left' }

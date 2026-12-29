@@ -298,9 +298,27 @@ describe('SettingsModal', () => {
     ).toEqual(['Usage', 'Storage', 'Setup check']);
   });
 
+  it('turns broadcast masking on and off for this tab across dialog closes', () => {
+    const { unmount } = render(<SettingsModal {...buildProps()} />);
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'broadcast' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Broadcast mode' }));
+    expect(document.documentElement).toHaveAttribute('data-broadcast');
+    unmount();
+    render(<SettingsModal {...buildProps()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Interface' }));
+    const toggle = screen.getByRole('checkbox', { name: 'Broadcast mode' });
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
+    expect(document.documentElement).not.toHaveAttribute('data-broadcast');
+  });
+
   it('filters settings navigation live by section label or group name', () => {
     render(<SettingsModal {...buildProps()} />);
     const filter = screen.getByRole('searchbox', { name: 'Filter settings' });
+
+    fireEvent.change(filter, { target: { value: 'font' } });
+    expect(screen.getByRole('button', { name: 'Terminal' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByLabelText('Terminal Font Size')).toBeVisible();
 
     fireEvent.change(filter, { target: { value: 'voice' } });
     expect(screen.getByRole('button', { name: 'Voice' })).toBeVisible();
@@ -313,6 +331,7 @@ describe('SettingsModal', () => {
 
     fireEvent.change(filter, { target: { value: 'no-such-setting' } });
     expect(screen.getByRole('status')).toHaveTextContent('No matching settings');
+    expect(screen.getByText('Directory and file access')).not.toBeVisible();
 
     fireEvent.click(screen.getByRole('button', { name: 'Clear settings filter' }));
     expect(screen.getByRole('button', { name: 'Workspace' })).toBeVisible();

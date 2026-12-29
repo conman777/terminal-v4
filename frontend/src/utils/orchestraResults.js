@@ -196,7 +196,7 @@ export function buildResultTiles({ tasks, control, results = {}, workers = {}, f
     const files = result?.status === 'ready' ? result.files : [];
     const base = {
       key: task.key, index, number: index + 1, title: task.title, agent: labels[index] || '', sessionId: workers[index]?.sessionId || '',
-      kind: 'waiting', merge: '', mergeNote: '', canRetry: false, canMerge: false, added: 0, removed: 0, fileCount: 0, paths: [], range: null, view: 'plain',
+      kind: 'waiting', merge: '', canRetry: false, canMerge: false, added: 0, removed: 0, fileCount: 0, paths: [], range: null, view: 'plain',
     };
     if (info.state === 'skipped' || (task.status === 'blocked' && task.outcome === 'skipped')) {
       return { ...base, kind: 'skipped', error: firstText(task.error || info.error || failure), canRetry: canRetryTask({ info, failure }) };
@@ -206,19 +206,24 @@ export function buildResultTiles({ tasks, control, results = {}, workers = {}, f
       const kept = lookOnly ? '' : keptNote({ leftover, result, branch: info.branch });
       return { ...base, kind: 'failed', error: firstText(task.error || info.error || failure), kept, canRetry: canRetryTask({ info, failure, workerFailed: task.outcome === 'failed' }) };
     }
-    if (task.status === 'working' || task.status === 'blocked') {
+    const unmerged = task.outcome === 'unmerged';
+    if (task.status === 'working' || (task.status === 'blocked' && !unmerged)) {
       return { ...base, kind: 'running', elapsed: elapsedLabel(info.startedAt, now), note: task.note || '', steps: task.steps || 0 };
     }
-    if (task.status !== 'done') return base;
+    if (task.status !== 'done' && !unmerged) return base;
     const reply = task.reply || info.reply || '';
-    if (lookOnly) return { ...base, kind: 'look', findings: extractFindings(reply) };
+    if (lookOnly) {
+      const verdict = /^QA (PASS|ISSUE|BLOCKED) \| ([^\r\n]{1,160})\r?(?:\n|$)/.exec(reply.trim());
+      const report = verdict ? { status: verdict[1], summary: verdict[2].trim() } : null;
+      return { ...base, kind: 'look', findings: extractFindings(reply), ...(report && { report }) };
+    }
     if (result?.status === 'loading' && !result.files) return { ...base, kind: 'changes', view: 'loading' };
     if (!files.length) return { ...base, kind: 'report', headline: firstText(reply), changes: result?.status === 'ready' ? 'none' : result?.status === 'error' ? 'unavailable' : '' };
     const small = isSmallChange({ fileCount: files.length, added: result.added, removed: result.removed });
     const picked = small ? result.lines : null;
     return {
       ...base, kind: 'changes', added: result.added, removed: result.removed, fileCount: files.length, paths: files.map(entry => entry.path), range: result.range || null,
-      merge: info.merge || '', mergeNote: info.mergeNote || '', canMerge: info.merge === 'notMerged',
+      merge: info.merge || '', canMerge: info.merge === 'notMerged',
       ...(picked?.lines?.length ? { view: 'diff', lines: picked.lines, moreLines: picked.more } : { view: 'map', blocks: treemapLayout(files) }),
     };
   });

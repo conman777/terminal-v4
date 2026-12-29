@@ -3,8 +3,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { setUser } from '../utils/auth';
 import { WorkspaceStartView } from './WorkspaceStartView';
 
+vi.mock('../utils/serverCapabilities', async importOriginal => ({
+  ...await importOriginal(), useServerSupports: () => true,
+}));
+
 const mocks = vi.hoisted(() => ({ catalog: null, error: null }));
-vi.mock('../utils/api', () => ({ apiGet: async url => String(url) === '/api/system/doctor' ? { ready: true, checks: [] } : { pullRequest: null }, apiFetch: async url => {
+vi.mock('../utils/api', () => ({ apiGet: async url => String(url) === '/api/system/doctor' ? { ready: true, checks: [] } : String(url).startsWith('/api/orchestra/project-map') ? { runs: [], total: 0 } : { pullRequest: null }, apiFetch: async url => {
   if (String(url).startsWith('/api/agent/catalog') && mocks.error) throw mocks.error;
   return { ok: true, json: async () => String(url).startsWith('/api/agent/catalog') ? mocks.catalog : {} };
 } }));
@@ -21,6 +25,15 @@ beforeEach(() => {
 });
 
 describe('WorkspaceStartView selected-model guidance', () => {
+  it('opens saved plans without requiring a configured provider', async () => {
+    mocks.catalog = { agents: [] };
+    render(<WorkspaceStartView currentPath="/project" />);
+    await screen.findByRole('alert');
+    expect(screen.getByText(/To start Orchestra/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Project map' }));
+    expect(await screen.findByText('No team plans have started here yet.')).toBeVisible();
+  });
+
   it('uses only catalog retry after a failed availability recheck and retains the prompt', async () => {
     const submit = vi.fn();
     render(<WorkspaceStartView currentPath="/project" onSubmitPrompt={submit} />);

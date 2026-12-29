@@ -70,6 +70,12 @@ pub(crate) struct RunTask {
     #[serde(default)]
     pub attempt: u32,
     #[serde(default)]
+    pub revision: Option<String>,
+    #[serde(default)]
+    pub pending_revision: Option<String>,
+    #[serde(default)]
+    pub previous: Vec<super::revision::PreviousAttempt>,
+    #[serde(default)]
     pub worker_id: Option<String>,
     /// The worker this attempt replaces, for the thread link.
     #[serde(default)]
@@ -154,6 +160,11 @@ pub(crate) struct Run {
     /// worktrees, commits or merges.
     #[serde(default)]
     pub look_only: bool,
+    #[serde(default)]
+    pub auto_repair: bool,
+    /// One-based task number. This is also the durable limit of one repair per run.
+    #[serde(default)]
+    pub repair_task: Option<usize>,
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -169,7 +180,7 @@ impl Run {
         plan: plan::TeamPlan,
         repository: Result<LeadRepository, String>,
     ) -> Self {
-        let tasks = plan
+        let mut tasks: Vec<_> = plan
             .tasks
             .iter()
             .enumerate()
@@ -178,6 +189,9 @@ impl Run {
                 task: task.clone(),
                 state: TaskState::Waiting,
                 attempt: 0,
+                revision: None,
+                pending_revision: None,
+                previous: Vec::new(),
                 worker_id: None,
                 replaces: None,
                 prompt_request: None,
@@ -198,6 +212,22 @@ impl Run {
             Ok(repository) => (Some(repository), None),
             Err(reason) => (None, Some(reason)),
         };
+        let mut attention = Vec::new();
+        let mut auto_repair = false;
+        if plan.auto_repair && !look_only {
+            if repository.is_none() {
+                attention.push("Verification: Automatic repair requires an isolated Git worktree. The plan will run without automatic repair.".into());
+            } else if let Some((review, builders)) = tasks.split_last_mut() {
+                auto_repair = review.member.role == "reviewer"
+                    && !builders.is_empty()
+                    && builders.iter().all(|task| task.member.role == "builder");
+                if auto_repair {
+                    review.task.parallel = false;
+                } else {
+                    attention.push("Verification: Automatic repair requires a single final reviewer after the builders.".into());
+                }
+            }
+        }
         Self {
             version: VERSION,
             id: Uuid::new_v4().to_string(),
@@ -215,12 +245,14 @@ impl Run {
             tasks,
             repository,
             shared_reason,
-            attention: Vec::new(),
+            attention,
             report: None,
             reports_sent: 0,
             error: None,
             leftovers: Vec::new(),
             look_only,
+            auto_repair,
+            repair_task: None,
         }
     }
 
@@ -256,7 +288,23 @@ impl Run {
                 },
             })
             .collect();
-        text::results_text(&results, &self.attention, self.look_only)
+        let mut message = text::results_text(&results, &self.attention, self.look_only);
+        message.push_str(&self.revision_context());
+        if self.reports_sent > 0 {
+            message.push_str(&format!(
+                "\n\nUpdated team report #{}.",
+                self.reports_sent + 1
+            ));
+        }
+        if self.auto_repair
+            && self
+                .tasks
+                .iter()
+                .any(|task| task.state != TaskState::Done || task.merge != MergeState::Merged)
+        {
+            message.push_str("\n\nAutomatic verification stopped. Do not make more edits, merge changes or retry tasks on your own. Report what is still unresolved and wait for the user.");
+        }
+        message
     }
 
     /// What the canvas shows: the run without its owner or hidden instructions.
@@ -319,7 +367,36 @@ impl Run {
                 return Err(blocker);
             }
         }
+        Ok(self.reset_attempt(index))
+    }
+
+    pub(crate) fn reset_attempt(&mut self, index: usize) -> Option<TaskWorktree> {
+        if self.auto_repair && index + 1 == self.tasks.len() {
+            self.attention
+                .retain(|note| !note.starts_with("Verification: "));
+        }
         let task = &mut self.tasks[index];
+        if let Some(worker_id) = &task.worker_id {
+            task.previous.push(super::revision::PreviousAttempt {
+                worker_id: worker_id.clone(),
+                reply: task
+                    .error
+                    .as_ref()
+                    .unwrap_or(&task.reply)
+                    .chars()
+                    .take(1200)
+                    .collect(),
+                revision: task.revision.clone(),
+                merged_tree: task
+                    .worktree
+                    .clone()
+                    .filter(|_| task.merge == MergeState::Merged),
+            });
+            if task.previous.len() > 10 {
+                task.previous.remove(0);
+            }
+        }
+        task.pending_revision = None;
         let abandoned = task
             .worktree
             .take()
@@ -339,7 +416,7 @@ impl Run {
         self.status = RunStatus::Running;
         self.report = None;
         self.error = None;
-        Ok(abandoned)
+        abandoned
     }
 
     /// Tries a refused merge again: the task's worktree is still there with its work in it.
@@ -357,6 +434,38 @@ impl Run {
         self.report = None;
         self.error = None;
         Ok(())
+    }
+
+    /// The finished tasks whose work Git refused to merge, with where that work is.
+    pub(crate) fn unmerged(&self) -> Vec<(usize, TaskWorktree)> {
+        self.tasks
+            .iter()
+            .enumerate()
+            .filter(|(_, task)| is_unmerged(task))
+            .filter_map(|(index, task)| Some((index, task.worktree.clone()?)))
+            .collect()
+    }
+
+    /// Records that a refused task's work reached the lead's branch without V4 merging it. The
+    /// tasks skipped because of it stay skipped, but can be retried now.
+    pub(crate) fn merged_by_the_lead(&mut self, index: usize) {
+        if !is_unmerged(&self.tasks[index]) {
+            return;
+        }
+        let task = &mut self.tasks[index];
+        task.merge = MergeState::Merged;
+        task.merge_note = None;
+        let label = format!("Task {} · {}: ", index + 1, task.task.title);
+        self.attention.retain(|note| !note.starts_with(&label));
+        for task in &mut self.tasks {
+            if task.state == TaskState::Skipped && task.skipped_because == Some(index) {
+                task.skipped_because = None;
+                task.error = Some(format!(
+                    "Not started: it was waiting for task {}, which is in the project now. Retry runs it.",
+                    index + 1
+                ));
+            }
+        }
     }
 
     /// Stops one working task. Returns its worker, to be interrupted once the stop is saved.
@@ -419,15 +528,13 @@ impl Run {
             if task.state == TaskState::Done && task.merge == MergeState::Pending {
                 if let Some(tree) = task.worktree.clone() {
                     task.merge = MergeState::NotMerged;
-                    task.merge_note = Some(format!(
-                        "Not merged because you stopped the run. Its work is on branch {} in {}.",
-                        tree.branch, tree.path
-                    ));
+                    task.merge_note = Some("You stopped the run before it was merged.".into());
                     self.attention.push(format!(
-                        "Task {} · {}: {}",
+                        "Task {} · {}: Not merged because you stopped the run. Its work is on branch {} in {}.",
                         index + 1,
                         task.task.title,
-                        task.merge_note.clone().unwrap_or_default()
+                        tree.branch,
+                        tree.path
                     ));
                 }
             }

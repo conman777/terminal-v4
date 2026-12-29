@@ -7,6 +7,46 @@ picked for that team member, and the lead checks the combined result.
 The server runs the team. Closing the tab, locking the phone or switching devices does
 not stop it, and every device shows the same progress.
 
+## Project map and revisions
+
+With API level 4, select a local project and open **Project map** on the start screen or canvas to see up to 20 saved team
+plans in the current folder. Running plans come first. Expand a plan to see its
+tasks. Selecting one in the current run opens its details on the canvas. Tasks
+in other plans link to their worker threads. The map refreshes while active and reads
+only the signed-in user's run records. It does not scan project files.
+
+You can browse saved plans without a configured agent. To start a new team plan, choose a compatible agent in **Settings → Providers**, then select **Orchestra** and choose a team.
+
+Select a builder in the latest team plan and enter a change in its detail panel.
+**Queue revision** accepts one follow-up while the builder works. It starts in a
+fresh thread after the current attempt succeeds and, in Git, merges. If that
+attempt fails, the panel shows the unsent change. **Revise task** is available
+after the plan reports back and the lead is free. It keeps the other builders'
+results and reruns a final reviewer. Resolve blocked tasks first. A failed final
+verification can also be addressed by revising the affected builder.
+
+The API accepts a zero-based task index at
+`POST /api/orchestra/runs/{id}/tasks/{index}/revise` with the current
+`workerId` and a `message` of 1–2000 characters. Stale attempts, other users'
+runs, look-only plans and changes of branch are rejected. The plan keeps up to
+ten previous attempt summaries per task with links to the worker threads.
+
+## Automatic checks
+
+On a writable Git plan with builders followed by one reviewer, **Auto repair**
+is off by default. Enabling it sends `autoRepair: true` in the plan edits.
+The final reviewer checks the merged work in a separate Git worktree. The
+reviewer reports a pass, a failure tied to a numbered task, or an inconclusive
+result, with evidence. These are the agent's observations. V4 checks the format
+and worktree state but cannot independently prove that a claimed test ran.
+
+One attributed failure can start a new attempt for that builder followed by
+another review. The one-repair limit survives restarts and manual revisions.
+V4 never merges the verification worker's edits. Changed review copies, denied
+approvals, invalid or inconclusive verdicts and repeat failures require human
+attention. An unavailable Git worktree or ineligible plan disables auto repair
+and shows a notice. Look-only runs never use automatic repair.
+
 ## The message protocol
 
 The frontend owns the conversation protocol (`frontend/src/utils/orchestraTeam.js`,
@@ -143,7 +183,7 @@ borders, no glow, no gradient, app tokens only.
 | Failed / Skipped | failed, stopped, timed out or skipped | The first line of the error and, only when the data shows it, that the work was kept: "Changes kept on branch …" (a `leftovers` entry), or "N files changed, kept on branch …" / "kept in the shared folder" (recorded changed files and the task's `worktree` branch). It never says nothing was kept, since an empty or missing answer proves nothing about a task that stopped. A look-only task has nothing to keep and fetches nothing |
 | Up next | not started | Dashed border |
 
-Merge state in the footer is "✓ merged", "Not merged: <mergeNote>" (with **Merge again**) or "Merge pending".
+Merge state in the footer is "✓ merged", "Not merged" (with **Merge again**) or "Merge pending".
 A failed or stopped tile has **Retry** under the same rule as the task lane (`canRetryTask` in
 `utils/orchestraResults.js`, which the lane now uses too), so a task that only waits for an earlier failure
 offers none. Every tile with a worker has **Open thread**, and a tile whose changes have a snapshot range has
@@ -162,7 +202,7 @@ there is no single diff range for several merged tasks and no known URL to previ
 Where the data comes from, with no new endpoint and no polling:
 
 - The run (`GET /api/orchestra/runs`, already refreshed every 10 seconds while running) gives each task's
-  `state`, `merge`, `mergeNote`, `error`, `startedAt`, `reply` and worktree `branch` (the last three are new in `control.tasks`;
+  `state`, `merge`, `error`, `startedAt`, `reply` and worktree `branch` (the last three are new in `control.tasks`;
   the worker's own snapshot wins when this device follows it) and `leftovers`.
 - **Changes** come from `GET /api/structured/sessions/{worker}/turn-changes`, fetched by
   `useOrchestraResults` (called in `TerminalPane` next to `useOrchestraTeam`, passed as `team.results`) once
@@ -215,15 +255,15 @@ isolation); the canvas does not know that before the run starts, so it says noth
    example from the earlier browser-run teams) is refused.
 2. The coordinator (`rust/crates/api/src/orchestra.rs`) runs the waves in order. For each
    task it creates a worker thread on the member's provider and model
-   (`Task N · title`), links it to the lead in thread lineage, sets Claude workers in
-   Auto to Supervised (the stored `auto-edit` mode, kept supervised for team agents) and
-   sends the worker prompt.
+   (`Task N · title`), links it to the lead in thread lineage, gives it the lead's access
+   mode (Auto unless the user chose another) and sends the worker prompt. A Claude worker on Auto runs
+   routine actions by itself; anything Auto would refuse becomes an approval card.
 3. It watches the workers through their session event streams. A turn counts as over only
    on an explicit end event (`turn_completed`, Claude's `session_ended`, or V4's idle
    status). It is done when it ended successfully with an assistant reply. A 60-second
    recheck is only a safety net.
-4. When every wave has finished, it waits until the lead is not busy, sets a Claude lead
-   in Auto to Supervised, and sends the results message once.
+4. When every wave has finished, it waits until the lead is not busy and sends the results
+   message once. The lead keeps its own access mode.
 
 Approvals still happen in the browser: the canvas follows each worker's own thread and
 shows its approval cards. Retrying a failed, stopped, timed-out or skipped task
@@ -287,6 +327,10 @@ posts again by itself until Try again is pressed.
 shows in the Team notice with **Resume** (`POST /api/orchestra/runs/{id}/resume`). Resume sets the run
 running again and the driver re-enters at the same step.
 
+A worker's session can read as idle while its turn is still running. While the server has the task starting
+or working (`taskRunning` on the worker), idle without a reply is therefore not shown as a failure; an
+explicit failure still is.
+
 The canvas reads runs from `GET /api/orchestra/runs?leadId=…`. It refreshes every 10
 seconds while the page is visible and the run is still going, never while the page is
 hidden, again when the page becomes visible, and shortly after a worker it follows finishes.
@@ -322,12 +366,23 @@ moved to another branch), the coordinator never forces it:
 
 - it aborts the merge, so the lead's branch is unchanged;
 - it records a **needs-attention** item naming the files and where the work is kept, and the
-  refusal as the task's `mergeNote`;
+  short reason as the task's `mergeNote`;
 - it still merges every other task of the wave that merges cleanly: only the conflicting ones are
   reported, so one conflict no longer leaves clean work stranded;
 - the tasks of later waves are skipped ("Not started: an earlier task's changes need attention
   first.") because the next wave would start without that work;
 - the lead gets the report with the needs-attention items after the task results.
+
+**What the canvas says.** Such a task shows **Not merged** instead of Done, is counted as "not merged" in the
+progress line, and says "Finished, but not in your project yet." with the short `mergeNote`. The branch and
+folder are in the task's detail and in the note for the lead, not on the board. The phone view shows the
+same without the Merge again button.
+
+**Merged by the lead.** The lead often settles the conflict itself. When a run that is not running is read,
+an unmerged task whose worktree is clean and whose branch is already in the lead's branch
+(`git::is_merged`) becomes merged. The tasks skipped because of it stay skipped but can be retried; none
+starts by itself. The canvas reads the run again when the lead's turn ends. A lead that copied the
+changes without merging the branch is not recognised, and the task stays Not merged.
 
 **Merge again** (`POST /api/orchestra/runs/{id}/tasks/{index}/merge`): a Done task whose merge was
 refused keeps its worktree. After the user fixed the cause (committed or stashed the lead's changes,
@@ -339,7 +394,8 @@ that are not in that state.
 worktree and branch are removed when they hold nothing: no uncommitted files and no commits beyond the
 lead's branch. Workers are told not to commit, so a worktree that was used usually has uncommitted
 files and is kept; kept ones are recorded in the run's `leftovers` (task, path, branch) and listed in
-the task's detail. `orchestra/cleanup.rs` still removes only merged worktrees.
+the task's detail. `orchestra/cleanup.rs` still removes only merged worktrees, and only while Git confirms
+that nothing new was added to them since.
 
 Folders that are not Git projects, are on a detached HEAD or have no commits fall back to
 the shared folder. There, tasks run one at a time, and the worker prompt says the folder is
@@ -366,8 +422,7 @@ What the server enforces (it is not only words in the prompt):
   is how the Plan mode of the composer works: the provider runs that turn in its own read-only plan mode
   (Claude `--permission-mode plan`, Codex sandbox `read-only` with approval `never`, V4's read-only
   tools, and the plan modes of Gemini, Antigravity, OpenCode and Grok). Plan mode never asks for reads,
-  so there are no approval cards, and the coordinator does not change the worker's access mode
-  (`team_access_mode` is skipped). A turn in plan mode ends like any other turn, so a task still counts as
+  so there are no approval cards, and the coordinator does not change the worker's access mode. A turn in plan mode ends like any other turn, so a task still counts as
   done on its explicit end with an assistant reply.
 - **A provider without a look-only mode is refused**, never run with write access: the task fails with
   "Could not start: <member> has no look-only mode." and the usual failure rules apply (`has_look_only_mode`
@@ -464,3 +519,13 @@ down as failed work.
 - Look only: `orchestraGraph.test.js` pins the exact start text, `serverCapabilities.test.js` the level,
   `OrchestraView.test.jsx` the switch (hidden below level 3, exact start message, single-task plans) and the tag,
   `useOrchestraTeam.test.jsx` the `lookOnly` field, and `OrchestraView.browser.test.jsx` the layout from 360 to 1300px.
+
+## UI test batches and worker history
+
+Choose Orchestra on the start screen, enter a local test URL and scope, then open **Test my application**. Select 5, 10, 25 or 100 journeys. Each draft covers at most ten journeys and leaves room for a final reviewer. Prepare and approve each batch separately. With no builders selected, preparing the draft adds the selected model as a builder. The lead proposes tasks. Check their count, assignments, scope and access before starting. Planning and worker execution can incur provider charges.
+
+The planner requests separate browser sessions and screenshots where available. Actual browser access depends on each worker. The Look only switch defaults on for a team proposal directly following the generated test request on a supported server. Check it again after clarifications. It constrains workers, not the lead. Never use a live account for a test batch.
+
+The results wall groups matching short symptoms within a look-only batch. A worker must begin its reply with QA PASS, QA ISSUE or QA BLOCKED followed by a space, a vertical bar, another space and a short summary. Other replies remain unclassified. These are self-reports, not independent proof of execution. Check the task conversation for evidence.
+
+Project map shows the model, role and attempt of each worker. Open a model label to inspect its conversation or a previous worker link for revision history. Needs attention only filters failed, skipped and unmerged tasks and includes interrupted or failed plans. Completion describes task execution, not a passing test verdict.

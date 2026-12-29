@@ -19,3 +19,6 @@
 .project-script-edit { width: auto; padding: 0 8px; font: 12px var(--font-ui); }
 .project-script-form button[type="button"] { background: var(--bg-elevated); color: var(--text-primary); border: 1px solid var(--border-default); }
 .workspace-schedule-missed { color: var(--warning, var(--text-secondary)); }
+.thread-pr-confirm { min-width: 0; overflow-wrap: anywhere; }
+.thread-pr-confirm .thread-git-buttons { flex-wrap: wrap; }
+.thread-ci-log { min-width: 0; max-height: 18rem; overflow: auto; margin: 0; padding: 6px; background: var(--bg-base); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }

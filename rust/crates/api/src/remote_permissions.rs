@@ -102,7 +102,8 @@ impl Capabilities {
             ["api", "workspace", "files", "search-content" | "read-content" | "list-directory"] => {
                 read && self.transfer
             }
-            ["api", "files", "upload" | "screenshot"] => {
+            ["api", "workspace", "files", "edit-content"]
+            | ["api", "files", "upload" | "screenshot"] => {
                 method == "POST" && self.transfer && self.file_write
             }
             ["api", "files", "mkdir" | "rename" | "unzip"] => method == "POST" && self.file_write,
@@ -465,6 +466,10 @@ mod tests {
             file_write: true,
             ..Capabilities::default()
         };
+        let editor = "/api/workspace/files/edit-content";
+        assert!(!files.allows_http("POST", editor));
+        assert!(!transfer.allows_http("POST", editor));
+        assert!(Capabilities::operator().allows_http("POST", editor));
         assert!(files.allows_http("POST", "/api/files/mkdir"));
         assert!(!files.allows_http("POST", "/api/files/upload"));
         for path in [

@@ -117,9 +117,9 @@ describe('OrchestraIdeasPanel', () => {
   it('outside Orchestra, adds the plan request to the composer and says so', async () => {
     const ideas = makeIdeas();
     const onPlanTasks = vi.fn();
-    const panel = nextIdeas => <OrchestraIdeasPanel open variant="overlay" planTarget="composer" workspacePath="/repo/terminal-v4" ideas={nextIdeas} onPlanTasks={onPlanTasks} onClose={vi.fn()} />;
+    const panel = nextIdeas => <OrchestraIdeasPanel open planTarget="composer" workspacePath="/repo/terminal-v4" ideas={nextIdeas} onPlanTasks={onPlanTasks} onClose={vi.fn()} />;
     const view = render(panel(ideas));
-    expect(screen.getByRole('complementary', { name: 'Project ideas' })).toHaveClass('orc-ideas-panel', 'is-overlay');
+    expect(screen.getByRole('complementary', { name: 'Project ideas' })).toBeVisible();
     fireEvent.click(screen.getByRole('tab', { name: /Potential tasks/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Add 1 to composer' }));
     await waitFor(() => expect(ideas.markPlanned).toHaveBeenCalledWith(['k1']));

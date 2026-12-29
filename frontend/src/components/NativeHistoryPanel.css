@@ -11,3 +11,7 @@
 .native-history-handoff textarea { box-sizing: border-box; width: 100%; min-height: 192px; resize: vertical; background: var(--bg-base); color: var(--text-primary); border: 1px solid var(--border-default); border-radius: 6px; padding: 10px 12px; font: 13px/1.5 var(--font-ui); }
 .native-history-panel :is(button, textarea):focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
 @media (max-width: 768px), (pointer: coarse) { .native-history-panel button { min-height: 44px; } .native-history-handoff textarea { font-size: 16px; } .native-history-row { flex-wrap: wrap; } }
+.native-history-usage { padding: 10px; border: 1px solid var(--border-subtle); border-radius: 8px; margin: 10px 0; }
+.native-history-compact { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.native-history-compact small { flex: 1 1 160px; }
+.native-history-handoff small { color: var(--text-secondary); }

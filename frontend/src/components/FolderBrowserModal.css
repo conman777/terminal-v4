@@ -807,3 +807,17 @@
   .pro-folder-browser .pro-fb-footer { flex-direction: column; align-items: stretch; }
   .pro-folder-browser .pro-fb-footer-path { flex: auto; }
 }
+
+.pro-fb-clone {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  padding: 12px;
+  font: 13px/1.5 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.pro-fb-clone .pro-fb-btn-select {
+  max-width: 100%;
+  white-space: normal;
+}

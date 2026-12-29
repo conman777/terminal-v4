@@ -64,14 +64,23 @@ const FIXTURE = `
   const control = (tasks, extra = {}) => ({ members: null, tasks: tasks.map(task => ({ ...idle, ...task })), status: 'running', leftovers: [], startError: '', actionError: '', busy: false,
     stopTask: note('stop'), stopRun: note('stopAll'), mergeAgain: note('merge'), resumeRun: note('resume'), retryStart: note('retryStart'), ...extra });
   const controlled = (states, snapshots, failures, tasks, extra, notice) => ({ ...view(states, snapshots, failures), notice: notice || '', control: control(tasks, extra) });
+  scenarios.revisable = { messages: [request, plan(base), start], team: controlled({ 0: 'done', 1: 'done', 2: 'done' }, {
+    a: { state: 'working', activity: 'Starting…', reply: '' }, b: { state: 'done', reply: 'Layout updated.' }, c: { state: 'done', reply: 'Checked.' } }, {},
+    base.map(() => ({ state: 'done', merge: 'merged', reply: 'Filters added.' })), { status: 'reported', reviseTask: note('revise') }) };
+  scenarios.mapped = { ...scenarios.revisable, map: true, team: { ...scenarios.revisable.team,
+    control: { ...scenarios.revisable.team.control, runId: 'active', autoRepair: true, repairTask: 1 } } };
+  scenarios.queueRevision = { messages: scenarios.finished.messages, team: controlled({ 0: 'working', 1: 'done' }, {
+    a: { state: 'working', activity: 'Rechecking filters' }, b: { state: 'done', reply: 'Updated.' } }, {},
+    [{ state: 'working', previous: [{ workerId: 'old', reply: 'Initial filters' }] }, { state: 'done', merge: 'merged' }, { state: 'waiting' }], { reviseTask: note('revise') }) };
   scenarios.controlRunning = { messages: [request, plan(base), start], isStreaming: true, team: controlled({ 0: 'working', 1: 'working' }, {
     a: { state: 'working', activity: 'Reading OrchestraView.css…', reply: '', steps: 3 }, b: { state: 'working', activity: 'Editing the menu', reply: '', steps: 2 } }, {},
     [{ state: 'working' }, { state: 'working' }, { state: 'waiting' }]) };
   scenarios.controlStartError = { messages: [request, plan(base), start], team: controlled({}, {}, {}, [], { status: '', startError: 'The lead is still answering. Wait for it to finish, then try again.' }) };
   scenarios.controlFailed = { messages: [request, plan(base), start], team: controlled({ 0: 'failed', 1: 'done', 2: 'failed' }, { a: { state: 'failed', activity: '', reply: '', steps: 4 }, b: { state: 'done', activity: 'Reviewed the code', reply: 'Reviewed the code', steps: 5 } },
-    { 2: 'Skipped because task 1 failed' }, [{ state: 'failed', error: 'No activity for 20 minutes, so V4 stopped it.' }, { state: 'done', merge: 'notMerged', mergeNote: 'src/components/OrchestraView.css conflicts with main; the work is on branch codex/task-2-review-0123abcd.' },
+    { 2: 'Skipped because task 1 failed' }, [{ state: 'failed', error: 'No activity for 20 minutes, so V4 stopped it.' }, { state: 'done', merge: 'notMerged' },
       { state: 'skipped', error: 'Skipped because task 1 failed', skippedBecause: 0 }], { status: 'reported', leftovers: [{ task: 0, id: 'w0', path: '/Users/me/.t3/worktrees/app/codex-task-1-inspect-0123abcd', branch: 'codex/task-1-inspect-0123abcd' }] },
-    'Needs attention: Task 2 · Review relevant UI code and conventions: src/components/OrchestraView.css conflicts with main.') };
+    '') };
+  scenarios.controlFailed.team.unmerged = { 1: { note: 'It clashes with other changes in src/components/OrchestraView.css.', path: '/Users/me/.t3/worktrees/app/codex-task-2-review-0123abcd', branch: 'codex/task-2-review-0123abcd' } };
   scenarios.controlApproval = { messages: [request, plan(base), start], isStreaming: true, team: controlled({ 0: 'needs', 1: 'working' }, { a: { state: 'working', activity: 'Wants to run npm test', reply: '', steps: 1 }, b: { state: 'working', activity: 'Editing the menu', reply: '', steps: 2 } }, {},
     [{ state: 'working', waitingForApprovalSince: 1700000000000 }, { state: 'working' }, { state: 'waiting' }]) };
   scenarios.controlResume = { messages: [request, plan(base), start], team: controlled({}, {}, {}, [{ state: 'done', merge: 'merged' }, { state: 'waiting' }, { state: 'waiting' }], { status: 'failed', actionError: 'Couldn\u2019t resume the run: The server is busy.' },
@@ -134,13 +143,14 @@ const FIXTURE = `
   scenarios.wall = { messages: [request, plan(wallPlan), start], isStreaming: true, interactive: true, team: {
     members, workers: wallWorkers, snapshots: { w3: { state: 'working', activity: 'Running the app for 60 s with a long note that must not widen the tile', reply: '', steps: 12, log: [] } },
     states: { 0: 'done', 1: 'done', 2: 'done', 3: 'working', 4: 'failed', 5: 'done' }, failures: {}, notice: '',
+    unmerged: { 1: { note: 'It clashes with other changes in Sidebar.css.', path: '/wt/sidebar', branch: 'codex/task-2-sidebar-0123abcd' } },
     results: {
       0: ready([rf('rust/crates/api/src/threadStore.rs', 200, 40), rf('rust/crates/api/src/cache.rs', 60, 0), rf('rust/crates/api/src/lib.rs', 10, 0), rf('rust/crates/api/src/threadStore_tests.rs', 40, 6), rf('rust/crates/api/src/old_scan.rs', 0, 30)]),
       1: ready([rf('frontend/src/components/Sidebar.css', 120, 20), rf('frontend/src/components/Sidebar.jsx', 30, 12)]),
       2: ready([rf('frontend/src/App.jsx', 2, 1)], { lines: { lines: [{ kind: 'del', text: 'useEffect(() => refresh(), [list])' }, { kind: 'add', text: 'useEffect(() => refresh(), [listKey])' }, { kind: 'add', text: 'const listKey = ids.join("|")' }], more: 0 } }),
       5: ready([]),
     },
-    control: wallRun([merged, { state: 'done', merge: 'notMerged', mergeNote: 'Sidebar.css conflicts with main, so it was not merged' }, merged, { state: 'working', startedAt: Date.now() - 4 * 60000 },
+    control: wallRun([merged, { state: 'done', merge: 'notMerged' }, merged, { state: 'working', startedAt: Date.now() - 4 * 60000 },
       { state: 'failed', error: 'Stopped: merge conflict in FEATURES.md, so the docs change could not be merged and was left on its own branch' }, { state: 'done', merge: 'merged', reply: 'No edits needed. Nothing on the startup path blocks the first paint, and the settings are read once.' }],
       { leftovers: [{ task: 4, id: 'w4', path: '/wt/docs', branch: 'codex/task-5-update-docs-0123abcd' }] }),
     onApproveWorker: () => {}, onOpenWorker: id => { (window.__log ||= []).push(['open', id]); }, onRetryWorker: index => { (window.__log ||= []).push(['retry', index]); } } };
@@ -159,7 +169,7 @@ const FIXTURE = `
     const thread = useOrchestraThreadTeam('ss-fixture', history);
     const teamEdit = scenario.edit ? { team: thread.team, members: thread.members, agents: catalog, onChange: thread.setMembers } : undefined;
     const [selected, setSelected] = useState(query.has('sel') ? { key: 'p1:task:' + query.get('sel'), label: 'Task ' + (Number(query.get('sel')) + 1) } : null);
-    return <OrchestraView steps={steps} flow={flow} model="claude-sonnet-4-6" modelLabel={query.has('plainlead') ? '' : 'Claude Code · Sonnet 4.6'} isStreaming={Boolean(scenario.isStreaming)} team={scenario.edit ? (history ? { members: history.members } : null) : scenario.team} teamEdit={teamEdit} onSend={scenario.interactive ? async () => {} : undefined}
+    return <OrchestraView sessionId={scenario.map ? 'ss-lead' : undefined} workspacePath={scenario.map ? '/example' : undefined} steps={steps} flow={flow} model="claude-sonnet-4-6" modelLabel={query.has('plainlead') ? '' : 'Claude Code · Sonnet 4.6'} isStreaming={Boolean(scenario.isStreaming)} team={scenario.edit ? (history ? { members: history.members } : null) : scenario.team} teamEdit={teamEdit} onSend={scenario.interactive ? async () => {} : undefined}
       selectedKey={selected?.key ?? null} onSelect={value => { (window.__log ||= []).push(['select', value]); setSelected(value); }} />;
   }
   // ?level=3 plays a server that reports that API level, which is what shows the Look only switch.
@@ -177,6 +187,10 @@ beforeAll(async () => {
   server = createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
     const send = (code, body, type) => { res.statusCode = code; res.setHeader('Content-Type', type); res.end(body); };
+    if (url.pathname === '/api/orchestra/project-map') return send(200, JSON.stringify({ total: 1, runs: [
+      { id: 'active', leadId: 'ss-lead', title: 'Improve filters', status: 'reported', updatedAt: 2000,
+        tasks: [{ title: 'Check the filters', state: 'done', workerId: 'a', model: 'gpt-6-astra', role: 'builder', attempt: 2, previousWorkers: ['prior'] }] },
+    ] }), 'application/json');
     if (url.pathname === '/fixture.js') return send(200, bundle.find(file => file.path.endsWith('.js')).text, 'text/javascript');
     if (url.pathname === '/fixture.css') return send(200, bundle.find(file => file.path.endsWith('.css')).text, 'text/css');
     return send(200, '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/fixture.css"><body style="margin:0"><div id="root"></div><script src="/fixture.js"></script>', 'text/html');
@@ -607,6 +621,46 @@ describe('Orchestra task panels in a real browser', () => {
     } finally { await proposed.context.close(); await running.context.close(); }
   }, 60000);
 
+  it.each([360, 1100])('sends feedback from one task detail at %ipx', async width => {
+    const { context, page } = await open('revisable', width, { select: 0, level: 4, touch: width < 500 });
+    try {
+      expect(await page.locator('.orc-tree-task').allTextContents()).not.toEqual(expect.arrayContaining([expect.stringContaining('Starting…')]));
+      await page.getByLabel('Change task 1').fill('Enlarge filters', { timeout: 3000 });
+      if (shotsDir) await shoot(page, `${shotsDir}/revision-${width}.png`);
+      expect(await fits(page)).toEqual({ outside: [], clipped: [], sideways: false });
+      await page.getByRole('button', { name: 'Revise task', exact: true }).click();
+      expect(await page.evaluate(() => window.__log)).toEqual([['revise', 0, 'Enlarge filters']]);
+    } finally { await context.close(); }
+  });
+
+  it('queues a single follow-up during a revised run and links to the previous attempt', async () => {
+    const { context, page } = await open('queueRevision', 1100, { select: 0, level: 4 });
+    try {
+      expect(await page.locator('.orc-tree-task').first().textContent()).toContain('Rechecking filters');
+      await page.getByText('Previous attempts (1)').click();
+      await page.getByRole('button', { name: 'Open previous thread' }).click();
+      await page.getByLabel('Change task 1').fill('Keep labels visible');
+      await page.getByRole('button', { name: 'Queue revision' }).click();
+      expect(await page.evaluate(() => window.__log)).toEqual([['open', 'old'], ['revise', 0, 'Keep labels visible']]);
+    } finally { await context.close(); }
+  });
+
+  it.each([390, 1200])('opens the current task from Project map at %ipx without leaving its plan', async width => {
+    const { context, page } = await open('mapped', width, { level: 4 });
+    try {
+      page.setDefaultTimeout(4000);
+      await page.getByRole('button', { name: 'Project map' }).click();
+      await page.getByText('Improve filters').click();
+      await page.getByText('Builder · gpt-6-astra · Attempt 2').waitFor();
+      await page.getByText('Previous worker 1').waitFor();
+      expect(await fits(page)).toEqual({ outside: [], clipped: [], sideways: false });
+      await page.getByRole('button', { name: 'Check the filters' }).click();
+      await page.getByLabel('Change task 1').waitFor();
+      expect(await page.evaluate(() => window.__log.map(entry => entry[0]))).toEqual(['select']);
+      expect(await fits(page)).toEqual({ outside: [], clipped: [], sideways: false });
+    } finally { await context.close(); }
+  });
+
   const CONTROL = ['controlRunning', 'controlStartError', 'controlFailed', 'controlApproval', 'controlResume'];
 
   it.each(CONTROL.flatMap(scenario => [[scenario, 390], [scenario, 640], [scenario, 1100]]))('%s at %ipx keeps every box inside the canvas', async (scenario, width) => {
@@ -760,7 +814,7 @@ describe('Orchestra results wall in a real browser', () => {
       })));
       expect(rows).toEqual([
         { kind: 'changes', border: 'solid', glow: 'none', image: 'none', blocks: 5, lines: 0, foot: '+310−76· 5 files✓ merged' },
-        { kind: 'changes', border: 'solid', glow: 'none', image: 'none', blocks: 2, lines: 0, foot: '+150−32· 2 filesNot merged: Sidebar.css conflicts with main, so it was not merged' },
+        { kind: 'changes', border: 'solid', glow: 'none', image: 'none', blocks: 2, lines: 0, foot: '+150−32· 2 filesNot merged' },
         { kind: 'changes', border: 'solid', glow: 'none', image: 'none', blocks: 0, lines: 3, foot: '+2−1· 1 file✓ merged' },
         { kind: 'running', border: 'dashed', glow: 'none', image: 'none', blocks: 0, lines: 0, foot: 'Working' },
         { kind: 'failed', border: 'solid', glow: 'none', image: 'none', blocks: 0, lines: 0, foot: 'Failed' },

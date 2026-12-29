@@ -1,0 +1,16 @@
+.workspace-work-items { display: grid; gap: 12px; min-width: 0; font: 13px/1.5 var(--font-ui); overflow-wrap: anywhere; }
+.workspace-work-items :is(h3,p) { margin: 0; }
+.workspace-work-items :is(p,small) { color: var(--text-secondary); }
+.workspace-work-items [role="alert"] { color: var(--error); }
+.workspace-work-items article { border-top: 1px solid var(--border-subtle); padding-top: 12px; }
+.workspace-work-items :is(form,label,article) { display: grid; gap: 6px; min-width: 0; }
+.workspace-work-items article div { display: flex; gap: 6px; flex-wrap: wrap; }
+.workspace-work-items a { color: var(--accent-primary); }
+.workspace-work-items :is(input,button) { min-width: 0; border: 1px solid var(--border-default); padding: 6px 9px; color: var(--text-primary); background: var(--bg-elevated); border-radius: 6px; font: inherit; }
+.workspace-work-items button { justify-self: start; cursor: pointer; }
+.workspace-work-items button:disabled { opacity: .55; cursor: default; }
+.workspace-work-items button:enabled:hover { background: var(--bg-hover); }
+@media (pointer: coarse), (max-width: 768px) {
+  .workspace-work-items :is(input,button) { min-height: 44px; }
+  .workspace-work-items input { font-size: 16px; }
+}

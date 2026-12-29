@@ -268,3 +268,43 @@ describe('ProjectFilePreview', () => {
     expect(screen.getByRole('status')).toHaveTextContent('no longer available');
   });
 });
+
+it('loads the whole file on edit, keeps CRLF and preserves changes on a conflict', async () => {
+  apiFetch.mockResolvedValueOnce(response(preview))
+    .mockResolvedValueOnce(response({ text: 'first\r\ntarget\r\nlast', revision: 'rev' }))
+    .mockResolvedValueOnce({ ok: false, json: async () => ({ error: 'File changed. Reopen to compare.' }) });
+  render(<ProjectFilePreview {...props} editable />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit file' }));
+  const input = await screen.findByRole('textbox', { name: 'Edit src/app.js' });
+  expect(input.selectionStart).toBe('first\n'.length);
+  fireEvent.change(input, { target: { value: 'first\nchanged\nlast' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('File changed');
+  expect(input).toHaveValue('first\nchanged\nlast');
+  expect(JSON.parse(apiFetch.mock.calls[2][1].body)).toEqual({
+    sessionId: props.sessionId, root: props.root, path: props.file.path,
+    change: { revision: 'rev', text: 'first\r\nchanged\r\nlast' },
+  });
+});
+
+it('reloads at a valid line when a save shortens the file', async () => {
+  apiFetch.mockResolvedValueOnce(response(preview))
+    .mockResolvedValueOnce(response({ text: 'first\ntarget\nlast', revision: 'rev' }))
+    .mockResolvedValueOnce(response({ saved: true }))
+    .mockResolvedValueOnce(response({ ...preview, line: 1, totalLines: 1, lines: [{ line: 1, text: 'short', truncated: false }] }));
+  render(<ProjectFilePreview {...props} editable />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit file' }));
+  const editor = await screen.findByRole('textbox', { name: 'Edit src/app.js' });
+  fireEvent.change(editor, { target: { value: 'short' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  expect(await screen.findByText('short', { selector: 'code' })).toHaveAttribute('aria-current', 'true');
+  expect(screen.queryByRole('textbox')).toBeNull();
+});
+
+it('keeps transfer-only remote sessions read-only', async () => {
+  setActiveEnvironment({ id: 'transfer', capabilities: { transfer: true } });
+  apiFetch.mockResolvedValueOnce(response(preview));
+  render(<ProjectFilePreview {...props} editable />);
+  await screen.findByText('target');
+  expect(screen.queryByRole('button', { name: 'Edit file' })).toBeNull();
+});

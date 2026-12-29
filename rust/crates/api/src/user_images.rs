@@ -92,7 +92,7 @@ async fn upload(
                 }
                 if !matches!(
                     mime.as_str(),
-                    "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+                    "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "audio/wav"
                 ) {
                     return Err(ApiError::bad_request("Unsupported image MIME type"));
                 }

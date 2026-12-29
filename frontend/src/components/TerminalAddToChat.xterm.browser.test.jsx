@@ -25,6 +25,8 @@ import './src/WorkspaceUI.css';
 import './src/ProUI.css';
 import { ThemeProvider } from './src/contexts/ThemeContext';
 import { AutocorrectProvider } from './src/contexts/AutocorrectContext';
+import { useKeyboardShortcuts } from './src/hooks/useKeyboardShortcuts';
+import { FindInThread } from './src/components/FindInThread';
 import { TerminalPane } from './src/components/TerminalPane';
 import { MobileShell } from './src/components/MobileShell';
 import { getComposerDraftStore } from './src/utils/composerDraftStore';
@@ -36,13 +38,19 @@ const desktop = { pane: { id: 'pane-1', sessionId: 'ss-a' }, isActive: true, isF
   onSessionSelect: noop, onSplit: noop, onClose: noop, onFocus: noop, onFullscreen: noop, showPreview: false, keybarOpen: false,
   viewportHeight: 800, fontSize: 14, webglEnabled: false, sessionActivity: {}, projectInfo: { cwd: '/repo/current' }, sessionAiTypes: {},
   customAiProviders: [], onSetSessionAiType: noop, onAddCustomAiProvider: noop, desktopAllowTerminalInput: true, currentDesktopId: 'd1', fitSignal: 0 };
-function App() { return <AutocorrectProvider><ThemeProvider>{location.hash === '#mobile'
+function App() {
+  const [find, setFind] = React.useState(false);
+  useKeyboardShortcuts({ onFindInThread: () => setFind(true) });
+  const plain = location.hash === '#plain';
+  return <AutocorrectProvider><ThemeProvider>
+  <FindInThread open={find} onClose={() => setFind(false)} />
+  {location.hash === '#mobile'
   ? <div style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}><MobileShell visible sessions={sessions} terminalSessions={sessions}
     activeSessionId="ss-a" mobileView="terminal" threadTerminalOpen onSelectSession={noop} onCreateSession={noop} onSessionBusyChange={noop}
     projectInfo={{ cwd: '/repo/current' }} sessionActivity={{}} fontSize={14} viewportHeight={800} onViewChange={noop} onChatModeChange={noop}
     onAccessoryToggle={noop} onAccessoryHeightChange={noop} onRegisterFocusTerminal={noop} onUrlDetected={noop} sessionAiTypes={{}}
     customAiProviders={[]} onSetSessionAiType={noop} onAddCustomAiProvider={noop} /></div>
-  : <div className="environment-shell environment-workspace" style={{ height: '100vh', display: 'flex' }}><TerminalPane {...desktop} /></div>}
+  : <div className="environment-shell environment-workspace" style={{ height: '100vh', display: 'flex' }}><TerminalPane {...desktop} {...(plain ? { pane: { id:'pane-1', sessionId:'pty-drawer' }, onFindInThread: () => setFind(true) } : {})} /></div>}
   </ThemeProvider></AutocorrectProvider>; }
 createRoot(document.getElementById('root')).render(<App />);`;
 
@@ -56,6 +64,15 @@ beforeAll(async () => {
     if (url.pathname === '/fixture.js') return send(bundle.find(file => file.path.endsWith('.js')).text, 'text/javascript');
     if (url.pathname === '/fixture.css') return send(bundle.find(file => file.path.endsWith('.css')).text, 'text/css');
     if (/^\/api\/terminal\/[^/]+\/history$/.test(url.pathname)) return send({ history: [{ text: 'FAIL auth\r\n', seq: 1 }], nextSeq: 2 });
+    if (url.pathname.endsWith('/resize')) {
+      let body = '';
+      req.on('data', chunk => { body += chunk; });
+      req.on('end', () => {
+        const { cols, rows, clientId } = JSON.parse(body);
+        send({ isOwner: true, ownerClientId: clientId, appliedCols: cols, appliedRows: rows });
+      });
+      return;
+    }
     if (url.pathname === '/api/workspace/git/status') return send({ branch: 'feature', files: [] });
     if (url.pathname === '/api/thread-lineage') return send({ links: [] });
     if (url.pathname.startsWith('/api/')) return send([]);
@@ -72,14 +89,16 @@ afterAll(async () => {
   if (server) await new Promise(done => server.close(done));
 });
 
-async function preparePage(context, mobile) {
+async function preparePage(context, mobile, plain = false) {
   await context.addInitScript(() => {
     localStorage.setItem('terminal_access_token', `fixture.${btoa(JSON.stringify({ exp: 4102444800 }))}.fixture`);
     localStorage.setItem('terminal_user', JSON.stringify({ id: 'fixture-user' }));
     class FixtureSocket {
       static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
       readyState = FixtureSocket.CONNECTING;
-      constructor() { setTimeout(() => { this.readyState = FixtureSocket.OPEN; this.onopen?.(); }, 0); }
+      constructor() { setTimeout(() => { this.readyState = FixtureSocket.OPEN; this.onopen?.();
+        this.onmessage?.({ data: JSON.stringify({ type: 'clientId', clientId: '11111111-1111-4111-8111-111111111111' }) });
+      }, 0); }
       send() {}
       close() { this.readyState = FixtureSocket.CLOSED; this.onclose?.({ code: 1000 }); }
     }
@@ -89,7 +108,8 @@ async function preparePage(context, mobile) {
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.goto(`${origin}${mobile ? '/#mobile' : '/'}`);
+  await page.goto(`${origin}${plain ? '/#plain' : mobile ? '/#mobile' : '/'}`);
+  if (plain) return { page, errors };
   if (!mobile) await page.getByRole('button', { name: 'Toggle terminal drawer' }).click();
   const drawer = page.getByRole('region', { name: 'Thread terminal' });
   await drawer.locator('.xterm-rows').getByText('FAIL auth', { exact: true }).waitFor();
@@ -110,6 +130,39 @@ async function selectTerminalText(page, drawer) {
 }
 
 describe('terminal selection with real xterm', () => {
+  it('finds and highlights real terminal output from the active pane', async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    try {
+      const { page, errors } = await preparePage(context, false, true);
+      await page.locator('.xterm-rows').getByText('FAIL auth').waitFor();
+      await page.getByRole('button', { name: 'More pane actions' }).click();
+      await page.getByRole('button', { name: 'Find in terminal' }).click();
+      const search = page.getByRole('searchbox', { name: 'Find in terminal' });
+      await search.press('Escape');
+      await page.locator('.xterm-helper-textarea').focus();
+      await page.keyboard.press(await page.evaluate(() => /mac/i.test(navigator.platform)) ? 'Meta+f' : 'Control+f');
+      await search.fill('missing');
+      await page.getByText('No matches', { exact: true }).waitFor();
+      await search.fill('fail AUTH');
+      await page.getByText('1 of 1', { exact: true }).waitFor();
+      await page.locator('.xterm-decoration').first().waitFor();
+      await search.press('Escape');
+      await page.locator('.xterm-decoration').first().waitFor({ state: 'detached' });
+      expect(errors).toEqual([]);
+    } finally { await context.close(); }
+  });
+
+  it.each([320, 390])('fits the terminal grid inside its padded phone host at %ipx', async width => {
+    const context = await browser.newContext({ viewport: { width, height: 800 }, hasTouch: true, isMobile: true });
+    try {
+      const { drawer } = await preparePage(context, true);
+      await expect.poll(() => drawer.locator('.xterm-screen').evaluate(screen => {
+        const host = screen.closest('.xterm-container');
+        return screen.getBoundingClientRect().right <= host.getBoundingClientRect().right - parseFloat(getComputedStyle(host).paddingRight);
+      })).toBe(true);
+    } finally { await context.close(); }
+  });
+
   it.each([320, 390])('selects terminal output with a touch long press at %ipx', async width => {
     const context = await browser.newContext({ viewport: { width, height: 800 }, hasTouch: true, isMobile: true });
     try {

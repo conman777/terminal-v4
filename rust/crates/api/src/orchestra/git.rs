@@ -32,7 +32,15 @@ pub(crate) struct TaskWorktree {
 pub(crate) enum MergeOutcome {
     Merged,
     /// Git refused the merge; nothing was forced and the lead's branch is unchanged.
-    Refused(String),
+    Refused(Refusal),
+}
+
+/// Why a merge was refused, told twice: `detail` names the branch and folder for the lead, which
+/// may repair it, and `note` is the short plain reason the canvas shows the user.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Refusal {
+    pub detail: String,
+    pub note: String,
 }
 
 struct Output {
@@ -144,6 +152,27 @@ pub(crate) async fn create_worktree(
     })
 }
 
+/// The verifier must be looking at the current merged commit, with no edits of its own.
+/// Never run git add, commit or merge on a verification worktree.
+pub(super) async fn matches_for_review(
+    lead: &LeadRepository,
+    tree: &TaskWorktree,
+) -> Result<bool, String> {
+    let _guard = crate::workspace_git::lock_mutations().await;
+    let checkout = Path::new(&tree.path);
+    let branch = ["symbolic-ref", "--quiet", "--short", "HEAD"];
+    let head = ["rev-parse", "--verify", "HEAD"];
+    Ok(git_ok(&lead.root, &branch).await? == lead.branch
+        && git_ok(checkout, &branch).await? == tree.branch
+        && git_ok(
+            checkout,
+            &["status", "--porcelain", "--untracked-files=normal"],
+        )
+        .await?
+        .is_empty()
+        && git_ok(checkout, &head).await? == git_ok(&lead.root, &head).await?)
+}
+
 /// Commits what the worker left in its worktree, then merges its branch into the lead's branch.
 /// Any refusal is aborted and reported, never forced.
 pub(crate) async fn merge_worktree(
@@ -159,26 +188,31 @@ pub(crate) async fn merge_worktree(
         .success
     {
         if let Err(error) = git_ok(checkout, &["commit", "--no-verify", "-m", message]).await {
-            return Ok(MergeOutcome::Refused(format!(
-                "Its changes could not be committed in {}: {error}",
-                tree.path
-            )));
+            return Ok(MergeOutcome::Refused(Refusal {
+                detail: format!(
+                    "Its changes could not be committed in {}: {error}",
+                    tree.path
+                ),
+                note: "Git could not save its changes.".into(),
+            }));
         }
     }
     let current = git_ok(&lead.root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
         .await
         .unwrap_or_default();
     if current != lead.branch {
-        return Ok(MergeOutcome::Refused(format!(
-            "The lead's folder is now on {}, not {}. Branch {} was not merged.",
-            if current.is_empty() {
-                "no branch"
-            } else {
-                &current
-            },
-            lead.branch,
-            tree.branch
-        )));
+        let now = if current.is_empty() {
+            "no branch"
+        } else {
+            &current
+        };
+        return Ok(MergeOutcome::Refused(Refusal {
+            detail: format!(
+                "The lead's folder is now on {now}, not {}. Branch {} was not merged.",
+                lead.branch, tree.branch
+            ),
+            note: format!("The project folder is now on {now}, not {}.", lead.branch),
+        }));
     }
     if git(
         &lead.root,
@@ -223,25 +257,43 @@ pub(crate) async fn merge_worktree(
     }
     let files: Vec<_> = conflicted.lines().filter(|line| !line.is_empty()).collect();
     Ok(MergeOutcome::Refused(if files.is_empty() {
-        format!(
-            "Git could not merge branch {} into {}: {}",
-            tree.branch,
-            lead.branch,
-            if merge.stderr.is_empty() {
-                merge.stdout
-            } else {
-                merge.stderr
-            }
-        )
+        let reason = if merge.stderr.is_empty() {
+            merge.stdout
+        } else {
+            merge.stderr
+        };
+        Refusal {
+            detail: format!(
+                "Git could not merge branch {} into {}: {reason}",
+                tree.branch, lead.branch
+            ),
+            note: format!("Git could not add it: {reason}"),
+        }
     } else {
-        format!(
-            "Branch {} conflicts with {} in {}. The merge was undone; its work is still in {}.",
-            tree.branch,
-            lead.branch,
-            files.join(", "),
-            tree.path
-        )
+        let files = files.join(", ");
+        Refusal {
+            detail: format!(
+                "Branch {} conflicts with {} in {files}. The merge was undone; its work is still in {}.",
+                tree.branch, lead.branch, tree.path
+            ),
+            note: format!("It clashes with other changes in {files}."),
+        }
     }))
+}
+
+/// Whether everything in the task's worktree is already in the lead's branch, for example because
+/// the lead merged it itself. Anything uncommitted, or a branch that is gone, counts as not merged.
+pub(crate) async fn is_merged(lead: &LeadRepository, tree: &TaskWorktree) -> bool {
+    let clean = git_ok(Path::new(&tree.path), &["status", "--porcelain"])
+        .await
+        .is_ok_and(|status| status.is_empty());
+    clean
+        && git(
+            &lead.root,
+            &["merge-base", "--is-ancestor", &tree.branch, &lead.branch],
+        )
+        .await
+        .is_ok_and(|output| output.success)
 }
 
 pub(crate) async fn remove_worktree(data_dir: &Path, owner: &str, lead_cwd: &str, id: Uuid) {

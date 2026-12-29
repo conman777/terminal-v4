@@ -63,6 +63,7 @@ pub(crate) struct TeamPlan {
     pub reported: bool,
     /// The start message asked for a look-only run: agents read, nobody changes anything.
     pub look_only: bool,
+    pub auto_repair: bool,
 }
 
 /// What the `<orchestra-plan-edits>` block of a start message carries.
@@ -70,6 +71,7 @@ pub(crate) struct TeamPlan {
 struct PlanEdits {
     tasks: Option<Vec<PlanTask>>,
     look_only: bool,
+    auto_repair: bool,
 }
 
 fn clip(value: &Value, max: usize) -> String {
@@ -154,16 +156,6 @@ pub(crate) fn team_waves(parallel: &[bool]) -> Vec<Vec<usize>> {
     waves
 }
 
-/// Claude's Auto-edit refuses commands without asking, so team agents on Claude ask instead.
-pub(crate) fn team_access_mode(provider: &str, mode: Option<&str>) -> String {
-    let current = mode.unwrap_or("auto-edit");
-    if provider == "claude" && current == "auto-edit" {
-        "supervised".into()
-    } else {
-        current.into()
-    }
-}
-
 /// The hidden instructions block at the end of a message, when it has one.
 fn instructions_block(text: &str) -> Option<usize> {
     if !text.ends_with(BLOCK_CLOSE) {
@@ -196,6 +188,7 @@ fn split_plan_edits(text: &str) -> (&str, PlanEdits) {
         .map(|value| PlanEdits {
             tasks: Some(clean_tasks(&value["tasks"])).filter(|tasks| !tasks.is_empty()),
             look_only: value["lookOnly"] == true,
+            auto_repair: value["autoRepair"] == true,
         })
         .unwrap_or_default();
     (shown, edits)
@@ -359,6 +352,7 @@ pub(crate) fn started_plan(events: &[StructuredSessionEvent]) -> Result<TeamPlan
         instructions: start_text[block..].to_owned(),
         start_seq: messages[start].0,
         look_only: edits.look_only,
+        auto_repair: edits.auto_repair && !edits.look_only,
         reported: messages[start + 1..].iter().any(|(_, message)| {
             matches!(message, Message::User(text) if visible_text(text).starts_with(TEAM_RESULTS_PREFIX))
         }),

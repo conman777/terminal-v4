@@ -1,5 +1,6 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { githubCloneRepository } from '../utils/githubClone';
 import { apiFetch } from '../utils/api';
 import { NEW_TAB_AI_OPTIONS } from '../utils/aiProviders';
 import { savedConnectionBinding, savedConnectionOptions } from '../utils/savedConnectionAgents';
@@ -45,6 +46,7 @@ export function FolderBrowserModal({
   const [loadingConnections, setLoadingConnections] = useState(false);
   const [connectionsError, setConnectionsError] = useState('');
   const connectionRequestRef = useRef(null);
+  const breadcrumbsRef = useRef(null);
   const dialogRef = useRef(null);
   const launchedRef = useRef(false);
   const agentControlRef = useRef(null);
@@ -80,6 +82,8 @@ export function FolderBrowserModal({
   }, [agentMenuOpen]);
   const [loadingDefaults, setLoadingDefaults] = useState(false);
   const [loadingRecent, setLoadingRecent] = useState(false);
+  const [cloning, setCloning] = useState(false);
+  const [cloneError, setCloneError] = useState('');
   const [opening, setOpening] = useState(false);
   const [defaultsError, setDefaultsError] = useState('');
   const manualAgentPathRef = useRef(null);
@@ -154,6 +158,8 @@ export function FolderBrowserModal({
     dialogRef.current?.querySelector('input[aria-label="Search folders"]')?.focus({ preventScroll: true });
     requestedDirectoryRef.current = dirPath;
     const requestId = ++directoryRequestRef.current;
+    setCloning(false);
+    setCloneError('');
     setLoading(true);
     setQuery('');
     setError(null);
@@ -188,6 +194,7 @@ export function FolderBrowserModal({
       setSelectedAiOptionId(nextAiOptionId);
       setAgentSelection(terminalLaunch ? null : loadSavedAgentSelection(nextAiOptionId));
     }
+    return () => { directoryRequestRef.current += 1; };
   }, [isOpen, currentPath, loadDirectory, defaultAiOptionId, terminalLaunch]);
 
   useEffect(() => {
@@ -197,7 +204,8 @@ export function FolderBrowserModal({
       return undefined;
     }
     const controller = new AbortController();
-    const initialId = resolveInitialAiOptionId(resolvedAiOptions, defaultAiOptionId);
+    const options = resolvedOptionsRef.current;
+    const initialId = resolveInitialAiOptionId(options, defaultAiOptionId);
     setLoadingDefaults(true);
     setDefaultsError('');
     if (manualAgentPathRef.current !== path) {
@@ -206,7 +214,7 @@ export function FolderBrowserModal({
     }
     loadWorkspaceProfile(path, { signal: controller.signal }).then(profile => {
       if (controller.signal.aborted || manualAgentPathRef.current === path) return;
-      const defaults = resolveLaunchDefaults(profile, resolvedAiOptions);
+      const defaults = resolveLaunchDefaults(profile, options);
       if (defaults) {
         setSelectedAiOptionId(defaults.agentId);
         setAgentSelection(defaults.selection || loadSavedAgentSelection(defaults.agentId));
@@ -309,7 +317,36 @@ export function FolderBrowserModal({
     if (selectedAiOptionId !== 'cli') saveAgentSelection(selectedAiOptionId, selection);
   };
 
+  useLayoutEffect(() => {
+    const bar = breadcrumbsRef.current;
+    if (!isOpen || !bar) return;
+    const revealFolder = () => { bar.scrollLeft = bar.scrollWidth; };
+    revealFolder();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(revealFolder);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, [isOpen, path, parent]);
+
   if (!isOpen) return null;
+
+  const repository = githubCloneRepository(query);
+  async function cloneProject() {
+    if (!repository || !path || loading || error || cloning) return;
+    const id = ++directoryRequestRef.current;
+    setCloning(true);
+    setCloneError('');
+    try {
+      const response = await apiFetch('/api/workspace/git/clone', { method: 'POST', body: { path, repository } });
+      const result = await response.json();
+      if (!response.ok || !result.path) throw new Error(result.error || 'Could not clone this repository.');
+      if (id === directoryRequestRef.current) await loadDirectory(result.path);
+    } catch (failure) {
+      if (id === directoryRequestRef.current) setCloneError(failure.message || 'Could not clone this repository.');
+    } finally {
+      if (id === directoryRequestRef.current) setCloning(false);
+    }
+  }
 
   const normalizedQuery = query.trim().toLowerCase();
   const visibleFolders = normalizedQuery
@@ -340,7 +377,7 @@ export function FolderBrowserModal({
               type="button"
               className="pro-fb-back-btn"
               onClick={handleGoUp}
-              disabled={loading}
+              disabled={loading || cloning}
               aria-label="Go up"
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
@@ -349,13 +386,14 @@ export function FolderBrowserModal({
             </button>
           )}
 
-          <div className="pro-fb-breadcrumbs">
+          <div className="pro-fb-breadcrumbs" ref={breadcrumbsRef}>
             {breadcrumbs.map((crumb, i) => (
               <span key={i} className="pro-fb-breadcrumb-segment">
                 {i > 0 && <span className="pro-fb-breadcrumb-sep">/</span>}
                 <button
                   type="button"
                   className={`pro-fb-breadcrumb-btn${i === breadcrumbs.length - 1 ? ' active' : ''}`}
+                  disabled={cloning}
                   onClick={() => loadDirectory(crumb.path)}
                 >
                   {crumb.name}
@@ -375,18 +413,28 @@ export function FolderBrowserModal({
             <input
               type="text"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search folders..."
+              disabled={cloning}
+              onChange={(e) => { setCloneError(''); setQuery(e.target.value); }}
+              placeholder="Search or paste GitHub URL"
               aria-label="Search folders"
             />
-            {query && <button className="pro-fb-search-clear" type="button" aria-label="Clear folder search" title="Clear search" onClick={() => setQuery('')}>×</button>}
+            {query && !cloning && <button className="pro-fb-search-clear" type="button" aria-label="Clear folder search" title="Clear search" onClick={() => setQuery('')}>×</button>}
           </div>
 
           {/* Folder list */}
           <div className="pro-fb-list">
             {loading && <div role="status" className="pro-fb-loading">Loading...</div>}
             {error && <div className="pro-fb-error"><p role="alert">{error}</p><button type="button" className="btn-secondary" onClick={() => loadDirectory(requestedDirectoryRef.current)}>Retry loading folder</button></div>}
-            {!loading && !error && visibleFolders.length === 0 && (
+            {!loading && !error && repository && (
+              <div className="pro-fb-clone">
+                <span>Clone public GitHub repository into {path.replace(/[\\/]+$/, '')}/{repository.split('/')[1]}</span>
+                {cloneError && <span role="alert">{cloneError}</span>}
+                {cloning ? <span role="status">Cloning {repository}… Closing this window won’t stop the clone.</span> : (
+                  <button type="button" className="pro-fb-btn-select" onClick={cloneProject}>Clone {repository}</button>
+                )}
+              </div>
+            )}
+            {!loading && !error && !repository && visibleFolders.length === 0 && (
               <div className="pro-fb-empty">
                 <svg width="32" height="32" viewBox="0 0 24 24" fill="none" style={{ opacity: 0.4, marginBottom: 8 }}>
                   <path d="M3 7V17C3 18.1046 3.89543 19 5 19H19C20.1046 19 21 18.1046 21 17V9C21 7.89543 20.1046 7 19 7H12L10 5H5C3.89543 5 3 5.89543 3 7Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round"/>
@@ -431,7 +479,7 @@ export function FolderBrowserModal({
                       key={idx}
                       className="pro-fb-recent-chip"
                       onClick={() => handleRecentClick(recent)}
-                      disabled={loadingRecent || opening}
+                      disabled={cloning || loadingRecent || opening}
                       title={recent}
                     >
                       {shortName}
@@ -521,8 +569,8 @@ export function FolderBrowserModal({
             {path.split(/[/\\]/).pop() || path}
           </div>
           <div className="pro-fb-actions">
-            <button type="button" className="pro-fb-btn-cancel" onClick={onClose}>Cancel</button>
-            <button type="button" className="pro-fb-btn-select" onClick={handleSelect} disabled={loading || Boolean(error) || loadingDefaults || loadingRecent || opening || (showAgentSelector && selectedAiOptionId !== 'cli' && (agentSelection?.available === false || connectionBlocked))}>
+            <button type="button" className="pro-fb-btn-cancel" onClick={onClose}>{cloning ? 'Close' : 'Cancel'}</button>
+            <button type="button" className="pro-fb-btn-select" onClick={handleSelect} disabled={cloning || Boolean(repository) || loading || Boolean(error) || loadingDefaults || loadingRecent || opening || (showAgentSelector && selectedAiOptionId !== 'cli' && (agentSelection?.available === false || connectionBlocked))}>
               {opening ? 'Starting…' : terminalLaunch ? 'Open terminal' : showAgentSelector ? 'Start thread' : 'Open here'}
               <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
                 <path d="M2 7H12M8 3L12 7L8 11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>

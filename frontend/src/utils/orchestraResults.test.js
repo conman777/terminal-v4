@@ -252,8 +252,9 @@ describe('buildResultTiles', () => {
   });
 
   it('carries the merge note and a way to merge again when git refused', () => {
-    const [tile] = build([task(0)], [{ merge: 'notMerged', mergeNote: 'conflicts with main' }], { results: { 0: ready([file('a', 3, 0)]) } });
-    expect([tile.merge, tile.mergeNote, tile.canMerge]).toEqual(['notMerged', 'conflicts with main', true]);
+    const unmerged = task(0, { status: 'blocked', outcome: 'unmerged' });
+    const [tile] = build([unmerged], [{ merge: 'notMerged' }], { results: { 0: ready([file('a', 3, 0)]) } });
+    expect([tile.kind, tile.merge, tile.canMerge, tile.canRetry]).toEqual(['changes', 'notMerged', true, false]);
   });
 
   it('points at the worker thread and the diff only when they exist', () => {

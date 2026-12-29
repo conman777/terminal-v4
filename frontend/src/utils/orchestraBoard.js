@@ -19,18 +19,19 @@ export function runModeFlags(mode, tasks) {
 }
 
 export function taskCounts(tasks) {
-  const counts = { total: tasks.length, done: 0, working: 0, waiting: 0, blocked: 0, failed: 0 };
+  const counts = { total: tasks.length, done: 0, working: 0, waiting: 0, blocked: 0, unmerged: 0, skipped: 0, failed: 0 };
   for (const task of tasks) {
     if (task.status === 'done') counts.done += 1;
     else if (task.status === 'working') counts.working += 1;
-    else if (task.status === 'blocked') counts[task.outcome === 'failed' ? 'failed' : 'blocked'] += 1;
+    else if (task.status === 'blocked') counts[task.outcome || 'blocked'] += 1;
     else counts.waiting += 1;
   }
   return counts;
 }
 
-export function progressSummary({ total, done, working, waiting, blocked, failed }) {
-  return [`${done} of ${total} done`, working && `${working} working`, waiting && `${waiting} waiting`, blocked && `${blocked} blocked`, failed && `${failed} failed`]
+export function progressSummary({ total, done, working, waiting, blocked, unmerged, skipped, failed }) {
+  return [`${done} of ${total} done`, working && `${working} working`, waiting && `${waiting} waiting`, blocked && `${blocked} blocked`,
+    unmerged && `${unmerged} not merged`, skipped && `${skipped} skipped`, failed && `${failed} failed`]
     .filter(Boolean).join(' · ');
 }
 

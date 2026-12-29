@@ -1556,6 +1556,28 @@ describe('TerminalPane', () => {
     expect(structuredInterrupt).not.toHaveBeenCalled();
   });
 
+  it('appends a failed check investigation to the thread draft without sending it', async () => {
+    const id = 'ss-pr-watch';
+    gitStatusFetch.mockResolvedValue({ ok: true, json: async () => ({ branch: 'feat/watch', files: [] }) });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async url => Response.json(
+      String(url).includes('/api/workspace/git/pull-request?')
+        ? { repository: '/repo/current', availability: 'ok', pullRequest: {
+          number: 23, url: 'https://github.com/acme/project/pull/23', headSha: 'a'.repeat(40), state: 'OPEN', checks: { failed: 1 },
+        } } : {}
+    ));
+    render(<TerminalPane {...buildProps({
+      pane: { id: 'pane-1', sessionId: id },
+      sessions: [{ id, aiType: 'claude', cwd: '/repo/current', title: 'Chat', isActive: true }],
+    })} />);
+    const composer = screen.getByRole('textbox', { name: 'Command composer' });
+    fireEvent.change(composer, { target: { value: 'Keep this thought.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle thread details panel' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add to draft' }));
+    expect(composer.value).toMatch(/^Keep this thought\.\n\nInvestigate PR #23 .*1 check failed/);
+    expect(screen.queryByRole('complementary', { name: 'Thread details' })).toBeNull();
+    expect(structuredSendMessage).not.toHaveBeenCalled();
+  });
+
   it('opens thread details as a non-obscuring popover from the Branch/±diff trigger and opens a terminal drawer in the thread folder', async () => {
     createSession.mockReset().mockResolvedValue({ id: 'pty-drawer' });
     updateThreadMetadata.mockImplementation((_id, patch) => Promise.resolve({ ...patch }));
@@ -1690,6 +1712,7 @@ describe('TerminalPane', () => {
     const fetchedBeforeOpen = ideasFetch.mock.calls.length;
     fireEvent.click(ideas);
     const pad = await screen.findByRole('complementary', { name: 'Project ideas' });
+    expect(pad.parentElement).toBe(screen.getByRole('textbox', { name: 'Command composer' }).closest('.desktop-terminal-stack').parentElement);
     fireEvent.click(within(pad).getByRole('tab', { name: /Potential tasks/i }));
     fireEvent.click(await within(pad).findByRole('button', { name: 'Add 1 to composer' }));
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Command composer' }).value).toBe('Plan this idea:\n• Pin mobile composer'));

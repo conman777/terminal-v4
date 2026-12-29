@@ -701,3 +701,11 @@ unsuitable for WebContainer; use the ordinary proxy in that case. This is a
 conservative filename policy, not a guarantee that arbitrary source contains no
 secrets. Binary transport can expand JSON beyond the 64 MiB decoded response
 budget even below the 50 MiB raw-content limit; this produces an explicit error.
+
+### Optional GitHub CLI profiles for pull requests
+
+The default uses the server's existing GitHub CLI configuration. To offer a choice of identities, prepare a separate GitHub CLI configuration directory for each account on the server, outside any workspace. Sign in with the intended identity in each directory using `GH_CONFIG_DIR=/absolute/profile/path gh auth login`. Check each profile with `gh auth status` using the same directory.
+
+Set `TERMINAL_GITHUB_ACCOUNTS` on the server to a JSON object mapping each authorized V4 user ID to profile labels and absolute configuration directories, for example `{"user-id":{"work":"/srv/gh/work","personal":"/srv/gh/personal"}}`. Supply no tokens in this setting. Restart the server. Profiles require a hosts.yml file.
+
+In a thread's Git details, select **GitHub account**. The browser remembers the label for this V4 user, environment and folder. Pull request creation, status, checks, marking ready and merging use the selected profile. An unavailable saved profile requires choosing another. Ordinary Git pushes, agent commands and sidebar summaries continue using their usual credentials.

@@ -24,6 +24,15 @@ describe('OrchestraWorkerWatch', () => {
     await waitFor(() => expect(onReport).toHaveBeenLastCalledWith('worker', expect.objectContaining({ state: 'failed', reply: '' })));
   });
 
+  it('keeps a quiet worker working while the server says its task is running, and only then', async () => {
+    useStructuredSession.mockReturnValue({ messages: [{ role: 'user', content: 'Build it' }], currentToolCalls: [], isStreaming: false, approve, reviewApproval });
+    const onReport = vi.fn();
+    const { rerender } = render(<OrchestraWorkerWatch worker={{ sessionId: 'worker', status: 'idle', taskRunning: true }} onReport={onReport} onApprover={vi.fn()} />);
+    await waitFor(() => expect(onReport).toHaveBeenLastCalledWith('worker', expect.objectContaining({ state: 'working', activity: 'Working…' })));
+    rerender(<OrchestraWorkerWatch worker={{ sessionId: 'worker', status: 'idle', taskRunning: false }} onReport={onReport} onApprover={vi.fn()} />);
+    await waitFor(() => expect(onReport).toHaveBeenLastCalledWith('worker', expect.objectContaining({ state: 'failed' })));
+  });
+
   it('forwards question answers and routes uncertain decisions to review', async () => {
     const pendingApproval = { approvalId: 'question', toolName: 'ask_user' };
     useStructuredSession.mockReturnValue({ messages: [], currentToolCalls: [], pendingApproval, isStreaming: false, approve, reviewApproval });

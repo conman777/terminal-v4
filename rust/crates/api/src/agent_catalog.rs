@@ -1167,7 +1167,17 @@ mod tests {
             ]
             .contains(&agent["id"].as_str().unwrap_or_default())));
     }
-    const BUILTIN_IDS: [&str; 6] = ["codex", "claude", "gemini", "agy", "opencode", "grok"];
+    const BUILTIN_IDS: [&str; 9] = [
+        "codex",
+        "claude",
+        "gemini",
+        "agy",
+        "opencode",
+        "grok",
+        "copilot-cli",
+        "kiro-cli",
+        "pi-cli",
+    ];
     const PROVIDER_FIELDS: [&str; 15] = [
         "authenticated",
         "available",
@@ -1350,23 +1360,37 @@ mod tests {
             assert_eq!(fields, PROVIDER_FIELDS, "{}", provider["id"]);
             assert_eq!(provider["kind"], "cli");
             assert_eq!(provider["custom"], false);
-            assert_eq!(provider["structured"], true);
+            assert_eq!(
+                provider["structured"],
+                !provider["id"].as_str().unwrap().ends_with("-cli")
+            );
             assert_eq!(
                 provider["enabled"], provider["installed"],
                 "default follows install state"
             );
-            assert_eq!(provider["command"], provider["id"]);
+            let command = match provider["id"].as_str().unwrap() {
+                "copilot-cli" => "copilot",
+                "pi-cli" => "pi",
+                id => id,
+            };
+            assert_eq!(provider["command"], command);
             let status = provider["status"].as_str().unwrap();
             assert!(["ready", "not-installed"].contains(&status), "{status}");
             assert_eq!(provider["available"], status == "ready");
         }
-        for (provider, suffix) in
-            listed
-                .iter()
-                .zip([" login", " auth login", "", "", " auth login", " login"])
-        {
-            let id = provider["id"].as_str().unwrap();
-            let executable = provider["launchCommand"].as_str().unwrap_or(id);
+        for (provider, suffix) in listed.iter().zip([
+            " login",
+            " auth login",
+            "",
+            "",
+            " auth login",
+            " login",
+            " login",
+            " login",
+            "",
+        ]) {
+            let command = provider["command"].as_str().unwrap();
+            let executable = provider["launchCommand"].as_str().unwrap_or(command);
             assert_eq!(provider["loginCommand"], format!("{executable}{suffix}"));
         }
         let labels: Vec<_> = listed
@@ -1381,8 +1405,41 @@ mod tests {
                 "Gemini CLI",
                 "Antigravity",
                 "OpenCode",
-                "Grok CLI"
+                "Grok CLI",
+                "GitHub Copilot CLI",
+                "Kiro CLI",
+                "Pi"
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_existing_custom_cli_shadows_a_new_preset_until_the_owner_removes_it() {
+        let state = state();
+        state.lock_db().unwrap().execute(
+            "INSERT INTO user_cli_providers(user_id, provider_id, enabled, custom, label, command, updated_at) VALUES ('owner','pi-cli',1,1,'Custom Pi','custom-pi','now')",
+            [],
+        ).unwrap();
+        let app = router(state);
+        let before = providers(&app, "owner").await;
+        let same_id = before
+            .iter()
+            .filter(|p| p["id"] == "pi-cli")
+            .collect::<Vec<_>>();
+        assert_eq!(same_id.len(), 1);
+        assert_eq!(same_id[0]["command"], "custom-pi");
+        let (_, saved) = put_provider(&app, "owner", "pi-cli", r#"{"command":"another-pi"}"#).await;
+        assert_eq!(saved["provider"]["command"], "another-pi");
+        assert_eq!(
+            delete_provider(&app, "owner", "pi-cli").await,
+            StatusCode::NO_CONTENT
+        );
+        let restored = catalog_entry(&app, "owner", "pi-cli").await.unwrap();
+        assert_eq!(restored["command"], "pi");
+        assert_eq!(restored["capabilities"]["structured"], false);
+        assert_eq!(
+            delete_provider(&app, "owner", "pi-cli").await,
+            StatusCode::BAD_REQUEST
         );
     }
 
@@ -1490,7 +1547,7 @@ mod tests {
             ((a, _), (b, _)) => panic!("Expected a creation and a conflict, got {a} and {b}"),
         };
         let listed = providers(&app, "owner").await;
-        assert_eq!(listed[6], saved);
+        assert_eq!(listed[BUILTIN_IDS.len()], saved);
         assert_eq!(
             put_provider(&app, "other", "my-agent", create).await.0,
             StatusCode::OK
@@ -1543,8 +1600,8 @@ mod tests {
         assert_eq!(provider["launchArgs"], "--fast");
 
         let listed = providers(&app, "owner").await;
-        assert_eq!(listed.len(), 7);
-        assert_eq!(listed[6]["id"], "my-agent");
+        assert_eq!(listed.len(), BUILTIN_IDS.len() + 1);
+        assert_eq!(listed[BUILTIN_IDS.len()]["id"], "my-agent");
         assert!(providers(&app, "other")
             .await
             .iter()
@@ -1605,7 +1662,7 @@ mod tests {
             delete_provider(&app, "owner", "my-agent").await,
             StatusCode::NOT_FOUND
         );
-        assert_eq!(providers(&app, "owner").await.len(), 6);
+        assert_eq!(providers(&app, "owner").await.len(), BUILTIN_IDS.len());
     }
 
     #[tokio::test]
@@ -1677,7 +1734,7 @@ mod tests {
             let (status, _) = put_provider(&app, "owner", id, &body).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{id}");
         }
-        assert_eq!(providers(&app, "owner").await.len(), 6);
+        assert_eq!(providers(&app, "owner").await.len(), BUILTIN_IDS.len());
         assert_eq!(
             delete_provider(&app, "owner", "grok").await,
             StatusCode::BAD_REQUEST
@@ -1735,12 +1792,12 @@ mod tests {
         assert_eq!(
             agents
                 .iter()
-                .take(6)
+                .take(BUILTIN_IDS.len())
                 .map(|agent| agent["id"].as_str().unwrap())
                 .collect::<Vec<_>>(),
             BUILTIN_IDS
         );
-        for agent in agents.iter().take(6) {
+        for agent in agents.iter().take(BUILTIN_IDS.len()) {
             assert_eq!(agent["kind"], "cli", "{}", agent["id"]);
             assert_eq!(agent["custom"], false);
             for field in [
@@ -1764,7 +1821,7 @@ mod tests {
         }
         let capabilities: Vec<_> = agents
             .iter()
-            .take(6)
+            .take(BUILTIN_IDS.len())
             .map(|agent| {
                 (
                     agent["capabilities"]["structured"].clone(),
@@ -1781,11 +1838,14 @@ mod tests {
                 (json!(true), json!(false)),
                 (json!(true), json!(false)),
                 (json!(true), json!(false)),
+                (json!(false), json!(false)),
+                (json!(false), json!(false)),
+                (json!(false), json!(false)),
             ]
         );
         let reasoning: Vec<_> = agents
             .iter()
-            .take(6)
+            .take(BUILTIN_IDS.len())
             .map(|agent| agent["reasoningLevels"].clone())
             .collect();
         assert_eq!(
@@ -1797,6 +1857,9 @@ mod tests {
                 json!(["low", "medium", "high", "xhigh", "max"]),
                 json!([]),
                 json!(["low", "medium", "high"]),
+                json!([]),
+                json!([]),
+                json!([]),
             ]
         );
         let models: Vec<_> = agents

@@ -279,7 +279,7 @@ describe('Project tools beside the conversation', () => {
         null,
         [['Changes', 'false'], ['Files', 'false'], ['Project', 'true']],
         'History',
-        ['Memory', 'Tasks', 'History', 'Share'],
+        ['Memory', 'Tasks & schedules', 'History', 'Share'],
         null,
       ]);
     } finally { unregister(); }

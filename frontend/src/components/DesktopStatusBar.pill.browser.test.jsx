@@ -12,6 +12,8 @@ beforeAll(async () => {
     import './src/WorkspaceUI.css';
     import './src/ProUI.css';
     import './src/WorkspaceShell.css';
+    import './src/components/TerminalPane.css';
+    import './src/components/OrchestraIdeasPanel.css';
     import { AutocorrectProvider } from './src/contexts/AutocorrectContext';
     import { DesktopStatusBar } from './src/components/DesktopStatusBar';
     import { ModelSettingsPopover } from './src/components/ModelSettingsPopover';
@@ -19,8 +21,16 @@ beforeAll(async () => {
     const model = <ModelSettingsPopover composerTrigger modelLabel="GPT-6.2-Sol" value={{ reasoning: 'medium' }} reasoningLevels={['low', 'medium', 'high', 'xhigh']} />;
     createRoot(document.getElementById('root')).render(<AutocorrectProvider>
       <main className={phone ? 'mobile-shell mobile-ui mobile-shell-parity mobile-shell-codex' : 'environment-shell'} style={{ height: '100dvh', display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' }}>
-        <DesktopStatusBar sessionId="s" compactConversation={!phone} compactInputOptions={phone} composerValue="Hello" onComposerChange={() => {}} onComposerSubmit={() => {}}
-          showTopRow={false} showMicButtons={false} showAiSelector={false} composerPrimaryAction={model} />
+        {location.search.includes('terminal') ? <div className="terminal-pane-ui" style={{display:'flex', height:'100%'}}>
+          <div className="pane-content"><div className="terminal-with-status">
+            <div className="desktop-terminal-stack"><div style={{flex:1}} />
+              <DesktopStatusBar sessionId="term" composerValue="Hello" onComposerChange={() => {}} onComposerSubmit={() => {}}
+                showTopRow={false} showMicButtons={false} showAiSelector={false} composerSubmitLabel="Send to terminal" />
+            </div>
+            <aside className="orc-ideas-panel">Ideas</aside>
+          </div></div>
+        </div> : <DesktopStatusBar sessionId="s" compactConversation={!phone} compactInputOptions={phone} composerValue="Hello" onComposerChange={() => {}} onComposerSubmit={() => {}}
+          showTopRow={false} showMicButtons={false} showAiSelector={false} composerPrimaryAction={model} />}
       </main></AutocorrectProvider>);
   `;
   const output = execFileSync(process.execPath, ['-e', `require('esbuild').build({stdin:{contents:process.argv[1],resolveDir:process.cwd(),loader:'jsx'},bundle:true,write:false,outdir:'out',format:'iife',jsx:'automatic',loader:{'.css':'css','.svg':'dataurl','.png':'dataurl','.woff2':'dataurl','.woff':'dataurl','.ttf':'dataurl'},define:{'import.meta.env.VITE_API_URL':'""','import.meta.env.DEV':'false','import.meta.env.MODE':'"test"','import.meta.env.BASE_URL':'"/"','import.meta.env.PROD':'true'},logLevel:'error'}).then(r=>process.stdout.write(JSON.stringify(r.outputFiles.map(f=>({path:f.path,text:f.text})))))`, fixture], { cwd: process.cwd(), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
@@ -43,6 +53,26 @@ afterAll(async () => {
 });
 
 describe('pill and dock composer layout', () => {
+  it('keeps the terminal attachment control icon-only with an accessible label', async () => {
+    const page = await browser.newPage({ viewport: { width: 900, height: 760 } });
+    try {
+      await page.goto(origin + '?terminal');
+      const attach = page.getByRole('button', { name: 'Add image' });
+      await attach.waitFor();
+      expect(await attach.innerText()).toBe('');
+      expect(await attach.locator('svg').isVisible()).toBe(true);
+      for (const width of [900, 560]) {
+        await page.setViewportSize({ width, height: 760 });
+        const panel = await page.locator('.orc-ideas-panel').boundingBox();
+        const send = page.getByRole('button', { name: 'Send to terminal' });
+        await send.click({ trial: true, timeout: 2000 });
+        const box = await send.boundingBox();
+        if (width === 900) expect(box.x + box.width).toBeLessThanOrEqual(panel.x);
+        else expect(box.y).toBeGreaterThanOrEqual(panel.y + panel.height);
+      }
+    } finally { await page.close(); }
+  });
+
   it('sits the effort bars on the model name baseline with the tallest bar as tall as a lowercase l', async () => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 700 } });
     try {
@@ -78,4 +108,26 @@ describe('pill and dock composer layout', () => {
       expect(layout).toEqual({ left: 16, right: 16, overflow: false, targets: [44, 44, 44] });
     } finally { await context.close(); }
   });
+});
+
+it('keeps pasted credentials out of the phone draft and masks the review input', async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    await page.goto(origin + '?phone');
+    const input = page.getByLabel('Command composer');
+    await input.focus();
+    const blocked = await input.evaluate(node => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/plain', 'sk-proj-' + 'x'.repeat(30));
+      return !node.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    });
+    expect(blocked).toBe(true);
+    const dialog = page.getByRole('dialog', { name: 'Review possible secrets' });
+    await dialog.waitFor({ timeout: 3000 });
+    expect(await dialog.getByLabel('Secret value 1').getAttribute('type')).toBe('password');
+    expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden', timeout: 3000 });
+    expect(await input.inputValue()).toBe('Hello');
+  } finally { await page.close(); }
 });

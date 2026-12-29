@@ -14,6 +14,15 @@ the panel preserves the conversation draft and reopening it restores the
 thread's terminal. The server chooser, thread search, global preferences and
 process/browser settings live in the navigation drawer. Desktop keeps project
 and thread navigation in the sidebar, including saved conversation search.
+
+On desktop, choose **Pinned groups…** in a thread's actions menu to create a
+group or add and remove shortcuts across projects. These groups stay at the top
+of the unfiltered Active list. Removing the final shortcut removes its group
+and leaves the conversations intact. Groups are saved in the current browser
+for this account and environment. For structured conversations, **Open in new
+window** launches a separate browser window at the conversation link. This
+shares the original conversation and requires the browser to allow popups.
+
 On phones, use the thread's More menu to pin or unpin it; pinned threads appear
 first within their project in the drawer. The same menu can archive or restore
 the open thread. Archived active threads can also be restored from the drawer;
@@ -178,6 +187,14 @@ all supporting-file behavior are not reproduced by text import.
 
 ## Git review and isolated workspaces
 
+Under **Git & worktrees > Links** (desktop inspector **Changes > Links**), paste
+a GitLab.com merge request or Linear issue URL to associate it with the active
+thread. Links stay in browser storage for this account, machine and project.
+V4 discards query parameters, fragments and Linear title slugs. Open the thread
+from this list or choose **Add to draft** to insert a label and URL for review.
+Unlinking removes the local association. V4 does not fetch issue contents,
+synchronize status or change either service. Self-hosted GitLab is unsupported.
+
 **Tools > Git & worktrees** reviews staged, unstaged/new-file, branch/base, and
 checkpoint changes. Text is escaped; binary changes and truncated previews are
 identified. Create a managed worktree from a selected Git ref, then start a
@@ -287,6 +304,12 @@ context; native tools, approvals, runtime state, and conversation position are n
 transferred. Native history is an operator-owned host resource; app-account
 ownership applies to imported copies.
 
+New Claude imports show available token counts for the last visible imported
+reply. A percentage appears only when the source reports both context size and
+window. **Compact handoff** shortens an unedited long prompt locally by keeping
+the newest text. **Restore handoff** brings the original draft back before
+editing. Neither action sends text to a model or changes the source conversation.
+
 ## Storage, APIs, and limits
 
 Profiles use hashed authenticated-user and canonical-directory keys below
@@ -384,6 +407,7 @@ The workspace follows T3 Code's layout and palette: near-black canvas (#0a0a0a),
 
 - The details card docks beside the conversation at 1280px and wider; on narrower windows its toggle opens it over the content. With split panes only the active pane shows it.
 - Rows: machine, Open in Files, Open in <editor>, project scripts (run in their own terminal), branch, Changes, Commit/push/PR, and the branch's pull request with check counts and review.
+- In desktop thread details, **Watch** checks the open pull request once per minute while the panel and page are visible. It refreshes when the page returns and announces check and review status changes. Closing the panel, changing account or environment, or replacing or closing the pull request ends the watch. If checks fail, a reviewer requests changes or a conflict appears, **Add to draft** appends an investigation request to the writable conversation's existing draft. Review it before sending. Watching alone never starts an agent, sends a message or changes GitHub.
 - Diffs (turn changes and Git review) show line numbers, stacked or side-by-side layouts, and *+* line comments that are added to the draft as notes for the agent.
 - The terminal drawer can hold several terminals per thread.
 - Schedules can run on an interval or at a time on chosen weekdays.

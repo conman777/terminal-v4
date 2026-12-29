@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { apiDelete, apiGet, apiPut } from '../utils/api';
-import { normalizeLaunchArgs } from '../utils/aiProviders';
+import { apiKeyLabel, normalizeLaunchArgs } from '../utils/aiProviders';
 import { notifyCatalogUpdated } from '../utils/catalogEvents';
 import { getActiveEnvironment, getEnvironmentSignal, subscribeEnvironment } from '../utils/remoteEnvironments';
 import { MountOnFirstOpen } from './MountOnFirstOpen';
@@ -107,6 +107,8 @@ function HomeCliAgentsTab({ onDirtyChange, onLaunchProviderTerminal }) {
 }
 
 function CliAgentsTab({ environmentSignal, onDirtyChange, onLaunchProviderTerminal }) {
+  const [copilotSession, setCopilotSession] = useState('default');
+  const [copilotModel, setCopilotModel] = useState('');
   const [providers, setProviders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -264,18 +266,43 @@ function CliAgentsTab({ environmentSignal, onDirtyChange, onLaunchProviderTermin
           const status = providerStatus(provider);
           const enabled = provider.enabled !== false;
           const installed = status !== 'not-installed';
+          const copilot = provider.id === 'copilot-cli' && !provider.custom;
+          const configurable = copilot && !normalizeLaunchArgs(provider.launchArgs).length;
+          const invalidModel = configurable && copilotSession === 'model' && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(copilotModel);
+          const sessionProvider = configurable && copilotSession !== 'default'
+            ? { ...provider, launchArgs: [copilotSession === 'resume' ? '--resume' : `--model=${copilotSession === 'auto' ? 'auto' : copilotModel}`] }
+            : provider;
           const busy = busyId === provider.id;
           return (
             <li key={provider.id} className="providers-card" data-provider={provider.id}>
               <div className="providers-card-main">
                 <div className="providers-card-title">
                   <strong>{provider.label}</strong>
-                  <span className={`providers-pill providers-pill-${status}`}>{STATUS_LABELS[status]}</span>
+                  <span className={`providers-pill providers-pill-${status}`}>{copilot && status === 'ready' && provider.authenticated == null ? 'Installed' : STATUS_LABELS[status]}</span>
                   <span className="providers-badge">{provider.structured ? 'Structured + Terminal' : 'Terminal'}</span>
                   {provider.custom && <span className="providers-badge">Custom</span>}
                 </div>
                 <code className="providers-card-command">{provider.command}</code>
-                {provider.help && status !== 'ready' && <small>{provider.help}</small>}
+                {copilot && installed && <>
+                  <small>Use your GitHub account with Copilot access. Sign in, then open a terminal. In Copilot, use /user show to check the account, /model to choose a model and /usage for session totals.</small>
+                  {configurable ? <div className="providers-form-field">
+                    <label htmlFor={`${formId}-copilot-session`}>Copilot session</label>
+                    <select id={`${formId}-copilot-session`} value={copilotSession} onChange={event => setCopilotSession(event.target.value)}>
+                      <option value="default">CLI default</option>
+                      <option value="auto">Auto-select model</option>
+                      <option value="model">Use model ID</option>
+                      <option value="resume">Resume from session list</option>
+                    </select>
+                    {copilotSession === 'model' && <>
+                      <label htmlFor={`${formId}-copilot-model`}>Copilot model ID</label>
+                      <input id={`${formId}-copilot-model`} value={copilotModel} onChange={event => setCopilotModel(event.target.value)}
+                        autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={100} aria-invalid={invalidModel} />
+                      {invalidModel && <small>Enter a model ID from /model using letters, digits, dots, underscores or hyphens.</small>}
+                    </>}
+                  </div> : <small>Using configured launch arguments. Change models inside Copilot with /model.</small>}
+                </>}
+                {copilot && !installed && <small>Install GitHub Copilot CLI on the home computer and refresh this list.</small>}
+                {!copilot && provider.help && (status !== 'ready' || (!provider.structured && !provider.custom)) && <small>{provider.help}</small>}
               </div>
               <div className="providers-card-actions">
                 <button
@@ -291,8 +318,8 @@ function CliAgentsTab({ environmentSignal, onDirtyChange, onLaunchProviderTermin
                 </button>
                 <button type="button" className="btn-secondary btn-small" disabled={!installed || !onLaunchProviderTerminal}
                   aria-label={`Sign in to ${provider.label}`} onClick={() => launch(provider, 'login')}>Sign in</button>
-                <button type="button" className="btn-secondary btn-small" disabled={!enabled || !installed || !onLaunchProviderTerminal}
-                  aria-label={`Open ${provider.label} terminal`} onClick={() => launch(provider, 'run')}>Open terminal</button>
+                <button type="button" className="btn-secondary btn-small" disabled={!enabled || !installed || !onLaunchProviderTerminal || invalidModel}
+                  aria-label={`Open ${provider.label} terminal`} onClick={() => launch(sessionProvider, 'run')}>Open terminal</button>
                 {provider.custom && (
                   <button type="button" className="btn-secondary btn-small providers-remove" disabled={Boolean(busyId)}
                     aria-label={`Remove ${provider.label}`} onClick={() => remove(provider)}>Remove</button>
@@ -388,11 +415,11 @@ function ApiKeysTab({ onDirtyChange }) {
       await apiPut(`/api/agent/auth/${encodeURIComponent(provider.id)}/api-key`, { apiKey: value });
       if (!mounted.current) return;
       setValues(previous => ({ ...previous, [provider.id]: '' }));
-      setNotice(`${provider.label} API key saved.`);
+      setNotice(`${apiKeyLabel(provider.label)} saved.`);
       notifyCatalogUpdated();
       await load();
     } catch (failure) {
-      if (mounted.current) setActionError(errorMessage(failure, `Unable to save ${provider.label} API key`));
+      if (mounted.current) setActionError(errorMessage(failure, `Unable to save ${apiKeyLabel(provider.label)}`));
     } finally {
       if (mounted.current) setBusyId(null);
     }
@@ -406,11 +433,11 @@ function ApiKeysTab({ onDirtyChange }) {
     try {
       await apiDelete(`/api/agent/auth/${encodeURIComponent(provider.id)}/api-key`);
       if (!mounted.current) return;
-      setNotice(`${provider.label} API key removed.`);
+      setNotice(`${apiKeyLabel(provider.label)} removed.`);
       notifyCatalogUpdated();
       await load();
     } catch (failure) {
-      if (mounted.current) setActionError(errorMessage(failure, `Unable to remove ${provider.label} API key`));
+      if (mounted.current) setActionError(errorMessage(failure, `Unable to remove ${apiKeyLabel(provider.label)}`));
     } finally {
       if (mounted.current) setBusyId(null);
     }
@@ -449,17 +476,17 @@ function ApiKeysTab({ onDirtyChange }) {
               <input
                 type="password"
                 autoComplete="off"
-                aria-label={`${provider.label} API key`}
+                aria-label={apiKeyLabel(provider.label)}
                 placeholder={provider.configured ? 'Paste a new key to replace' : 'Paste API key'}
                 value={values[provider.id] || ''}
                 disabled={Boolean(busyId)}
                 onChange={event => setValues(previous => ({ ...previous, [provider.id]: event.target.value }))}
               />
               <button type="button" className="btn-primary btn-small" disabled={Boolean(busyId) || !values[provider.id]?.trim()}
-                aria-label={`Save ${provider.label} API key`} onClick={() => save(provider)}>{busyId === provider.id ? 'Saving…' : 'Save'}</button>
+                aria-label={`Save ${apiKeyLabel(provider.label)}`} onClick={() => save(provider)}>{busyId === provider.id ? 'Saving…' : 'Save'}</button>
               {provider.configured && (
                 <button type="button" className="btn-secondary btn-small" disabled={Boolean(busyId)}
-                  aria-label={`Remove ${provider.label} API key`} onClick={() => remove(provider)}>Remove</button>
+                  aria-label={`Remove ${apiKeyLabel(provider.label)}`} onClick={() => remove(provider)}>Remove</button>
               )}
             </div>
           </li>

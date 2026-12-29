@@ -11,9 +11,12 @@ import { buildResultTiles, canRetryTask, mergedTotals } from '../utils/orchestra
 import { useConversationScroll } from '../hooks/useConversationScroll';
 import { useOpenAtPlan } from '../hooks/useOpenAtPlan';
 import { useThreadLinkCopy } from '../hooks/useThreadLinkCopy';
-import { EIGHT_BUILDERS_API_LEVEL, LOOK_ONLY_API_LEVEL, useServerSupports } from '../utils/serverCapabilities';
+import { getActiveEnvironment } from '../utils/remoteEnvironments';
+import { OrchestraProjectMap } from './OrchestraProjectMap';
+import { EIGHT_BUILDERS_API_LEVEL, LOOK_ONLY_API_LEVEL, ORCHESTRA_REVISIONS_API_LEVEL, useServerSupports } from '../utils/serverCapabilities';
 import { AgentQuestionCard } from './AgentQuestionCard';
 import { OrchestraResultsWall } from './OrchestraResultsWall';
+import { TEST_PLAN_PREFIX } from '../utils/orchestraTeam';
 import { teamModelOptions } from './OrchestraTeamPicker';
 import { PrivateOutputReview } from './PrivateOutputReview';
 import { UncertainApprovalReview } from './UncertainApprovalReview';
@@ -197,7 +200,7 @@ function LookOnlyToggle({ on, onChange, disabled }) {
   );
 }
 
-function PlanActions({ onSend, startText = PLAN_ACCEPTED_TEXT, buildStart = () => ({ text: startText }), runMode = null, lookOnly = null, modelsRow = null, notice = '' }) {
+function PlanActions({ onSend, startText = PLAN_ACCEPTED_TEXT, buildStart = () => ({ text: startText }), runMode = null, lookOnly = null, autoRepair = null, modelsRow = null, notice = '' }) {
   const [changing, setChanging] = useState(false);
   const [change, setChange] = useState('');
   const { send, sending, error, setError } = useCardSend(onSend);
@@ -221,10 +224,13 @@ function PlanActions({ onSend, startText = PLAN_ACCEPTED_TEXT, buildStart = () =
           : <><button type="button" className="orc-btn is-primary" disabled={sending} onClick={start}>Start</button>
             <button type="button" className="orc-btn" disabled={sending} onClick={() => setChanging(true)}>Change plan</button>
             {runMode && <RunModeControl {...runMode} disabled={sending} />}
-            {lookOnly && <LookOnlyToggle {...lookOnly} disabled={sending} />}</>}
+            {lookOnly && <LookOnlyToggle {...lookOnly} disabled={sending} />}
+            {autoRepair && <button type="button" role="switch" aria-checked={autoRepair.on} aria-describedby="orc-repair-hint" className="orc-look-only" disabled={sending}
+              onClick={() => autoRepair.onChange(!autoRepair.on)}><span className="orc-look-only-box" aria-hidden="true" />Auto repair</button>}</>}
         {error && <span className="orc-error" role="alert">{error}</span>}
       </div>
       {!changing && lookOnly && <p className="orc-hint" id="orc-look-only-hint">{LOOK_ONLY_HINT}</p>}
+      {!changing && autoRepair && <p className="orc-hint" id="orc-repair-hint">If the reviewer finds a failed check, Auto repair retries one task and checks it again.</p>}
       {!changing && modelsRow}
       {!changing && notice && <p className="orc-hint" role="status">{notice}</p>}
       {!changing && !lookOnly?.on && runMode?.sharedFolder && <p className="orc-hint">This folder is not a Git project, so tasks run one at a time whichever mode you pick.</p>}
@@ -373,6 +379,7 @@ function taskState(task) {
   if (task.status === 'done') return { text: '✓ Done', tone: 'done' };
   if (task.status === 'working') return { text: 'Working', tone: 'working' };
   if (task.status === 'blocked') {
+    if (task.outcome === 'unmerged') return { text: 'Not merged', tone: 'blocked' };
     if (task.outcome === 'failed') return { text: 'Failed', tone: 'failed' };
     return { text: task.outcome === 'skipped' ? 'Skipped' : 'Needs you', tone: 'blocked' };
   }
@@ -390,6 +397,14 @@ function detailSteps(task) {
   if (task.log && task.note && task.note !== steps.at(-1)?.text) steps.push({ text: task.status === 'working' && !task.note.endsWith('…') ? `${task.note}…` : task.note, now: true });
   else if (steps.length) steps.at(-1).now = true;
   return steps;
+}
+
+// Folders and branches that hold work which is not in the project.
+function KeptWork({ label, items }) {
+  return <>
+    <h4 className="orc-detail-label">{label}</h4>
+    <ul className="orc-leftovers">{items.map(item => <li key={item.path}><code className="orc-code">{item.path}</code><span className="orc-leftover-branch">branch <code className="orc-code">{item.branch}</code></span></li>)}</ul>
+  </>;
 }
 
 // One task opened: who runs it, what it was asked, what it is doing, and its result or error. Docked
@@ -411,18 +426,16 @@ function TaskDetail({ task, look, agent, role, extra, onClose }) {
       </div>
       <h3 className="orc-detail-title">Task {number} · {task.title}</h3>
       {task.brief && <><h4 className="orc-detail-label">What it was asked</h4><p className="orc-brief">{task.brief}</p></>}
-      <h4 className="orc-detail-label">What it&rsquo;s doing</h4>
+      {(steps.length > 0 || !task.reply) && <h4 className="orc-detail-label">What it&rsquo;s doing</h4>}
       {steps.length
         ? <ol className="orc-activity-list orc-steps">{steps.map((step, index) => <li key={index} className={step.now ? 'is-now' : undefined} aria-current={step.now ? 'step' : undefined}>{step.text}</li>)}</ol>
-        : <p className="orc-brief">Nothing yet. Your next message goes to this task.</p>}
+        : !task.reply && <p className="orc-brief">Nothing yet.</p>}
       {task.error ? <><h4 className="orc-detail-label">Error</h4><div className="orc-result" tabIndex={0} data-conversation-scroll-region>{task.error}</div></>
         : task.reply ? <><h4 className="orc-detail-label">Result</h4><div className="orc-reply orc-detail-result" tabIndex={0} data-conversation-scroll-region><LightweightMarkdown content={task.reply} /></div></>
           : null}
       {extra.controls?.({ detail: true })}
-      {extra.leftovers?.length > 0 && <>
-        <h4 className="orc-detail-label">Left from an earlier attempt</h4>
-        <ul className="orc-leftovers">{extra.leftovers.map(item => <li key={item.id}><code className="orc-code">{item.path}</code><span className="orc-leftover-branch">branch <code className="orc-code">{item.branch}</code></span></li>)}</ul>
-      </>}
+      {extra.unmerged?.path && <KeptWork label="Where its work is kept" items={[extra.unmerged]} />}
+      {extra.leftovers?.length > 0 && <KeptWork label="Left from an earlier attempt" items={extra.leftovers} />}
     </div>
   );
   if (!docked) return body;
@@ -435,7 +448,8 @@ function TreeTask({ task, current, live, finished, selected, onSelect, renderInl
   const look = modelAppearance(member || { model: leadModel });
   const state = taskState(task);
   const name = agent || leadModel || 'Orchestra';
-  const segments = taskSegments({ status: task.status, completed: Math.max(task.activity?.length || 0, task.steps || 0), live: blinking });
+  const stateLabel = task.outcome === 'unmerged' ? state.text : TASK_STATE_LABELS[task.status];
+  const segments = taskSegments({ status: task.outcome === 'unmerged' ? 'done' : task.status, completed: Math.max(task.activity?.length || 0, task.steps || 0), live: blinking });
   return (
     <div className="orc-tree-cell">
       <div className={`orc-node orc-tree-task is-${task.status}${finished ? ' is-settled' : ''}${proposed ? ' is-proposed' : ''}${current ? ' is-current' : ''}${selected ? ' is-selected' : ''}`}
@@ -448,12 +462,12 @@ function TreeTask({ task, current, live, finished, selected, onSelect, renderInl
             {(!modelMenu || member?.role === 'reviewer') && <span className="orc-task-role">{member ? ROLE_LABEL[member.role] || 'Builder' : 'Lead'}</span>}
           </div>
           {moreMenu || (statusMenu
-            ? <span className="orc-head-end"><span className={`orc-task-state is-${state.tone}`} aria-label={TASK_STATE_LABELS[task.status]}>{state.text}</span>{statusMenu}</span>
-            : <span className={`orc-task-state is-${state.tone}`} aria-label={TASK_STATE_LABELS[task.status]}>{state.text}</span>)}
+            ? <span className="orc-head-end"><span className={`orc-task-state is-${state.tone}`} aria-label={stateLabel}>{state.text}</span>{statusMenu}</span>
+            : <span className={`orc-task-state is-${state.tone}`} aria-label={stateLabel}>{state.text}</span>)}
         </div>
         <div className="orc-task-body">
           <div className="orc-tree-heading"><span className="orc-tree-n" aria-hidden="true">{task.index + 1}.</span><div className="orc-tree-title">{task.title}</div></div>
-          {note && <div className={task.status === 'working' ? 'orc-build-live' : task.status === 'blocked' ? 'orc-build-note is-blocked' : 'orc-build-note'}>{note}{task.status === 'working' && current && live && !note.endsWith('…') ? '…' : ''}</div>}
+          {note && <div className={task.status === 'working' ? 'orc-build-live' : task.status === 'blocked' && task.outcome !== 'unmerged' ? 'orc-build-note is-blocked' : 'orc-build-note'}>{note}{task.status === 'working' && current && live && !note.endsWith('…') ? '…' : ''}</div>}
           <div className="orc-seg" aria-hidden="true">{segments.map((segment, index) => <i key={index} className={segment ? `is-${segment}` : undefined} />)}</div>
           {children}
           {!selected && controls?.({ detail: false })}
@@ -549,6 +563,50 @@ function approvalTarget(approval) {
 
 // One worker's controls inside its task: its approval with the exact command, a retry when it
 // could not start, and a way into its own thread.
+function TaskRevision({ team, task, info }) {
+  const [message, setMessage] = useState('');
+  const supported = useServerSupports(ORCHESTRA_REVISIONS_API_LEVEL);
+  const { control } = team;
+  if (!supported || !info || control.lookOnly || !control.reviseTask) return null;
+  const working = info.state === 'working' && control.status === 'running';
+  const settled = control.status === 'reported' && control.tasks.every((item, index) =>
+    (item.state === 'done' && item.merge !== 'notMerged')
+    || (control.autoRepair && index === control.tasks.length - 1 && item.state === 'failed' && item.merge === 'merged'));
+  const canRevise = (working || settled) && !info.pendingRevision && taskMember(team, task)?.role === 'builder';
+  const submit = async () => {
+    if (await control.reviseTask(task.index, message.trim())) setMessage('');
+  };
+  return <>
+    {info.revision && <><h4 className="orc-detail-label">Requested change</h4><p className="orc-brief">{info.revision}</p></>}
+    {info.pendingRevision && <p className="orc-brief" role="status">{working ? 'Queued' : 'Not sent'} · {info.pendingRevision}</p>}
+    {canRevise && <div className="orc-revision">
+      <label className="orc-detail-label">Change task {task.index + 1}
+        <textarea className="orc-input orc-textarea" rows={2} maxLength={2000} value={message} disabled={control.busy}
+          placeholder="What should this agent change?" onChange={event => setMessage(event.target.value)} />
+      </label>
+      <div className="orc-card-actions">
+        <button type="button" className="orc-btn is-primary" onClick={submit} disabled={control.busy || !message.trim()}>{working ? 'Queue revision' : 'Revise task'}</button>
+        <span className="orc-hint">{working ? 'Starts after this task succeeds.' : 'Keeps the other builders’ results.'}</span>
+      </div>
+    </div>}
+    {info.previous?.length > 0 && <details className="orc-attempts">
+      <summary>Previous attempts ({info.previous.length})</summary>
+      {info.previous.map(attempt => <div key={attempt.workerId}>
+        <p className="orc-brief">{attempt.reply || 'No result recorded.'}</p>
+        {team.onOpenWorker && <button type="button" className="orc-link-btn" onClick={() => team.onOpenWorker(attempt.workerId)}>Open previous thread</button>}
+      </div>)}
+    </details>}
+  </>;
+}
+
+function reviewSummary(text) {
+  try {
+    const result = JSON.parse(text);
+    if (typeof result?.evidence === 'string') return result.evidence;
+  } catch { /* A reviewer can return plain text when it cannot finish a check. */ }
+  return text;
+}
+
 function TeamLane({ team, task, showOpen = true, detail = false }) {
   const worker = team.workers[task.index];
   const snapshot = worker ? team.snapshots[worker.sessionId] : null;
@@ -558,8 +616,8 @@ function TeamLane({ team, task, showOpen = true, detail = false }) {
   const approval = snapshot?.approval;
   const command = approvalTarget(approval);
   const waiting = Boolean(info?.waitingForApprovalSince) && !approval && worker && team.onOpenWorker;
-  const failed = canRetryTask({ info, failure, workerFailed: snapshot?.state === 'failed' });
-  const unmerged = info?.state === 'done' && info.merge === 'notMerged';
+  const unmerged = team.unmerged?.[task.index];
+  const failed = !unmerged && canRetryTask({ info, failure, workerFailed: snapshot?.state === 'failed' });
   const canStop = detail && info?.state === 'working' && control?.status === 'running';
   if (!worker && !failure && !failed && !unmerged) return null;
   return (
@@ -582,9 +640,10 @@ function TeamLane({ team, task, showOpen = true, detail = false }) {
         <button type="button" className="orc-btn" onClick={() => team.onOpenWorker(worker.sessionId)}>Open thread to approve</button>
       </div>}
       {unmerged && <div className="orc-lane-merge" role="group" aria-label={`Task ${task.index + 1} is not merged`}>
-        <span className="orc-lane-wait-text">Not merged{info.mergeNote ? `: ${info.mergeNote}` : ''}</span>
-        <button type="button" className="orc-btn" disabled={control.busy} onClick={() => control.mergeAgain(task.index)}>Merge again</button>
+        <span className="orc-lane-wait-text">Finished, but not in your project yet.{unmerged.note ? ` ${unmerged.note}` : ''}</span>
+        {control && <button type="button" className="orc-btn" disabled={control.busy} onClick={() => control.mergeAgain(task.index)}>Merge again</button>}
       </div>}
+      {detail && worker && <TaskRevision key={worker.sessionId} team={team} task={task} info={info} />}
       <div className="orc-lane-actions">
         {canStop && <button type="button" className="orc-btn" disabled={control.busy} onClick={() => control.stopTask(task.index)}>Stop</button>}
         {failed && <button type="button" className="orc-btn" disabled={control?.busy} onClick={() => team.onRetryWorker(task.index)}>Retry</button>}
@@ -600,16 +659,20 @@ function teamTasks(step, team) {
     const snapshot = worker ? team.snapshots[worker.sessionId] : null;
     const failure = team.failures[task.index];
     const info = team.control?.tasks?.[task.index];
-    const status = TEAM_STATUS[team.states[task.index]] || 'waiting';
+    const unmerged = Boolean(team.unmerged?.[task.index]);
+    const status = unmerged ? 'blocked' : TEAM_STATUS[team.states[task.index]] || 'waiting';
     // Why a task failed other than not starting: stopped by you, timed out, or the worker gave up.
     const reason = !failure && info?.state === 'failed' ? info.error : '';
     const skipped = info?.state === 'skipped' || Boolean(failure?.startsWith('Not started'));
     // The lane says it when only the server knows the worker is waiting; the box says it when the worker's own approval card is here.
     const waitsOnServer = Boolean(info?.waitingForApprovalSince) && !snapshot?.approval;
+    const activity = status === 'done' && snapshot?.state === 'working' ? '' : snapshot?.activity;
     const note = failure ? (skipped ? failure : `Couldn't start: ${failure}`) : reason || (snapshot?.approval ? 'Waiting for your approval'
-      : snapshot?.activity || (waitsOnServer ? '' : worker || status === 'working' ? 'Starting…' : ''));
-    const outcome = status !== 'blocked' ? '' : skipped ? 'skipped' : failure || reason || team.states[task.index] === 'failed' ? 'failed' : '';
-    return { ...task, status, outcome, note, steps: snapshot?.steps || 0, log: snapshot?.log || [], reply: snapshot?.reply || '', error: outcome ? note : '', helpers: snapshot?.helpers || [] };
+      : activity || (waitsOnServer || status !== 'working' ? '' : 'Starting…'));
+    const outcome = status !== 'blocked' ? '' : unmerged ? 'unmerged' : skipped ? 'skipped' : failure || reason || team.states[task.index] === 'failed' ? 'failed' : '';
+    const reply = snapshot?.reply || info?.reply || '';
+    const review = team.control?.autoRepair && task.index === step.tasks.length - 1;
+    return { ...task, status, outcome, note, steps: snapshot?.steps || 0, log: snapshot?.log || [], reply: review ? reviewSummary(reply) : reply, error: outcome && !unmerged ? note : '', helpers: snapshot?.helpers || [] };
   });
 }
 
@@ -625,6 +688,7 @@ function teamLane(team) {
       openThread: worker && team.onOpenWorker ? () => team.onOpenWorker(worker.sessionId) : null,
       controls: team.workers ? ({ detail }) => <TeamLane team={team} task={task} showOpen={!detail} detail={detail} /> : null,
       statusMenu: running ? <TaskRunMenu number={task.index + 1} disabled={control.busy} onStop={() => control.stopTask(task.index)} /> : null,
+      unmerged: team.unmerged?.[task.index] || null,
       leftovers: control?.leftovers?.filter(item => item.task === task.index) || [],
     };
   };
@@ -707,6 +771,17 @@ function ResultsWall({ tasks, team, selectedKey, onSelect, workspacePath, onSend
   );
 }
 
+function ReviewStatus({ control }) {
+  const last = control.tasks.at(-1);
+  const prior = control.repairTask ? `Task ${control.repairTask} used the one automatic repair. ` : '';
+  let status = 'Auto repair is on. The reviewer will check the combined result.';
+  if (last?.state === 'working') status = 'The reviewer is checking the combined result.';
+  else if (last?.state === 'done' && last.merge === 'merged') status = `Reviewer reported a pass. ${reviewSummary(last.reply)}`;
+  else if (last?.state === 'failed' || last?.state === 'skipped') status = 'Checks need your attention.';
+  else if (control.repairTask) status = 'Waiting for the next review.';
+  return <p className="orc-hint" role="status">{prior}{status}</p>;
+}
+
 function BuildCanvas({ step, isStreaming, selectedKey, onSelect, onClose, onSend, renderInline, team = null, merge = 0, model = '', modelLabel = '', workspacePath = '' }) {
   const live = isStreaming && step.working;
   const tasks = team ? teamTasks(step, team) : step.tasks;
@@ -719,11 +794,12 @@ function BuildCanvas({ step, isStreaming, selectedKey, onSelect, onClose, onSend
       {step.text && <LeadSay model={model} label={modelLabel}><span className="orc-say-text">{firstLine(step.text)}</span></LeadSay>}
       {team?.control?.startError && <StartError control={team.control} />}
       {team && <RunHead tasks={tasks} control={team.control} />}
+      {team?.control?.autoRepair && <ReviewStatus control={team.control} />}
       {team?.control?.actionError && <p className="orc-error orc-action-error" role="alert">{team.control.actionError}</p>}
-      <TaskTree tasks={tasks} current={step.current} live={live} finished={step.finished} selectedKey={selectedKey} onSelect={onSelect} onClose={onClose}
+      <TaskTree tasks={tasks} current={step.current} live={live} finished={step.finished && team?.control?.status !== 'running'} selectedKey={selectedKey} onSelect={onSelect} onClose={onClose}
         attach={attached ? asks : null} renderInline={renderInline} lane={team ? teamLane(team) : null} leadModel={model} leadLabel={modelLabel} />
       {team?.control?.tasks?.length > 1 && tasks.length > 1 && <ResultsWall tasks={tasks} team={team} selectedKey={selectedKey} onSelect={onSelect} workspacePath={workspacePath} onSend={onSend} isStreaming={isStreaming} />}
-      {team?.notice && !step.finished && <><div className="orc-link" /><div className="orc-needs" role="status"><span className="orc-needs-label">Team</span>{team.notice}
+      {team?.notice && (!step.finished || team.control?.autoRepair) && <><div className="orc-link" /><div className="orc-needs" role="status"><span className="orc-needs-label">Team</span>{team.notice}
         {team.control?.status === 'failed' && <div className="orc-card-actions"><button type="button" className="orc-btn is-primary" disabled={team.control.busy} onClick={() => team.control.resumeRun()}>Resume</button></div>}</div></>}
       {!step.tracked && !step.finished && (!team || reviewing) && (step.latest || step.hasWork || live) && <><div className="orc-link" />
         <div className="orc-build-latest">
@@ -923,10 +999,12 @@ const reassignDraft = (draft, from, to) => {
 // `team` is the team the thread's history carries, which is what the lead planned for. `teamEdit` is
 // the team the user can change right here before Start (see useOrchestraThreadTeam); the start message
 // carries it, and the server reads it from there.
-function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, workspacePath, onFileClick, team = null, teamEdit = null, model = '', modelLabel = '', sharedFolder = false }) {
+function PlanProposal({ testBatch, step, active, onSend, selectedKey, onSelect, onClose, workspacePath, onFileClick, team = null, teamEdit = null, model = '', modelLabel = '', sharedFolder = false }) {
   const builderLimit = inThreadBuilderLimit(useServerSupports(EIGHT_BUILDERS_API_LEVEL));
   const lookOnlyServer = useServerSupports(LOOK_ONLY_API_LEVEL);
-  const [lookOnly, setLookOnly] = useState(false);
+  const repairServer = useServerSupports(ORCHESTRA_REVISIONS_API_LEVEL);
+  const [autoRepair, setAutoRepair] = useState(false);
+  const [lookOnly, setLookOnly] = useState(testBatch);
   const editable = active && Boolean(onSend);
   const editTeam = teamEdit ? teamEdit.team : team;
   const planTeam = editable ? editTeam : team;
@@ -981,17 +1059,20 @@ function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, wo
   // Only a team run can be look only, and only a server that reads the switch (level 3) is offered it.
   const lookOnlyOffered = lookOnlyServer && Boolean(planTeam);
   const lookOnlyOn = lookOnlyOffered && lookOnly;
+  const repairOffered = repairServer && !getActiveEnvironment() && planTeam && !sharedFolder && !lookOnlyOn && effective.length > 1
+    && effective.every((item, index) => memberFor(planTeam, item, index)?.role === (index === effective.length - 1 ? 'reviewer' : 'builder'));
+  const repairOn = repairOffered && autoRepair;
   const buildStart = () => {
     const blank = draft.filter(item => !item.title.trim());
     if (blank.length) {
       setOpen(current => new Set([...current, ...blank.map(item => item.id)]));
       return { error: 'Give every task a title.' };
     }
-    if (!lookOnlyOn && sameDraft(effective, original) && sameTeam(planTeam, team)) return { text: startText };
+    if (!lookOnlyOn && !repairOn && sameDraft(effective, original) && sameTeam(planTeam, team)) return { text: startText };
     // A changed team names every task's member, so the server never has to guess from positions.
     return { text: withPlanEdits(startText, effective.map(({ title, brief, parallel, agent }, index) => ({
       title: title.trim(), brief: brief.trim(), parallel, agent: planTeam ? memberFor(planTeam, { agent }, index).name : agent,
-    })), { lookOnly: lookOnlyOn }) };
+    })), { lookOnly: lookOnlyOn, autoRepair: repairOn }) };
   };
   const applyTeamMembers = members => {
     if (!normalizeTeam({ members }) && (members.length || team)) {
@@ -1078,6 +1159,7 @@ function PlanProposal({ step, active, onSend, selectedKey, onSelect, onClose, wo
           : <span className="orc-say-text">{tasks.length === 1 ? 'One task' : `${tasks.length} tasks`}</span>}
       </LeadSay>
       {active && <PlanActions onSend={onSend} startText={startText} buildStart={buildStart} runMode={planTeam && tasks.length > 1 ? { mode, onChange: setMode, sharedFolder } : null}
+        autoRepair={repairOffered ? { on: repairOn, onChange: setAutoRepair } : null}
         lookOnly={lookOnlyOffered ? { on: lookOnlyOn, onChange: setLookOnly } : null} modelsRow={modelsRow} notice={notice} />}
       <TaskTree tasks={tasks} selectedKey={selectedKey} onSelect={onSelect} onClose={onClose} renderInline={() => null} lane={lane} leadModel={model} leadLabel={modelLabel} proposed />
       {editable && draft.length < MAX_PLAN_TASKS && <button type="button" className="orc-btn orc-add-task" onClick={addTask}>+ Add task</button>}
@@ -1121,9 +1203,11 @@ export const OrchestraView = memo(function OrchestraView({
   allowApprovalForSession = false,
   team = null,
   teamEdit = null,
+  onOpenThread,
   modelLabel = '',
   sharedFolder = false,
 }) {
+  const modern = useServerSupports(ORCHESTRA_REVISIONS_API_LEVEL);
   const shellRef = useRef(null);
   const shellWidth = useElementWidth(shellRef);
   const docked = canvasDocks(shellWidth);
@@ -1156,7 +1240,19 @@ export const OrchestraView = memo(function OrchestraView({
   let lastAssistant = -1;
   visibleSteps.forEach((step, index) => { if (step.kind === 'assistant') lastAssistant = index; });
 
-  const latestBuildKey = [...steps].reverse().find(step => step.kind === 'build')?.key;
+  const latestBuild = [...steps].reverse().find(step => step.kind === 'build');
+  const latestBuildKey = latestBuild?.key;
+  const selectFromMap = index => {
+    const task = latestBuild?.tasks[index];
+    if (!task) return;
+    autoScrollRef.current = false;
+    onSelect({ key: task.key, label: `Task ${index + 1} · ${task.title}` });
+    requestAnimationFrame(() => {
+      const detail = shellRef.current?.querySelector('.orc-detail');
+      detail?.scrollIntoView?.({ block: 'nearest' });
+      detail?.querySelector('textarea, button')?.focus({ preventScroll: true });
+    });
+  };
   const renderStep = (step, index) => {
     if (step.kind === 'user') {
       return (
@@ -1171,7 +1267,8 @@ export const OrchestraView = memo(function OrchestraView({
       const awaiting = Boolean(step.card) && flow?.cardKey === step.key && !isStreaming;
       const open = latest || awaiting || expanded.has(step.key);
       if (step.card?.type === 'plan' && open) {
-        return <PlanProposal step={step} active={awaiting && Boolean(onSend)} onSend={onSend} selectedKey={selectedKey} onSelect={onSelect} onClose={closeDetail}
+        const request = visibleSteps.slice(0, index).reverse().find(item => item.kind === 'user');
+        return <PlanProposal testBatch={Boolean(request?.text?.startsWith(TEST_PLAN_PREFIX))} step={step} active={awaiting && Boolean(onSend)} onSend={onSend} selectedKey={selectedKey} onSelect={onSelect} onClose={closeDetail}
           workspacePath={workspacePath} onFileClick={onFileClick} team={team} teamEdit={teamEdit} model={model} modelLabel={modelLabel} sharedFolder={sharedFolder} />;
       }
       const Card = step.card ? CARDS[step.card.type] : null;
@@ -1256,6 +1353,8 @@ export const OrchestraView = memo(function OrchestraView({
     <section className="orchestra-view" aria-label="Orchestra canvas" ref={containerRef} onScroll={() => { if (!noteScroll()) handleScroll(); }}>
       {sessionId && <CopyThreadLink sessionId={sessionId} />}
       <div className="orc-inner">
+        {modern && !getActiveEnvironment() && workspacePath && <OrchestraProjectMap workspacePath={workspacePath} sessionId={sessionId}
+          currentRunId={team?.control?.runId} runStatus={team?.control?.status} onSelectTask={onSelect && latestBuild ? selectFromMap : null} onOpenThread={onOpenThread || team?.onOpenWorker} />}
         {steps.length === 0 ? (
           <div className="orc-empty">
             <OrchestraMark size={22} />

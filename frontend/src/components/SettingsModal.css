@@ -1,5 +1,8 @@
 .session-settings-modal.ui-utility-dialog {
   max-width: 900px;
+  height: min(88dvh, 900px);
+  display: flex;
+  flex-direction: column;
   background: var(--bg-surface);
   overflow: hidden;
 }
@@ -16,6 +19,9 @@
 .session-settings-modal .session-settings-body {
   display: grid;
   grid-template-columns: 204px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  max-height: none;
+  flex: 1;
   align-items: start;
   gap: 0;
   padding: 0;
@@ -27,7 +33,7 @@
   flex-direction: column;
   gap: 10px;
   min-width: 0;
-  max-height: calc(min(88dvh, 900px) - 116px);
+  max-height: 100%;
   padding: 12px 10px 14px 12px;
   border-right: 1px solid var(--border-subtle);
   background: color-mix(in srgb, var(--bg-base) 55%, var(--bg-surface));
@@ -177,7 +183,7 @@
 
 .session-settings-content {
   min-width: 0;
-  max-height: calc(min(88dvh, 900px) - 116px);
+  max-height: 100%;
   padding: 16px 20px 20px;
   overflow-y: auto;
   box-sizing: border-box;
@@ -391,6 +397,8 @@
 @media (max-width: 720px) {
   .session-settings-modal .session-settings-body {
     grid-template-columns: 1fr;
+    grid-template-rows: auto auto;
+    align-content: start;
     overflow-y: auto;
   }
 
@@ -446,21 +454,18 @@
     min-height: 44px;
   }
 
-  .session-settings-modal .session-settings-filter-input {
-    min-height: 44px;
-    font-size: 16px;
-  }
 }
 
-@media (max-width: 480px) {
-  .session-settings-nav-group-items {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    padding-bottom: 4px;
+@media (pointer: coarse), (max-width: 720px) {
+  .session-settings-filter-clear {
+    width: 44px;
+    height: 44px;
+    right: 0;
   }
 
-  .session-settings-nav-btn {
-    flex: 0 0 auto;
-    white-space: nowrap;
+  .session-settings-modal .session-settings-filter-input {
+    min-height: 44px;
+    padding-right: 46px;
+    font-size: 16px;
   }
 }

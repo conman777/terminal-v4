@@ -33,18 +33,22 @@ export function UserImageAttachments({ userImages, disabled, onAction }) {
   const originalsKey = previous ? JSON.stringify([userImages.scopeKey, userImages.generation, previous.requestId, previous.originalsRevision]) : null;
   const originals = Array.isArray(previous?.originals) ? previous.originals : [];
   return <>
-    {items.length > 0 && <section className="user-image-draft" aria-label="Image attachments">
+    {items.some(item => item.mimeType === 'audio/wav') && !userImages.admission?.audioInput &&
+      <p role="alert">This model cannot receive voice notes. Remove the recording or switch models.</p>}
+    {items.length > 0 && <section className="user-image-draft" aria-label={items.some(item => item.mimeType === 'audio/wav') ? 'Attachments' : 'Image attachments'}>
       <div className="user-image-draft-list">
         {items.map(item => <div className="user-image-draft-item" key={item.localId}>
           {typeof item.previewUrl === 'string' && item.previewUrl.startsWith('blob:')
-            && <img className="user-image-draft-preview" src={item.previewUrl} alt={`Draft image: ${item.name}`} />}
+            && (item.mimeType === 'audio/wav'
+              ? <audio controls preload="none" src={item.previewUrl} aria-label="Attached voice note" />
+              : <img className="user-image-draft-preview" src={item.previewUrl} alt={`Draft image: ${item.name}`} />)}
           <div className="user-image-draft-description">
             <span className="user-image-draft-name">{item.name}</span>
             <span className="user-image-draft-state" role="status" aria-live="polite">{LABELS[item.status] || 'Image state unavailable'}</span>
             {item.error && <span className="user-image-draft-error" role="alert">{ITEM_ERROR_LABELS.get(String(item.error)) || String(item.error).slice(0, 400)}</span>}
           </div>
           <div className="user-image-draft-actions">
-            <button type="button" aria-label={`Remove image ${item.name}`} disabled={disabled || item.status === 'removing'}
+            <button type="button" aria-label={item.mimeType === 'audio/wav' ? 'Remove voice note' : `Remove image ${item.name}`} disabled={disabled || item.status === 'removing'}
               onClick={() => onAction('removeImage', item.localId)}>Remove</button>
             {['error', 'saved', 'expired'].includes(item.status) && <button type="button" aria-label={`Retry image upload ${item.name}`} disabled={disabled || item.uploadPinned === true}
               onClick={() => onAction('retryUpload', item.localId)}>Retry upload</button>}

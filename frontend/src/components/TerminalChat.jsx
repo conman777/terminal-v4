@@ -2,6 +2,7 @@ import { environmentAllows } from '../utils/runtimePermissions';
 import './TerminalPane.css';
 import { useEffect, useRef, useCallback, useState, useMemo, useSyncExternalStore } from 'react';
 import { Terminal } from '@xterm/xterm';
+import { registerSearchTerminal } from '../utils/activeTerminalSearch';
 import { FitAddon } from '@xterm/addon-fit';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -1623,13 +1624,6 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
     }
   }, [jumpToLatestOutput, onRegisterScrollToBottom]);
 
-  // Update document.title with active session name
-  useEffect(() => {
-    if (!isActiveSession) return;
-    const session = sessions.find(s => s.id === sessionId);
-      document.title = session?.title || 'V4';
-  }, [isActiveSession, sessionId, sessions]);
-
   // Main terminal initialization effect
   useEffect(() => {
     if (!sessionId || !terminalRef.current) return;
@@ -1743,6 +1737,7 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
       });
     };
 
+    let replayingHistory = false;
     const updatePtyOwnerFromResizeAck = (payload) => {
       if (!payload || typeof payload !== 'object') return;
       const next = {
@@ -1751,7 +1746,7 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
         appliedCols: Number.isFinite(payload.appliedCols) ? Number(payload.appliedCols) : null,
         appliedRows: Number.isFinite(payload.appliedRows) ? Number(payload.appliedRows) : null
       };
-      if (next.isOwner === true && next.appliedCols && next.appliedRows) {
+      if (!replayingHistory && next.isOwner === true && next.appliedCols && next.appliedRows) {
         applyServerPtySize(next.appliedCols, next.appliedRows);
       }
       const prev = ptyOwnerStateRef.current;
@@ -2299,15 +2294,7 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
         focusElementWithoutScroll(term.textarea);
       }
 
-      // Pre-block fit() until loadInitialHistory() finishes.
-      // xterm is initialised at cols=250 so that ANSI cursor-positioning sequences
-      // in the stored history (which may have been recorded at any PTY width up to
-      // 250) execute at their original column without being clamped. If fit() ran
-      // before history finished it would resize xterm to the (narrower) container
-      // width, clamping those positions and garbling the historical content.
-      // loadInitialHistory() clears this flag and schedules a fit() once playback
-      // is safe. The existing historyReloadingRef guard in refreshTerminalViewport
-      // ensures no fit() slips through between here and WS connect.
+      // Fit only after replay so cursor movements execute at each recorded PTY width.
       historyReloadingRef.current = true;
 
       const requestPostOpenFit = () => {
@@ -2540,6 +2527,41 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
         writeNext();
       });
 
+      // Readline's cursor movements depend on the width in effect when it wrote them.
+      const replayHistory = async (cols, rows) => {
+        const proposed = !cols || !rows ? getBestTerminalDimensions() : null;
+        const fallback = [cols || proposed.cols, rows || proposed.rows];
+        const entries = historyEntriesRef.current;
+        let offset = 0;
+        replayingHistory = true;
+        try {
+          while (offset < entries.length && !disposed && !environmentSignal.aborted) {
+            const start = offset;
+            const [width, height] = entries[start].ptySize ?? fallback;
+            do {
+              offset++;
+            } while (offset < entries.length &&
+              (entries[offset].ptySize ?? fallback)[0] === width &&
+              (entries[offset].ptySize ?? fallback)[1] === height);
+            applyServerPtySize(width, height);
+            const text = start === 0 && offset === entries.length
+              ? historyTextRef.current
+              : entries.slice(start, offset).map(entry => entry.text).join('');
+            await writeHistoryChunks(text);
+          }
+        } finally {
+          replayingHistory = false;
+        }
+        if (disposed || environmentSignal.aborted) return;
+        // A resize can be acknowledged while xterm drains its asynchronous write queue.
+        const owner = ptyOwnerStateRef.current;
+        if (owner.isOwner && owner.appliedCols && owner.appliedRows) {
+          applyServerPtySize(owner.appliedCols, owner.appliedRows);
+        } else {
+          applyServerPtySize(...fallback);
+        }
+      };
+
       const flushPendingSocketData = () => {
         if (disposed) return;
         const pending = pendingSocketDataRef.current;
@@ -2571,6 +2593,7 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
           const seq = Number(item.seq);
           historyEntriesRef.current.push({
             text: chunk,
+            ptySize: [term.cols, term.rows],
             ts: now,
             seq: Number.isFinite(seq) && seq > 0 ? seq : undefined
           });
@@ -2610,7 +2633,6 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
           setHistoryEntries(history);
           state.exhausted = history.length === 0;
           term.reset();
-          applyServerPtySize(historyPage.currentCols, historyPage.currentRows);
           clearReader();
           const historyText = historyTextRef.current;
           const historyObserverText = getHistoryReplayObserverText(historyText);
@@ -2618,7 +2640,7 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
             reflectIdlePromptState(historyObserverText);
             onOutputChunkRef.current?.(historyObserverText);
           }
-          await writeHistoryChunks(historyText);
+          await replayHistory(historyPage.currentCols, historyPage.currentRows);
           if (disposed) return;
           if (viewModeRef.current === 'reader') {
             syncReaderBuffer();
@@ -2691,7 +2713,7 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
           const historyText = historyTextRef.current;
           term.reset();
           clearReader();
-          await writeHistoryChunks(historyText);
+          await replayHistory(term.cols, term.rows);
           if (disposed || environmentSignal.aborted) return;
           if (viewModeRef.current === 'reader') {
             syncReaderBuffer();
@@ -3201,6 +3223,7 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
 
             appendHistoryEntry({
               text: data,
+              ptySize: [term.cols, term.rows],
               ts: Date.now(),
               seq: Number.isFinite(pendingSeq) && pendingSeq > 0 ? pendingSeq : undefined
             });
@@ -3997,6 +4020,11 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
     }
   }, [platformConfig.fontSize, scheduleViewportRefresh]);
 
+  useEffect(() => {
+    if (!isPrimary || !xtermRef.current?.element || !terminalRef.current?.closest('.desktop-terminal-slot.terminal-first')) return;
+    return registerSearchTerminal(xtermRef.current);
+  }, [isPrimary, sessionId, hostReadyVersion]);
+
   // Visible inactive panes also need fitting when fullscreen restores their split geometry.
   // Primary ownership still controls PTY priority; hidden hosts cannot fit or publish sizes.
   useEffect(() => {
@@ -4138,14 +4166,15 @@ export function TerminalChat({ sessionId, keybarOpen, viewportHeight, onUrlDetec
     >
       {inputDeliveryError && <div role="alert" className="terminal-input-error">{inputDeliveryError}</div>}
       <div
-        ref={terminalRef}
         className="xterm-container xterm-container-terminal-v4"
-        data-terminal=""
         style={{
           opacity: viewMode === 'terminal' ? 1 : 0,
           pointerEvents: viewMode === 'terminal' ? 'auto' : 'none'
         }}
-      ></div>
+      >
+        {/* FitAddon measures its immediate parent, which must exclude the outer padding. */}
+        <div ref={terminalRef} data-terminal="" style={{ height: '100%' }} />
+      </div>
       {/* Mobile keyboard input overlay - always visible and tappable for iOS */}
       {isMobile && inputEnabled && viewMode === 'terminal' && (
         <input

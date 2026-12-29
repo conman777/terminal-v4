@@ -51,6 +51,8 @@ const ThreadsSessionItem = memo(function ThreadsSessionItem({
   onItemRef,
   reorder = null,
   onShowRelated,
+  onEditGroups,
+  onOpenWindow,
   onNotice,
   cardLayout = false,
   machineName = '',
@@ -219,6 +221,11 @@ const ThreadsSessionItem = memo(function ThreadsSessionItem({
   const menuItems = [
     { label: 'Rename thread', action: startRename },
     { label: isPinned ? 'Unpin' : 'Pin', action: () => (isPinned ? onUnpin : onPin)?.(session.id) },
+    ...(onEditGroups && !isArchived ? [{ label: 'Pinned groups…', action: () => onEditGroups(session.id) }] : []),
+    ...(onOpenWindow && isStructuredSessionId(session.id) ? [{
+      label: 'Open in new window',
+      action: () => onOpenWindow(session.id),
+    }] : []),
     { label: isArchived ? 'Unarchive' : 'Archive', action: () => (isArchived ? onUnarchive : onArchive)?.(session.id) },
     ...(onUpdateThreadMetadata && typeof session.id === 'string' && session.id.startsWith('ss-') && !isArchived && lifecycle?.supported === true && (lifecycle.snoozed || !lifecycle.requiresAttention)
       ? (lifecycle.snoozed

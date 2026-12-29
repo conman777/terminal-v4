@@ -83,7 +83,7 @@ forwarding a chunk; a revoked credential closes the stream.
 | --- | --- | --- | --- |
 | GET | `/api/terminal` | Yes | List terminal sessions (active + persisted) |
 | POST | `/api/terminal` | Yes | Create session; returned `session.cwd` identifies the resolved directory |
-| GET | `/api/terminal/:id/history` | Yes | History snapshot |
+| GET | `/api/terminal/:id/history` | Yes | History snapshot. Each output event may include `ptySize` as `[columns, rows]` for replay across resizes. Older events use the snapshot dimensions. |
 | GET | `/api/terminal/:id/project-info` | Yes | Project info from cwd |
 | POST | `/api/terminal/:id/input` | Yes | Send input (HTTP fallback) |
 | POST | `/api/terminal/:id/resize` | Yes | Resize PTY (optional `clientId`) |
@@ -124,6 +124,12 @@ Session state notes:
 | PATCH | `/api/claude-code/:id/model` | Yes | Update model |
 
 ## Preview + Proxy
+
+For static previews, `path` names the base directory and `file` is relative to it.
+An explicit `PREVIEW_PROJECT_ROOT` restricts previews to that tree. Without it,
+the server accepts the application checkout and the signed-in user's sidebar
+projects within the allowed file roots. File access restrictions still apply.
+Both resource authorization and file delivery check the resolved directory.
 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
@@ -186,6 +192,7 @@ real server cookie jar endpoints. Paired preflight requires `agentExecute`.
 | POST | `/api/files/screenshot` | Yes | Upload screenshot for terminal paste |
 | POST | `/api/files/attachment` | Yes | Upload any file (≤25 MB) for an agent message; returns its absolute path |
 | GET | `/api/fs/list` | Yes | List folders (project selection) |
+| POST | `/api/workspace/git/clone` | Yes | Clone a public GitHub repository into a new folder under a permitted absolute parent. Accepts `path` and `repository` (owner/name). Existing destinations return 409. |
 | GET | `/api/fs/download` | Yes | Zip and download directory |
 | GET | `/api/projects/scan` | Yes | Scan for git repos |
 | GET | `/api/projects/scan-dirs` | Yes | List custom scan dirs |
@@ -240,7 +247,7 @@ references: [Apple exclusive rename capability](https://developer.apple.com/docu
 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
-| GET | `/api/health` | Public | Health check |
+| GET | `/api/health` | Public | Health and build information. Only hosts reporting `macPathAliases: true` treat `/private/tmp` and `/private/var` as aliases of `/tmp` and `/var` for project grouping. |
 | POST | `/api/system/rebuild` | Yes | Run `rebuild.sh` with output capture |
 | GET | `/api/system/stats` | Yes | CPU, RAM, disk I/O, event loop, and top processes |
 | GET | `/api/system/stats/history` | Yes | Historical stats (range: `1h`, `6h`, `24h`, `7d`, `30d`) |
@@ -317,10 +324,10 @@ authenticated owner; malformed IDs and unsupported operations are rejected.
 | GET, POST | /api/workspace/git/checkpoints | List/capture file checkpoints |
 | POST | /api/workspace/git/checkpoints/restore | Guarded managed-checkout file restore |
 | POST | /api/workspace/git/branches | Current branch for up to 64 workspace paths |
-| GET | /api/workspace/git/branches?path= | Up to 200 fully qualified local and remote branch refs for a selected workspace; includes a truncation flag |
+| GET | /api/workspace/git/branches?path= | Up to 200 fully qualified local and remote branch refs for a selected workspace, with a truncation flag and the local `currentBranch` name (null when detached or unavailable) |
 | POST | /api/workspace/git/commit | Stage all changes and commit (`{path, message, push?}`) |
 | POST | /api/workspace/git/push | Push the current branch, setting upstream on first push |
-| POST | /api/workspace/git/pull-request | Push and open a pull request with the GitHub CLI |
+| POST | /api/workspace/git/pull-request | Push and open a pull request with the GitHub CLI. Optional githubAccount selects a configured profile label for the PR. |
 | GET | /api/structured/sessions/{id}/turn-changes | Files each finished turn changed, with snapshot trees |
 | POST | /api/structured/start-requests | Claim a UUID and create one empty structured conversation; Unix only |
 | GET | /api/structured/start-requests/{requestId} | Recover an owner-scoped creation receipt without replaying creation |
@@ -330,12 +337,14 @@ authenticated owner; malformed IDs and unsupported operations are rejected.
 | GET | /api/system/doctor | Setup check: Git, Claude Code, Codex, GitHub CLI and data folder, each with a fix |
 | GET | /api/workspace/files?path=&query= | Project files matching an `@` mention (git ls-files, or a bounded walk) |
 | GET | /api/workspace/files/search-content?sessionId=&query= | Bounded text search rooted at the authenticated owner's session workspace; paired environments require file-transfer permission |
+| POST | /api/workspace/files/edit-content | Open a UTF-8 file with `{ sessionId, root, path }` to receive text and a revision, or include `change: { revision, text }` to replace it. A stale revision returns HTTP 409. Requires an owned session, the current workspace and both transfer and write permissions on paired hosts. Unix only, existing writable single-link files up to 256 KiB with consistent line endings. |
 | GET | /api/workspace/files/read-content?sessionId=&root=&path=&line=&query= | Read up to 15 lines around a project search result or linked file in the authenticated owner's unchanged session workspace. The absolute root may be a symlinked alias if it resolves to the session workspace both before and after reading; the response echoes the requested root. Unix only; files are bounded to 256 KiB, file components do not follow symlinks and paired environments require file-transfer permission. For an empty file, line 1 returns `totalLines: 0` and an empty `lines` array. The response is not cached. |
 | GET | /api/workspace/files/list-directory?sessionId=&root=&path= | List up to 2,000 files and directories within the authenticated owner's unchanged session workspace. Unix only; traversal does not follow symlinks, symlink entries are omitted, and a two-second scan limit may truncate results. Paired environments require file-transfer permission. The response is not cached. |
 | GET, PUT | /api/workspace/ideas?path= | Saved Orchestra ideas pad `{thoughts, tasks}` per project and owner (private, no-store) |
 | GET, PUT | /api/workspace/scripts?path= | Saved project scripts `{scripts: [{name, command}]}` (≤20) |
-| GET | /api/workspace/git/pull-request?path= | Pull request for the current branch with check counts and review decision (GitHub CLI) |
-| GET | /api/structured/usage | Tokens and cost per agent conversation, from reported usage |
+| GET | /api/workspace/git/pull-request?path= | Optional githubAccount query selects a configured profile. Returns githubAccounts labels and the current branch pull request with check counts, failed GitHub Actions run IDs when available, and review decision (GitHub CLI) |
+| POST | /api/workspace/git/pull-request/action | Accepts optional githubAccount profile label. Mark ready, merge, read failed step logs (last 128 KiB) or rerun failed jobs. For logs and reruns send path, repository, number, url, headSha, runId (decimal string), action and confirm. Use an empty confirmation for `logs` or `rerun <runId> #<number> @ <headSha>` for `rerun`. Requires an open GitHub.com PR with that failed run on the reviewed commit. |
+| GET | /api/structured/usage | Tokens and cost per agent conversation. `model` is the current selection. `annualTokens` maps UTC report years to retained input plus output tokens, using increases in cumulative Codex counters. The earliest retained Codex report supplies the opening count, so incomplete history may shift usage into a later year. |
 | PATCH | /api/structured/sessions/{id}/access | Set `{mode}`: supervised, auto-edit (shown as Auto) or full; applies from the next turn |
 | PATCH | /api/structured/sessions/{id}/folders | Send `{remove}` with a folder path to stop passing it to Claude as `--add-dir`; applies from the next turn. Folders are added by choosing "Allow <folder> for this chat" on an approval |
 | GET, PUT, PATCH, DELETE | /api/messaging/telegram | Telegram gateway: status, connect `{token}`, `{enabled?, newPairingCode?}`, disconnect |
@@ -344,7 +353,7 @@ authenticated owner; malformed IDs and unsupported operations are rejected.
 | GET | /api/workspace/native-history/sources?path= | Discover workspace-matching native transcripts |
 | POST | /api/workspace/native-history/import?path= | Import selected opaque sourceId as an owned snapshot |
 | GET | /api/workspace/native-history/imports?path= | List imported snapshots |
-| GET | /api/workspace/native-history/imports/{id}?path= | Read an imported snapshot for handoff |
+| GET | /api/workspace/native-history/imports/{id}?path= | Read an imported snapshot for handoff. New Claude imports can include `sourceUsage` with reported token counters for the last retained assistant reply. These counters describe the source only. |
 | GET, POST | /api/workspace/tasks | List workspace tasks/schedules or enqueue intent |
 | DELETE | /api/workspace/tasks/{id} | Remove a finished task result |
 | POST | /api/workspace/tasks/{id}/cancel | Request cancellation of queued/running work |
@@ -723,3 +732,7 @@ profile. The human command endpoint rejects arbitrary JavaScript; the separate
 agent `browser_evaluate` tool requires exact approval and origin checks. Agent
 tools may also use `about:blank`. The client can restart an expired session after
 a 404.
+
+### Editing a paused schedule
+
+PATCH /api/workspace/schedules/{id} accepts a promptEdit object containing expected (original prompt) and prompt (replacement). The owner store checks the original under its mutation lock. A conflict returns HTTP 409. Pause first. Skill schedules and triggered one-shot schedules cannot be edited here. Editing keeps timing, delivery and run history intact. The delivery field accepts deliverTo and the legacy deliver_to spelling.

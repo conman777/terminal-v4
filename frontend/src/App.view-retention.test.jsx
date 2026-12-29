@@ -69,6 +69,7 @@ describe('App workspace retention while System Resources is open', () => {
     if (profile.width <= 768) fireEvent.click(screen.getByRole('button', { name: 'More actions', exact: true }));
     fireEvent.click(await screen.findByRole('button', { name: 'New thread', exact: true }));
     const start = await screen.findByRole('region', { name: 'Workspace start' });
+    expect(document.title).toBe('V4 Terminal');
     const composer = within(start).getByRole('textbox', { name: 'Command composer', exact: true });
     fireEvent.change(composer, { target: { value: draft } });
     composer.focus();

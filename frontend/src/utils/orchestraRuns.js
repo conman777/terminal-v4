@@ -21,7 +21,7 @@ export function readOrchestraRuns(leadId, { fresh = false } = {}) {
   const entry = { pending: true, settledAt: 0, promise: null };
   entry.promise = (async () => {
     try {
-      const response = await apiFetch(`/api/orchestra/runs?${new URLSearchParams({ leadId })}`, { cache: 'no-store' });
+      const response = await apiFetch(`/api/orchestra/runs?${new URLSearchParams({ leadId })}`, { cache: 'no-store', signal: AbortSignal.timeout(30000) });
       if (!response.ok) return null;
       const data = await response.json();
       return Array.isArray(data?.runs) ? data.runs : null;

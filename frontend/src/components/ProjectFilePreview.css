@@ -20,3 +20,6 @@
 .project-file-preview footer button { min-height: 44px; padding: 0 12px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--bg-surface); color: var(--text-primary); cursor: pointer; }
 .project-file-preview footer button:focus-visible, .project-file-preview footer input:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 1px; }
 .project-file-preview footer input { flex: 1 1 100%; min-width: 0; padding: 8px; border: 1px solid var(--border-default); border-radius: 6px; background: var(--bg-base); color: var(--text-primary); font: 12px var(--font-mono); }
+.project-file-preview .project-file-editor { width: 100%; min-height: 90px; height: 44vh; padding: 12px; box-sizing: border-box; resize: none; background: var(--bg-base); color: var(--text-primary); border: 0; font: 13px/1.6 var(--font-mono); tab-size: 2; }
+.project-file-preview footer button:disabled { opacity: .5; cursor: default; }
+.project-file-preview footer [role="alert"] { flex-basis: 100%; color: var(--text-primary); }

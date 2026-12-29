@@ -4344,8 +4344,17 @@ struct WorkspaceQuery {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PromptEdit {
+    expected: String,
+    prompt: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ScheduleUpdate {
+    prompt_edit: Option<PromptEdit>,
     enabled: Option<bool>,
+    #[serde(alias = "deliver_to")]
     #[serde(default, deserialize_with = "present")]
     deliver_to: Option<Option<DeliveryTarget>>,
 }
@@ -4812,6 +4821,19 @@ async fn update_schedule(
                 .iter_mut()
                 .find(|schedule| schedule.id == id)
                 .ok_or_else(not_found)?;
+            if let Some(edit) = input.prompt_edit {
+                if schedule.enabled || schedule.skill.is_some() || input.enabled == Some(true)
+                    || (schedule.run_once_at.is_some() && schedule.last_task_id.is_some())
+                    || schedule.input.prompt != edit.expected
+                {
+                    return Err(ApiError {
+                        status: axum::http::StatusCode::CONFLICT,
+                        message: "Schedule changed or cannot be edited. Copy your draft before reopening the paused schedule.".into(),
+                    });
+                }
+                schedule.input.prompt = edit.prompt.trim().to_owned();
+                validate_task(&schedule.input)?;
+            }
             if let Some(target) = input.deliver_to {
                 schedule.deliver_to = target;
             }
@@ -6957,6 +6979,48 @@ mod route_io_tests {
             .await
             .0,
             StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
+    async fn paused_prompt_edits_reject_stale_values_and_keep_delivery() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let state = AppState::new(terminal_v4_core::AppConfig {
+            data_dir: data_dir.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+        let router = || {
+            routes()
+                .layer(Extension(AuthenticatedUser {
+                    user_id: "owner".into(),
+                    username: "fixture".into(),
+                }))
+                .with_state(state.clone())
+        };
+        let (status, schedule) = request(router(), None, "POST", "/api/workspace/schedules", serde_json::json!({"workspacePath": dir.path(), "provider":"claude", "prompt":"Review", "name":"Review", "intervalSeconds":60, "enabled":false})).await;
+        assert_eq!(status, StatusCode::OK);
+        let id = schedule["id"].as_str().unwrap();
+        let path = format!("/api/workspace/schedules/{id}");
+        let (status, saved) = request(router(), None, "PATCH", &path, serde_json::json!({"promptEdit":{"expected":"Review","prompt":"Review checkout"},"deliverTo":"telegram"})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(saved["prompt"], "Review checkout");
+        assert_eq!(saved["deliverTo"], "telegram");
+        let (status, _) = request(
+            router(),
+            None,
+            "PATCH",
+            &path,
+            serde_json::json!({"promptEdit":{"expected":"Review","prompt":"Lost update"}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            read_store(&data_dir, "owner").unwrap().schedules[0]
+                .input
+                .prompt,
+            "Review checkout"
         );
     }
 

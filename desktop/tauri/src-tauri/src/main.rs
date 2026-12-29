@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod file_clipboard;
 use std::env;
 use std::ffi::OsString;
 use std::io::{Error, ErrorKind, Read, Result, Write};
@@ -41,13 +42,13 @@ struct BackendProcess {
 /// True while the window is hidden, so a page that reloads in the meantime is told again.
 static WINDOW_HIDDEN: AtomicBool = AtomicBool::new(false);
 
-/// Set once the Windows tray icon exists.
+/// Set only when tray construction succeeds.
 static TRAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
 
 /// Closing the window only hides it when there is a way to bring it back: the macOS dock icon,
-/// or the Windows tray icon. Without the tray icon, closing the window quits the app.
-fn close_hides_window(windows: bool, tray_available: bool) -> bool {
-    !windows || tray_available
+/// or a usable tray icon. Without the tray icon, closing the window quits the app.
+fn close_hides_window(needs_tray: bool, tray_available: bool) -> bool {
+    !needs_tray || tray_available
 }
 
 /// The page (see `frontend/src/utils/desktopVisibility.js`) turns this into a hidden-tab state.
@@ -56,7 +57,7 @@ fn visibility_script(visible: bool) -> String {
 }
 
 /// The one way the window is shown or hidden: the close button, the macOS dock icon and the
-/// Windows tray icon all come through here, so the page always learns about it.
+/// tray icon all come through here, so the page always learns about it.
 fn set_window_visible<R: tauri::Runtime>(app: &AppHandle<R>, visible: bool) {
     WINDOW_HIDDEN.store(!visible, Ordering::SeqCst);
     let Some(window) = app.get_webview_window("main") else {
@@ -72,7 +73,35 @@ fn set_window_visible<R: tauri::Runtime>(app: &AppHandle<R>, visible: bool) {
     let _ = window.eval(visibility_script(visible));
 }
 
-/// Windows has no dock icon to reopen the hidden window from, so it gets a tray icon.
+// Some Linux desktops accept an indicator even with no visible tray host.
+fn usable_tray() -> bool {
+    if !TRAY_AVAILABLE.load(Ordering::SeqCst) {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("/usr/bin/gdbus")
+            .args([
+                "call",
+                "--session",
+                "--timeout",
+                "1",
+                "--dest",
+                "org.kde.StatusNotifierWatcher",
+                "--object-path",
+                "/StatusNotifierWatcher",
+                "--method",
+                "org.freedesktop.DBus.Properties.Get",
+                "org.kde.StatusNotifierWatcher",
+                "IsStatusNotifierHostRegistered",
+            ])
+            .output()
+            .is_ok_and(|result| result.status.success() && result.stdout.starts_with(b"(<true>,)"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    true
+}
+
 fn build_tray<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "Show V4", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit V4", true, None::<&str>)?;
@@ -105,7 +134,7 @@ fn build_tray<R: tauri::Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
 }
 
 fn io_error(message: impl Into<String>) -> Error {
-    Error::new(ErrorKind::Other, message.into())
+    Error::other(message.into())
 }
 
 /// Keeps a child process from opening its own console window on Windows (no-op elsewhere).
@@ -1033,6 +1062,8 @@ fn stop_backend_child_with_grace(child: &mut Child, grace: Duration) {
 
 fn main() {
     tauri::Builder::default()
+        .manage(file_clipboard::FileClipboard::default())
+        .invoke_handler(tauri::generate_handler![file_clipboard::copy_file])
         .manage(BackendProcess {
             server: Mutex::new(None),
             gateway: Mutex::new(None),
@@ -1045,7 +1076,7 @@ fn main() {
         })
         .setup(|app| {
             let app_handle = app.handle().clone();
-            if cfg!(windows) {
+            if cfg!(any(windows, target_os = "linux")) {
                 if let Err(error) = build_tray(app) {
                     eprintln!("[tauri] The tray icon could not be created: {error}");
                 }
@@ -1094,7 +1125,7 @@ fn main() {
         // Like T3 Code: closing the window keeps the app (and its server) running until you quit.
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                if close_hides_window(cfg!(windows), TRAY_AVAILABLE.load(Ordering::SeqCst)) {
+                if close_hides_window(cfg!(any(windows, target_os = "linux")), usable_tray()) {
                     api.prevent_close();
                     set_window_visible(window.app_handle(), false);
                 }
@@ -1105,6 +1136,7 @@ fn main() {
         .run(|app_handle, event| match event {
             RunEvent::ExitRequested { .. } | RunEvent::Exit => {
                 let state = app_handle.state::<BackendProcess>();
+                app_handle.state::<file_clipboard::FileClipboard>().clear_staging();
                 stop_backend(&state);
             }
             #[cfg(target_os = "macos")]
@@ -1136,7 +1168,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0; 1024];
-            stream.read(&mut request).unwrap();
+            assert!(stream.read(&mut request).unwrap() > 0);
             stream.write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 10\r\n\r\nForbidden\n").unwrap();
         });
         assert!(super::gateway_is_healthy_on(port));
@@ -1442,7 +1474,7 @@ mod tests {
     }
 
     #[test]
-    fn closing_the_window_quits_on_windows_when_the_tray_icon_failed() {
+    fn closing_requires_a_usable_tray_on_windows_and_linux() {
         assert_eq!(
             [
                 super::close_hides_window(false, false),

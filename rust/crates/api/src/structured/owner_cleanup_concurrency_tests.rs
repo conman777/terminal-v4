@@ -331,13 +331,14 @@ async fn owner_lists_and_usage_do_not_wait_for_other_owners_or_return_their_data
         .unwrap()
         .session
         .clone();
+    bob_session.state.lock().await.model = Some("model-a".into());
     bob_session
         .state
         .lock()
         .await
         .events
         .push(StructuredSessionEvent::ContextUsage {
-            ts: now_ts(),
+            ts: 1_767_225_600_000,
             seq: 1,
             turn_id: "turn".into(),
             usage: serde_json::json!({"inputTokens": 7, "outputTokens": 3}),
@@ -364,6 +365,8 @@ async fn owner_lists_and_usage_do_not_wait_for_other_owners_or_return_their_data
     assert_eq!(usage.len(), 1);
     assert_eq!(usage[0]["id"], bob.id);
     assert_eq!(usage[0]["inputTokens"], 7);
+    assert_eq!(usage[0]["model"], "model-a");
+    assert_eq!(usage[0]["annualTokens"], serde_json::json!({"2026": 10}));
     drop(guard);
     manager.shutdown().await.unwrap();
 }

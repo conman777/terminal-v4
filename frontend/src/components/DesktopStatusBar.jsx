@@ -1,3 +1,4 @@
+import { ComposerSecrets, reviewSecrets } from './ComposerSecrets';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import { TerminalMicButton } from './TerminalMicButton';
@@ -7,6 +8,7 @@ import { useMobileDetect } from '../hooks/useMobileDetect';
 import { AI_TYPE_OPTIONS, getAiDisplayLabel } from '../utils/aiProviders';
 import { uploadAttachment, uploadScreenshot } from '../utils/api';
 import { getImageFileFromDataTransfer } from '../utils/clipboardImage';
+import { useComposerSuggestions } from '../hooks/useComposerSuggestions';
 import { getComposerSlashSuggestions } from '../utils/slashCommands';
 import { insertMention, mentionQuery, useFileMentions } from '../hooks/useFileMentions';
 import { ContextChips } from './composer-context/ContextChips';
@@ -22,6 +24,7 @@ import { setVisibleInterval } from '../utils/visibleInterval';
 import { MountOnFirstOpen } from './MountOnFirstOpen';
 import { LazyPanel } from './LazyPanel';
 import { lazyWithChunkRecovery } from '../utils/lazyWithChunkRecovery';
+import { VoiceNote } from './VoiceNote';
 import { UserImageAttachments } from './UserImageAttachments';
 import './UserImageAttachments.css';
 import './DesktopComposer.css';
@@ -223,7 +226,8 @@ export function DesktopStatusBar({
   const handleGroqVoiceState = useCallback(state => setVoiceStates(current => ({ ...current, groq: state })), []);
   const currentVoiceStates = showMicButtons ? Object.entries(voiceStates).filter(([key, state]) => state.sessionId === sessionId && (key !== 'direct' || pillMode)) : [];
   const activeVoice = currentVoiceStates.find(([, state]) => state.isChecking || state.isRequesting || state.isRecording || state.isTranscribing);
-  const voiceBusy = Boolean(activeVoice);
+  const [voiceNoteBusy, setVoiceNoteBusy] = useState(false);
+  const voiceBusy = Boolean(activeVoice) || voiceNoteBusy;
   const recordingVoice = activeVoice?.[1].isRecording ? activeVoice : null;
   const cancelRecordingVoice = recordingVoice?.[1].cancelRecording;
   useEffect(() => {
@@ -363,6 +367,12 @@ export function DesktopStatusBar({
   const transferReviewSnapshot = useSyncExternalStore(transferReviewStore.subscribe, transferReviewStore.getSnapshot, () => '[]');
   const allTransferRecords = transferReviewSnapshot === 'unavailable' ? [] : JSON.parse(transferReviewSnapshot);
   const pickerView = useMemo(() => ({}), [sessionId, userImages?.scopeKey, userImages?.generation, environmentSignal, authScopeKey]);
+  const [secretReview, setSecretReview] = useState(null);
+  useLayoutEffect(() => { setSecretReview(null); }, [pickerView]);
+  function openSecretReview(review, start = 0, end = draftText.length) {
+    if (review.redacted === null && /^\s*\/secret(?:\s|$)/i.test(draftText)) setDraftText('');
+    setSecretReview({ ...review, view: pickerView, start, end, original: draftText });
+  }
   const pickerViewRef = useRef(pickerView), pickerLeaseRef = useRef(null);
   if (pickerViewRef.current !== pickerView) { pickerLeaseRef.current = null; pickerViewRef.current = pickerView; }
   const displayedTransferReviews = allTransferRecords.filter(id => activeTransfersRef.current.get(id) !== pickerView);
@@ -593,9 +603,16 @@ export function DesktopStatusBar({
     ? mentionQuery(mentionPrefix) : null;
   const fetchedMentionFiles = useFileMentions(providedMentionFiles ? '' : mentionRoot, activeMention);
   const mentionFiles = providedMentionFiles ?? fetchedMentionFiles;
-  const slashSuggestions = useMemo(
+  const suggestions = useMemo(
     () => {
-      if (activeMention == null) return getComposerSlashSuggestions(draftText, activeRuntimeProviderId, customAiProviders, skills);
+      if (activeMention == null) {
+        const options = getComposerSlashSuggestions(draftText, activeRuntimeProviderId, customAiProviders, skills);
+        const query = draftText.trim().toLowerCase();
+        if (query.startsWith('/') && '/secret'.startsWith(query) && (query.length > 1 || options.length)) {
+          return [...options.filter(option => option.cmd !== '/secret'), { cmd: '/secret', desc: 'Save privately to your vault', insert: '/secret' }];
+        }
+        return options;
+      }
       const needle = activeMention.toLowerCase();
       const withoutQuery = mentionPrefix.replace(/@[^\s@]*$/, '');
       const remainingText = withoutQuery + (withoutQuery.endsWith(' ') && mentionSuffix.startsWith(' ') ? mentionSuffix.slice(1) : mentionSuffix);
@@ -613,6 +630,7 @@ export function DesktopStatusBar({
     },
     [activeMention, activeRuntimeProviderId, composerValue, cursor, customAiProviders, mentionFiles, mentionThreads, mentionPullRequests, skills]
   );
+  const { menuRef, slashSuggestions } = useComposerSuggestions(composerInputRef, draftText, suggestions);
 
   useEffect(() => {
     setSelectedSlashIndex(0);
@@ -621,6 +639,11 @@ export function DesktopStatusBar({
   const activeSlashIndex = Math.max(0, Math.min(selectedSlashIndex, slashSuggestions.length - 1));
 
   function insertSuggestion(suggestion) {
+    if (suggestion.cmd === '/secret') {
+      setDraftText('');
+      setSecretReview({ ...reviewSecrets('/secret'), view: pickerView });
+      return;
+    }
     const value = activeMention != null && suggestion.insert != null
       ? suggestion.insert : joinContext(contextChips, suggestion.insert ?? `${suggestion.cmd} `);
     if (typeof suggestion.cursor === 'number') {
@@ -685,6 +708,9 @@ export function DesktopStatusBar({
   function handleComposerSubmit(event, submittedValue = composerValue) {
     if (event?.type === 'submit' && event.target !== event.currentTarget) return;
     event?.preventDefault?.();
+    if (secretReview) return;
+    const review = reviewSecrets(splitContext(typeof submittedValue === 'string' ? submittedValue : '').text);
+    if (review) { openSecretReview(review); return; }
     if (composerDisabled || composerSubmitDisabled || isInterrupting || requiresCleanup || voiceBusy || hasTransferReview()
       || ownedImageWorkRef.current?.view === pickerViewRef.current && ownedImageWorkRef.current.pending > 0) return;
     if (splitContext(typeof submittedValue === 'string' ? submittedValue : '').chips.some(isContextUnavailable)) {
@@ -1098,6 +1124,11 @@ export function DesktopStatusBar({
       && (mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) pasteAsTextUntil.current = Date.now() + 1000;
     const handled = autocorrectKeyDown(event);
     if (handled) return;
+    if (event.key === 'Enter' && draftText.trim().toLowerCase() === '/secret') {
+      event.preventDefault();
+      openSecretReview(reviewSecrets(draftText));
+      return;
+    }
     if (isMobile && event.key === 'Enter' && !event.metaKey && !event.ctrlKey) return;
 
     if (slashSuggestions.length > 0) {
@@ -1154,6 +1185,14 @@ export function DesktopStatusBar({
     const scope = captureLegacyImageScope();
     const clipboardData = event.clipboardData;
     if (!clipboardData) return;
+    const review = reviewSecrets(clipboardData.getData?.('text/plain'));
+    if (review) {
+      event.preventDefault();
+      event.stopPropagation();
+      openSecretReview(review, rawTextOffset(draftText, event.currentTarget.selectionStart),
+        rawTextOffset(draftText, event.currentTarget.selectionEnd));
+      return;
+    }
     const pasteAsText = pasteNextAsTextRef.current === scope.view || Date.now() <= pasteAsTextUntil.current;
     pasteAsTextUntil.current = 0;
     if (pasteNextAsTextRef.current === scope.view) { pasteNextAsTextRef.current = null; setPasteNextAsTextView(null); }
@@ -1528,6 +1567,10 @@ export function DesktopStatusBar({
           value={draftText}
           onChange={(event) => {
             const input = event.currentTarget;
+            if (/^\s*\/secret\s|\bop:\/\//i.test(input.value)) {
+              openSecretReview(reviewSecrets(input.value));
+              return;
+            }
             setComposerSelection({ value: input.value, start: input.selectionStart, end: input.selectionEnd });
             setDraftText(input.value);
           }}
@@ -1587,7 +1630,7 @@ export function DesktopStatusBar({
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5" />
             </svg>
-            <span className="composer-menu-label">{allowAnyFile && !userImages ? 'Attach file' : 'Add image'}</span>
+            {pillMode && <span className="composer-menu-label">{allowAnyFile && !userImages ? 'Attach file' : 'Add image'}</span>}
           </button>
   );
   const contextReading = contextControl ?? (sendRingContext && sendRingContext.tone !== 'normal' && <span className="composer-context-level" data-tone={sendRingContext.tone}
@@ -1714,9 +1757,9 @@ export function DesktopStatusBar({
       </button>}
       {showMicButtons && <>
         <TerminalMicButton key={`local-${sessionId}`} sessionId={sessionId} provider="local" available={voiceAvailable} inline showLabel disclosureOpen={composerOptionsOpen}
-          onStateChange={handleLocalVoiceState} disabled={composerDisabled || isPastingImage || (voiceBusy && activeVoice[0] !== 'local')} onTranscript={handleComposerTranscript} />
+          onStateChange={handleLocalVoiceState} disabled={composerDisabled || isPastingImage || (voiceBusy && activeVoice?.[0] !== 'local')} onTranscript={handleComposerTranscript} />
         <TerminalMicButton key={`groq-${sessionId}`} sessionId={sessionId} provider="groq" available={voiceAvailable} inline showLabel disclosureOpen={composerOptionsOpen}
-          onStateChange={handleGroqVoiceState} disabled={composerDisabled || isPastingImage || (voiceBusy && activeVoice[0] !== 'groq')} onTranscript={handleComposerTranscript} />
+          onStateChange={handleGroqVoiceState} disabled={composerDisabled || isPastingImage || (voiceBusy && activeVoice?.[0] !== 'groq')} onTranscript={handleComposerTranscript} />
       </>}
       {sessionContext}
       {showAiSelector && aiControls}
@@ -1736,7 +1779,7 @@ export function DesktopStatusBar({
             available={voiceAvailable}
             inline
             fluidWaveform
-            disabled={composerDisabled || isPastingImage || (voiceBusy && activeVoice[0] !== 'direct')}
+            disabled={composerDisabled || isPastingImage || (voiceBusy && activeVoice?.[0] !== 'direct')}
             onStateChange={handleDirectVoiceState}
             onTranscript={handleComposerTranscript}
           />
@@ -1756,6 +1799,14 @@ export function DesktopStatusBar({
 
   return (
     <div className={`desktop-status-bar desktop-status-bar-shell workspace-composer${pillMode ? ' pill-composer' : ''}${isActive ? ' pane-active' : ''}${userImages ? ' user-image-composer' : ''}${compactConversation ? ' unified-conversation-composer' : ''}`}>
+      {secretReview?.view === pickerView && <ComposerSecrets review={secretReview}
+        onClose={() => setSecretReview(null)}
+        onInsert={() => {
+          if (secretReview.original === draftText) {
+            setDraftText(draftText.slice(0, secretReview.start) + secretReview.redacted + draftText.slice(secretReview.end));
+          } else setUploadError('Draft changed. Paste again to review.');
+          setSecretReview(null);
+        }} />}
       <MountOnFirstOpen isOpen={isProviderAuthOpen}><LazyPanel name="provider sign-in" resetKey={isProviderAuthOpen}><ProviderAuthModal isOpen={isProviderAuthOpen} onClose={() => setIsProviderAuthOpen(false)} sessionId={sessionId} /></LazyPanel></MountOnFirstOpen>
       {resolvedShowTopRow && (
         <div className="status-bar-meta-row">
@@ -1843,6 +1894,10 @@ export function DesktopStatusBar({
             ))}
           </div>
         )}
+        {showMicButtons && voiceAvailable && imageScopeMatches && userImages?.admission?.audioInput && <VoiceNote
+          key={JSON.stringify([userImages.scopeKey, userImages.generation])}
+          disabled={!canAddUserImages || Boolean(activeVoice) || requiresTransferReview || ownedImageWorkPending}
+          onBusy={setVoiceNoteBusy} onAttach={file => addOwnedFiles([file], 'voice')} />}
         {userImages && (imageScopeMatches ? <UserImageAttachments userImages={userImages} disabled={composerDisabled} onAction={imageAction} />
           : <p role="status">Selected image draft is loading or unavailable.</p>)}
         {currentImageError && currentImageError !== String(userImages?.error || '').slice(0, 400)
@@ -1898,7 +1953,7 @@ export function DesktopStatusBar({
         {!userImages && isPreparingLegacyImage && !isPastingImage && <p className="status-composer-upload-status" role="status">Preparing attachment…</p>}
         <ContextChips chips={contextChips} unavailable={isContextUnavailable} onRemove={index => onComposerChange?.(removeContext(composerValue, index))} />
         {slashSuggestions.length > 0 && (
-          <div className="status-slash-menu" role="listbox" aria-label={activeMention != null ? (mentionThreads.length || mentionPullRequests.length ? 'Mentions' : 'File mentions') : 'Slash commands'}>
+          <div className="status-slash-menu" ref={menuRef} role="listbox" aria-label={activeMention != null ? (mentionThreads.length || mentionPullRequests.length ? 'Mentions' : 'File mentions') : 'Slash commands'}>
             {slashSuggestions.map((suggestion, index) => (
               <button
                 key={suggestion.key || suggestion.cmd}
@@ -1931,7 +1986,7 @@ export function DesktopStatusBar({
             sessionId={sessionId}
             available={voiceAvailable}
             inline
-            disabled={composerDisabled || isPastingImage || (voiceBusy && activeVoice[0] !== 'direct')}
+            disabled={composerDisabled || isPastingImage || (voiceBusy && activeVoice?.[0] !== 'direct')}
             onStateChange={handleDirectVoiceState}
             onTranscript={handleComposerTranscript}
           />
@@ -1990,7 +2045,7 @@ export function DesktopStatusBar({
               showLabel={compactInputOptions}
               disclosureOpen={composerOptionsOpen}
               onStateChange={handleLocalVoiceState}
-              disabled={composerDisabled || isPastingImage || (voiceBusy && activeVoice[0] !== 'local')}
+              disabled={composerDisabled || isPastingImage || (voiceBusy && activeVoice?.[0] !== 'local')}
               onTranscript={handleComposerTranscript}
             />
             <TerminalMicButton
@@ -2002,7 +2057,7 @@ export function DesktopStatusBar({
               showLabel={compactInputOptions}
               disclosureOpen={composerOptionsOpen}
               onStateChange={handleGroqVoiceState}
-              disabled={composerDisabled || isPastingImage || (voiceBusy && activeVoice[0] !== 'groq')}
+              disabled={composerDisabled || isPastingImage || (voiceBusy && activeVoice?.[0] !== 'groq')}
               onTranscript={handleComposerTranscript}
             />
           </>
@@ -2030,7 +2085,7 @@ export function DesktopStatusBar({
               provider="local"
               available={voiceAvailable}
               inline
-              disabled={composerDisabled || isPastingImage || (voiceBusy && activeVoice[0] !== 'local')}
+              disabled={composerDisabled || isPastingImage || (voiceBusy && activeVoice?.[0] !== 'local')}
               onStateChange={handleLocalVoiceState}
               onTranscript={handleComposerTranscript}
             />
@@ -2040,7 +2095,7 @@ export function DesktopStatusBar({
               provider="groq"
               available={voiceAvailable}
               inline
-              disabled={composerDisabled || isPastingImage || (voiceBusy && activeVoice[0] !== 'groq')}
+              disabled={composerDisabled || isPastingImage || (voiceBusy && activeVoice?.[0] !== 'groq')}
               onStateChange={handleGroqVoiceState}
               onTranscript={handleComposerTranscript}
             />

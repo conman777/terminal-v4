@@ -147,6 +147,7 @@ describe('ProviderAuthModal', () => {
     expect(screen.getAllByText('OAuth connected')).toHaveLength(3);
     expect(screen.queryByLabelText('GitHub Copilot API key')).not.toBeInTheDocument();
     expect(screen.getByLabelText('DeepSeek API key')).toBeInTheDocument();
+    expect(screen.getByLabelText('Anthropic API key')).toBeInTheDocument();
     expect(screen.queryByText(/secret/i)).not.toBeInTheDocument();
   });
 

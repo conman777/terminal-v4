@@ -33,7 +33,7 @@ const readStorage = storage => Array.from({ length: storage.length }, (_, index)
 });
 const restoreStorage = (storage, entries) => { storage.clear(); for (const [key, value] of entries) storage.setItem(key, value); };
 
-export function installSelectionPaneR1Fixture() {
+export function installSelectionPaneR1Fixture({ environments = [] } = {}) {
   const savedLocal = readStorage(localStorage), savedSession = readStorage(sessionStorage);
   const priorWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth');
   const priorHtmlAttributes = [...document.documentElement.attributes].map(attribute => [attribute.name, attribute.value]);
@@ -92,7 +92,7 @@ export function installSelectionPaneR1Fixture() {
     if (method === 'GET' && route === '/api/auth/me') return json(user);
     if (method === 'GET' && route === '/api/auth/mode') return json({mode:'password'});
     if (method === 'GET' && route === '/api/health') return json({ status: 'ok', apiLevel: 2, gitSha: 'fixture', builtAt: '2026-12-01T00:00:00Z' });
-    if (method === 'GET' && route === '/api/environments') return json({ environments: [] });
+    if (method === 'GET' && route === '/api/environments') return json({ environments });
     if (method === 'GET' && route === '/api/terminal') return json({ sessions: [] });
     if (method === 'GET' && route === '/api/structured/input-capabilities' && !url.search) return json({ error: 'Not found' }, 404);
     if (method === 'GET' && route === '/api/structured/owner-cleanup' && !url.search) return json({ error: 'Not found' }, 404);

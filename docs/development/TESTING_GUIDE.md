@@ -20,6 +20,20 @@ This document describes how to run and extend the project’s automated tests.
 | Local app smoke | project root | `npm run app:verify` | Checks requirements, API health, production UI, and optional Vite dev UI |
 | Local development wiring | project root | `npm run test:local-dev` | Real Vite HTTP proxy requests and root Playwright discovery; no browser tests executed |
 
+## Local Rust tests on macOS
+
+Run from the repository root with a physical temporary directory and extra
+stack space for nested provider futures in debug builds.
+
+```sh
+TMPDIR="$(cd "${TMPDIR:-/tmp}" && pwd -P)" RUST_MIN_STACK=16777216 npm run rust:test
+```
+
+The background receipt database refuses symlinked paths. Resolving the
+temporary directory avoids the macOS `/var` alias without relaxing that check.
+If a timing-sensitive test fails under load, repeat its exact name with
+`--test-threads=1` and record both results.
+
 ## Continuous Integration
 
 `.github/workflows/ci.yml` runs on every push and pull request (Ubuntu):

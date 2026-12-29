@@ -15,6 +15,21 @@ export function formatBytes(bytes) {
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
+function CleanupPreview({ items }) {
+  const eligible = items.reduce((sum, item) => sum + item.bytes, 0);
+  const count = items.reduce((sum, item) => sum + item.files, 0);
+  return (
+    <div className="storage-preview">
+      <small>Estimated cleanup</small>
+      <strong>{count ? `${formatBytes(eligible)} in ${plural(count, 'file')}` : 'No old files eligible'}</strong>
+      {count > 0 && <ul>{items.map(item => (
+        <li key={item.id}><span>{item.label}</span><span>{plural(item.files, 'file')} · {formatBytes(item.bytes)}</span></li>
+      ))}</ul>}
+      <small>Cleanup checks all accounts again when it runs. Old task history and merged worktrees are checked separately and excluded from this estimate.</small>
+    </div>
+  );
+}
+
 // How much disk space the server's saved data uses, and a button to trim what is safe to trim.
 export function StorageSummary() {
   const [report, setReport] = useState(null);
@@ -55,10 +70,19 @@ export function StorageSummary() {
 
   if (!report) return error ? <p role="alert">{error}</p> : <p role="status">Measuring storage…</p>;
   const rows = report.categories.filter(row => row.bytes > 0).sort((a, b) => b.bytes - a.bytes);
+  const { disk, teamWorktrees, cleanupPreview } = report;
+  const lowSpace = disk?.totalBytes > 0 && (disk.availableBytes < 5_000_000_000 || disk.availableBytes / disk.totalBytes < 0.05);
   return (
     <div className="form-group session-settings-field storage-summary">
       <label>Storage</label>
-      <div className="storage-summary-total"><small>Total used</small><strong>{formatBytes(report.totalBytes)}</strong></div>
+      <div className="storage-overview">
+        <div><small>Total used</small><strong>{formatBytes(report.totalBytes)}</strong></div>
+        {disk?.totalBytes > 0 && <div>
+          <small>Server data drive</small>
+          <strong>{formatBytes(disk.availableBytes)} of {formatBytes(disk.totalBytes)} available</strong>
+        </div>}
+      </div>
+      {lowSpace && <p role="alert">Low disk space. Free up space on the server before starting large jobs.</p>}
       <table className="keyboard-shortcuts-table">
         <thead><tr><th scope="col">Kind of data</th><th scope="col">Size</th></tr></thead>
         <tbody>{rows.map(row => <tr key={row.id}>
@@ -66,12 +90,20 @@ export function StorageSummary() {
           <td>{formatBytes(row.bytes)}</td>
         </tr>)}</tbody>
       </table>
+      {teamWorktrees?.length > 0 && <details className="storage-team">
+        <summary>Your largest team worktrees</summary>
+        <ul>{teamWorktrees.map((tree, index) => (
+          <li key={index}><span>{tree.project} · Task {tree.task} · {tree.title}</span><span>{formatBytes(tree.bytes)}</span></li>
+        ))}</ul>
+        <small>These working copies are included in Git worktrees and checkpoints.</small>
+      </details>}
+      {Array.isArray(cleanupPreview) && <CleanupPreview items={cleanupPreview} />}
       <div className="storage-summary-actions">
         <button type="button" onClick={cleanUp} disabled={cleaning}>{cleaning ? 'Cleaning up…' : 'Clean up now'}</button>
         {outcome && <span role="status">{outcome}</span>}
       </div>
       {error && <p role="alert">{error}</p>}
-      <small>Old finished task runs, screenshots and recordings, abandoned transfers and leftovers from crashes are removed automatically, and Clean up now does it right away. Conversations, terminal history, accounts and unmerged team work are never removed.</small>
+      <small>Clean up now applies the automatic retention rules immediately. Conversations, terminal history, accounts and unmerged team work are kept.</small>
     </div>
   );
 }

@@ -34,6 +34,7 @@ for (const viewport of [{ width: 320, height: 640 }, { width: 1280, height: 800 
       expect(response.ok(), `Could not create isolated terminal: ${response.status()}`).toBe(true);
       sessionId = (await response.json()).session.id;
       await page.reload();
+      if (viewport.width <= 768) await page.getByRole('button', { name: 'More actions', exact: true }).click();
       await page.getByRole('button', { name: viewport.width <= 768 ? 'Files' : 'Open project in Files', exact: true }).click();
       const files = page.getByRole('region', { name: 'Files', exact: true });
       await files.getByRole('button', { name: 'Search project contents', exact: true }).click();

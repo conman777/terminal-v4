@@ -8,8 +8,18 @@ pub(crate) struct BuiltinCli {
     pub help: &'static str,
 }
 
+impl BuiltinCli {
+    pub(crate) fn command(&self) -> &'static str {
+        match self.id {
+            "copilot-cli" => "copilot",
+            "pi-cli" => "pi",
+            id => id,
+        }
+    }
+}
+
 /// Command-line agents Terminal v4 knows how to find, launch and describe.
-pub(crate) const BUILTIN_CLIS: [BuiltinCli; 6] = [
+pub(crate) const BUILTIN_CLIS: [BuiltinCli; 9] = [
     BuiltinCli {
         id: "codex",
         label: "Codex",
@@ -45,6 +55,24 @@ pub(crate) const BUILTIN_CLIS: [BuiltinCli; 6] = [
         label: "Grok CLI",
         login: "grok login",
         help: "Uses local Grok. Run grok login in a terminal on this computer to sign in.",
+    },
+    BuiltinCli {
+        id: "copilot-cli",
+        label: "GitHub Copilot CLI",
+        login: "copilot login",
+        help: "Run copilot login on this computer to sign in to GitHub Copilot CLI.",
+    },
+    BuiltinCli {
+        id: "kiro-cli",
+        label: "Kiro CLI",
+        login: "kiro-cli login",
+        help: "Run kiro-cli login on this computer to sign in to Kiro CLI.",
+    },
+    BuiltinCli {
+        id: "pi-cli",
+        label: "Pi",
+        login: "pi",
+        help: "Start Pi on this computer, then enter /login to connect a provider.",
     },
 ];
 
@@ -169,13 +197,15 @@ pub(crate) fn native_command_in(
     directories: &[std::path::PathBuf],
     windows: bool,
 ) -> Option<Command> {
-    if builtin_cli(provider).is_none() && provider != "node" {
-        return None;
-    }
-    let filename = if windows {
-        format!("{provider}.exe")
+    let program = if provider == "node" {
+        "node"
     } else {
-        provider.to_owned()
+        builtin_cli(provider)?.command()
+    };
+    let filename = if windows {
+        format!("{program}.exe")
+    } else {
+        program.to_owned()
     };
     for directory in directories {
         let executable = directory.join(&filename);
@@ -430,7 +460,7 @@ mod cli_resolution_tests {
     }
 
     #[test]
-    fn built_in_cli_table_lists_the_six_agents_with_their_login_commands() {
+    fn built_in_cli_table_lists_agents_with_their_login_commands() {
         assert_eq!(
             BUILTIN_CLIS
                 .iter()
@@ -443,6 +473,9 @@ mod cli_resolution_tests {
                 ("agy", "Antigravity", "agy"),
                 ("opencode", "OpenCode", "opencode auth login"),
                 ("grok", "Grok CLI", "grok login"),
+                ("copilot-cli", "GitHub Copilot CLI", "copilot login"),
+                ("kiro-cli", "Kiro CLI", "kiro-cli login"),
+                ("pi-cli", "Pi", "pi"),
             ]
         );
         assert!(builtin_cli("grok").is_some() && builtin_cli("hermes").is_none());
@@ -452,12 +485,16 @@ mod cli_resolution_tests {
     fn every_built_in_cli_resolves_from_an_install_directory_and_unknown_names_do_not() {
         let root = tempfile::tempdir().unwrap();
         for cli in &BUILTIN_CLIS {
-            touch(root.path(), cli.id);
+            touch(root.path(), cli.login.split_whitespace().next().unwrap());
         }
         touch(root.path(), "hermes");
         for cli in &BUILTIN_CLIS {
             let command = native_command_in(cli.id, &[root.path().into()], false).unwrap();
-            assert_eq!(command.as_std().get_program(), root.path().join(cli.id));
+            assert_eq!(
+                command.as_std().get_program(),
+                root.path()
+                    .join(cli.login.split_whitespace().next().unwrap())
+            );
         }
         assert!(native_command_in("hermes", &[root.path().into()], false).is_none());
         assert!(native_command_in("grok", &[], false).is_none());

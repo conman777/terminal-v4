@@ -378,6 +378,7 @@ fn external_output(
             .as_str()
             .ok_or("Image has no MIME type")?
             .to_owned();
+        artifacts::extension(&mime)?;
         let encoded = value[field]
             .as_str()
             .ok_or("Image has no encoded data")?

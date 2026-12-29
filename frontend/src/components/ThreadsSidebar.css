@@ -423,3 +423,26 @@ aside.pro-sidebar.threads-sidebar.has-fixed-rail .pro-sidebar-rail {
 }
 /* The final stretch to the rail fades out (and back in when opening), tied to where the edge is. */
 .workspace-panel.is-morphing .pro-sidebar.threads-sidebar .threads-fold-inner { opacity: var(--workspace-panel-reveal, 1); }
+
+.threads-custom-group { margin: 6px 8px; }
+.threads-custom-group summary { padding: 6px; font-weight: 600; overflow-wrap: anywhere; }
+.threads-custom-group button {
+  width: 100%; display: flex; align-items: baseline; gap: 8px; justify-content: space-between;
+  padding: 7px 8px; border: 0; border-radius: 6px; background: transparent; color: inherit;
+}
+.threads-custom-group button:is(:hover, [aria-current]) { background: var(--bg-hover); }
+.threads-custom-group :is(span, small) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.threads-custom-group small { max-width: 40%; color: var(--text-secondary); }
+.threads-group-dialog {
+  width: min(350px, 90vw); background: var(--bg-surface); color: var(--text-primary);
+  padding: 18px; border: 1px solid var(--border-subtle); border-radius: 12px; overflow-wrap: anywhere;
+}
+.threads-group-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.threads-group-dialog :is(h3,p) { margin: 0 0 10px; }
+.threads-group-dialog label { display: block; margin-top: 12px; }
+.threads-group-dialog :is(input,button) {
+  border: 1px solid var(--border-subtle); background: var(--bg-hover); color: inherit;
+  margin: 6px 6px 0 0; border-radius: 6px; padding: 8px;
+}
+.threads-group-dialog > button, .threads-group-dialog input { width: 100%; text-align: left; }
+.threads-group-dialog button:not(:disabled):hover { border-color: var(--accent-primary); }

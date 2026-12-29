@@ -138,6 +138,11 @@ pub async fn require_auth(
         request.extensions_mut().insert(user);
         return next.run(request).await;
     }
+    // Static frames carry a scoped ticket. A host cookie can belong to another
+    // account on a different port, so ignore it for both identity and root checks.
+    if request.uri().path() == "/api/preview" && query_token(&request, "previewToken").is_some() {
+        request.headers_mut().remove(axum::http::header::COOKIE);
+    }
     let mut query_access_used = false;
     let mut runtime_credential = None;
     let mut local_authority = None;

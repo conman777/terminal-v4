@@ -33,6 +33,8 @@ struct NativeTranscript {
     workspace_path: String,
     title: String,
     messages: Vec<NativeMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_usage: Option<Value>,
     truncated: bool,
 }
 #[derive(Deserialize)]
@@ -187,7 +189,29 @@ fn retain(
         text: clipped,
     });
 }
+fn claude_source_usage(message: &Value) -> Option<Value> {
+    let usage = message.get("usage")?;
+    let mut counters = serde_json::Map::new();
+    for (source, key) in [
+        ("input_tokens", "inputTokens"),
+        ("output_tokens", "outputTokens"),
+        ("cache_read_input_tokens", "cacheReadTokens"),
+        ("cache_creation_input_tokens", "cacheCreationTokens"),
+        ("context_tokens", "contextTokens"),
+        ("context_window", "contextWindow"),
+    ] {
+        if let Some(count) = usage[source]
+            .as_u64()
+            .filter(|n| *n <= 9_007_199_254_740_991)
+        {
+            counters.insert(key.into(), count.into());
+        }
+    }
+    (!counters.is_empty()).then_some(Value::Object(counters))
+}
+
 fn parse_jsonl(provider: &str, body: &str, expected: &Path) -> Option<NativeTranscript> {
+    let mut source_usage = None;
     let mut id = String::new();
     let mut matching = false;
     let mut messages: Vec<NativeMessage> = Vec::new();
@@ -304,6 +328,7 @@ fn parse_jsonl(provider: &str, body: &str, expected: &Path) -> Option<NativeTran
             active.reverse();
         }
         for record in active.into_iter().filter(visible) {
+            let before = messages.len();
             retain(
                 &mut messages,
                 record["type"].as_str().unwrap(),
@@ -311,6 +336,9 @@ fn parse_jsonl(provider: &str, body: &str, expected: &Path) -> Option<NativeTran
                 &mut used,
                 &mut truncated,
             );
+            if messages.len() > before && record["type"] == "assistant" {
+                source_usage = claude_source_usage(&record["message"]);
+            }
         }
     }
     if !matching || id.is_empty() || id.len() > 200 || messages.is_empty() {
@@ -334,6 +362,7 @@ fn parse_jsonl(provider: &str, body: &str, expected: &Path) -> Option<NativeTran
         workspace_path: expected.to_string_lossy().into_owned(),
         title,
         messages,
+        source_usage,
         truncated,
     })
 }
@@ -467,6 +496,7 @@ fn scan_hermes(database: &Path, expected: &Path) -> Result<Vec<NativeTranscript>
                 workspace_path: expected.to_string_lossy().into_owned(),
                 title,
                 messages,
+                source_usage: None,
                 truncated,
             });
         }
@@ -531,6 +561,7 @@ fn v4_transcripts(data: &Path, owner: &str, path: &Path) -> Vec<NativeTranscript
                     .unwrap_or_default(),
                 workspace_path: path.to_string_lossy().into_owned(),
                 messages,
+                source_usage: None,
                 truncated,
             }
         })
@@ -917,7 +948,14 @@ mod persisted_io_tests {
                 "assistant",
                 "Discarded answer",
             ),
-            row("active-answer", Some("first"), "assistant", "Kept answer"),
+            {
+                let mut answer = row("active-answer", Some("first"), "assistant", "Kept answer");
+                answer["message"]["usage"] = serde_json::json!({
+                    "input_tokens": 50, "output_tokens": 2, "cache_read_input_tokens": 7200,
+                    "cache_creation_input_tokens": -1, "private": "do not store"
+                });
+                answer
+            },
         ]
         .iter()
         .map(ToString::to_string)
@@ -965,6 +1003,10 @@ mod persisted_io_tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            imported["sourceUsage"],
+            serde_json::json!({"inputTokens":50,"outputTokens":2,"cacheReadTokens":7200})
+        );
         assert_eq!(
             imported["messages"],
             serde_json::json!([

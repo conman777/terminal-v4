@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { apiFetch } from '../utils/api';
+import { getEnvironmentCacheScope, subscribeEnvironment } from '../utils/remoteEnvironments';
+import { TaskWorkflows } from './TaskWorkflows';
 import './WorkspaceTasksPanel.css';
 import { setVisibleInterval } from '../utils/visibleInterval';
 
@@ -47,17 +49,26 @@ export function describeLastRun(schedule, tasks) {
   return { text: `Last run ${when} · ${task.status}`, error: task.status === 'completed' ? '' : task.error || '' };
 }
 
-export function WorkspaceTasksPanel({ workspacePath = '', currentSessionId, onInsertPrompt, latestAssistantText = '' }) {
+const scopeKey = () => JSON.stringify(getEnvironmentCacheScope());
+
+export function WorkspaceTasksPanel(props) {
+  const scope = useSyncExternalStore(subscribeEnvironment, scopeKey);
+  return <TaskEditor key={scope + props.workspacePath} {...props} />;
+}
+
+function TaskEditor({ workspacePath = '', currentSessionId, onInsertPrompt, latestAssistantText = '' }) {
   const [tasks, setTasks] = useState([]);
   const [agents, setAgents] = useState(null);
   const [catalogError, setCatalogError] = useState('');
   const [catalogRefresh, setCatalogRefresh] = useState(0);
   const [catalogLoading, setCatalogLoading] = useState(true);
+  const [edit, setEdit] = useState(null);
   const [schedules, setSchedules] = useState([]);
   const [advancedTiming, setAdvancedTiming] = useState(null);
   const [capabilityRefresh, setCapabilityRefresh] = useState(0);
   const [prompt, setPrompt] = useState('');
   const [provider, setProvider] = useState('claude');
+  const explicitProvider = useRef(false);
   const [model, setModel] = useState('');
   const [scheduleName, setScheduleName] = useState('');
   const [intervalSeconds, setIntervalSeconds] = useState('3600');
@@ -86,7 +97,7 @@ export function WorkspaceTasksPanel({ workspacePath = '', currentSessionId, onIn
       if (controller.signal.aborted) return;
       const choices = catalog.agents.filter(agent => agent.capabilities?.durableTasks);
       setAgents(choices);
-      setProvider(current => choices.some(agent => agent.id === current) ? current : choices.find(agent => agent.available)?.id || choices[0]?.id || 'claude');
+      if (!explicitProvider.current) setProvider(current => choices.some(agent => agent.id === current) ? current : choices.find(agent => agent.available)?.id || choices[0]?.id || 'claude');
     }).catch(() => {
       if (!controller.signal.aborted) setCatalogError('Agent availability could not be checked. Native launch failures will be recorded with the task.');
     }).finally(() => { if (!controller.signal.aborted) setCatalogLoading(false); });
@@ -124,6 +135,7 @@ export function WorkspaceTasksPanel({ workspacePath = '', currentSessionId, onIn
     const controller = new AbortController();
     setTasks([]);
     setSchedules([]);
+    setEdit(null);
     setLoaded(false);
     setPending(false);
     setError(''); setLoadError('');
@@ -148,6 +160,7 @@ export function WorkspaceTasksPanel({ workspacePath = '', currentSessionId, onIn
       if (version !== generation.current) return;
       if (clearDraft) setPrompt(current => current === prompt ? '' : current);
       await load(undefined);
+      return version === generation.current;
     } catch (failure) {
       if (version === generation.current) setError(failure.message || 'Unable to update task');
     } finally {
@@ -169,9 +182,26 @@ export function WorkspaceTasksPanel({ workspacePath = '', currentSessionId, onIn
       {(catalogError || agents?.length === 0) && <button type="button" disabled={catalogLoading || pending} onClick={() => setCatalogRefresh(value => value + 1)}>Recheck task agents</button>}
       {!workspacePath && <p>Choose a workspace to queue tasks.</p>}
       {(error || loadError) && <div role="alert">{error}{loadError && <><p>{loadError}</p><p>Task list may be out of date. Retry to check its current state.</p></>}<button type="button" onClick={() => { setError(''); load(undefined); }}>Retry tasks</button></div>}
+      {workspacePath && getEnvironmentCacheScope().identity && <TaskWorkflows input={input} pending={pending || catalogLoading} onSave={setScheduleName} onLoad={workflow => {
+        setPrompt(workflow.prompt);
+        if (workflow.provider) {
+          explicitProvider.current = true;
+          setProvider(workflow.provider);
+          setModel(workflow.model || '');
+        }
+        setScheduleName(workflow.name);
+        setEnabled(false);
+        setDeliverTelegram(false);
+      }} />}
       <form onSubmit={(event) => { event.preventDefault(); if (canQueue) mutate('/api/workspace/tasks', { method: 'POST', body: input }, true); }}>
         <div className="workspace-task-options">
-          <label>Task agent<select value={provider} disabled={catalogLoading || agentChoices.length === 0} onChange={(event) => setProvider(event.target.value)}>{agentChoices.length === 0 && <option value="">No compatible agents</option>}{agentChoices.map(agent => <option key={agent.id} value={agent.id} disabled={agent.available === false}>{agent.label}{agent.available === false ? ' (unavailable)' : ''}</option>)}</select></label>
+          <label>Task agent<select value={provider} disabled={catalogLoading || agentChoices.length === 0} onChange={event => {
+            explicitProvider.current = true;
+            setProvider(event.target.value);
+          }}>
+            {!selectedAgent && <option value={provider} disabled>{provider} (unavailable)</option>}
+            {agentChoices.map(agent => <option key={agent.id} value={agent.id} disabled={agent.available === false}>{agent.label}{agent.available === false ? ' (unavailable)' : ''}</option>)}
+          </select></label>
           <label>Model (optional)<input value={model} maxLength={200} onChange={(event) => setModel(event.target.value)} placeholder="Agent default" /></label>
         </div>
         <label>Task prompt<textarea value={prompt} maxLength={32000} rows={4} onChange={(event) => setPrompt(event.target.value)} placeholder="Describe what this task should accomplish…" /></label>
@@ -243,6 +273,19 @@ export function WorkspaceTasksPanel({ workspacePath = '', currentSessionId, onIn
             {(() => { const last = describeLastRun(schedule, tasks); return <><small className="workspace-schedule-last">{last.text}</small>{last.error && <p className="workspace-task-error">Last error: {last.error}</p>}</>; })()}
             {schedule.missedRuns > 0 && <small className="workspace-schedule-missed">{`Missed ${schedule.missedRuns} scheduled ${schedule.missedRuns === 1 ? 'run' : 'runs'} while the app server was not running${schedule.lastMissedAt ? ` (latest ${new Date(schedule.lastMissedAt).toLocaleString()})` : ''}.`}</small>}
             <label className="workspace-schedule-checkbox"><input type="checkbox" disabled={pending} checked={schedule.deliverTo === 'telegram'} aria-label={'Send ' + schedule.name + ' results to Telegram'} onChange={(event) => mutate('/api/workspace/schedules/' + schedule.id, { method: 'PATCH', body: { deliverTo: event.target.checked ? 'telegram' : null } })} />Send results to Telegram</label>
+            {edit?.id === schedule.id && <div>
+              <label>Scheduled prompt<textarea maxLength={32000} value={edit.prompt} disabled={pending}
+                onChange={event => setEdit({ ...edit, prompt: event.target.value })} /></label>
+              {(schedule.enabled || edit.expected !== schedule.prompt) && <p role="alert">Schedule changed. Copy your draft before reopening the paused schedule.</p>}
+              <button type="button" disabled={pending || schedule.enabled || !edit.prompt.trim() || edit.expected !== schedule.prompt}
+                onClick={async () => {
+                  const saved = await mutate('/api/workspace/schedules/' + schedule.id, { method: 'PATCH', body: { promptEdit: { expected: edit.expected, prompt: edit.prompt.trim() } } });
+                  if (saved) setEdit(null);
+                }}>Save prompt</button>
+              <button type="button" disabled={pending} onClick={() => setEdit(null)}>Cancel edit</button>
+            </div>}
+            {!edit && !schedule.enabled && !schedule.skill && schedule.prompt && !(schedule.runOnceAt != null && schedule.lastTaskId) &&
+              <button type="button" disabled={pending} onClick={() => setEdit({ id: schedule.id, expected: schedule.prompt, prompt: schedule.prompt })}>Edit prompt</button>}
             <div className="workspace-task-actions">
               {!(schedule.runOnceAt != null && schedule.lastTaskId) && <button type="button" disabled={pending} aria-label={(schedule.enabled ? 'Pause ' : 'Enable ') + schedule.name} onClick={() => mutate('/api/workspace/schedules/' + schedule.id, { method: 'PATCH', body: { enabled: !schedule.enabled } })}>{schedule.enabled ? 'Pause' : 'Enable'}</button>}
               {!(schedule.runOnceAt != null && schedule.lastTaskId) && <button type="button" disabled={pending} aria-label={'Run ' + schedule.name + ' now'} onClick={() => mutate('/api/workspace/schedules/' + schedule.id + '/run', { method: 'POST' })}>Run now</button>}

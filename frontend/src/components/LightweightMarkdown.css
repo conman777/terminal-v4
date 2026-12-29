@@ -33,9 +33,13 @@
   transition: border-color .15s ease, color .15s ease;
 }
 .lightweight-markdown a:hover { border-bottom-color: var(--accent-primary); }
-.lightweight-markdown .md-file-link {
+.lightweight-markdown .md-citation {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 1px 7px;
   border: 1px solid color-mix(in srgb, var(--accent-primary) 24%, var(--border-subtle));
   border-radius: 6px;
@@ -48,11 +52,21 @@
   vertical-align: baseline;
   transition: background .15s ease, border-color .15s ease;
 }
-.lightweight-markdown .md-file-link:hover {
+.lightweight-markdown .md-citation[data-source]::after {
+  content: attr(data-source);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font: 400 11.5px/1.4 var(--font-ui);
+  unicode-bidi: isolate;
+  direction: ltr;
+}
+.lightweight-markdown .md-file-link[data-source]::after { font-family: var(--font-mono); }
+.lightweight-markdown .md-citation:hover {
   background: color-mix(in srgb, var(--accent-primary) 16%, var(--bg-surface));
   border-color: color-mix(in srgb, var(--accent-primary) 45%, var(--border-default));
 }
-.lightweight-markdown .md-file-link:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+.lightweight-markdown .md-citation:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
 .lightweight-markdown .md-code-block { overflow: hidden; margin: 16px 0; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--bg-surface); }
 .lightweight-markdown .md-code-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; min-height: 34px; padding: 4px 10px 4px 14px; border-bottom: 1px solid var(--border-subtle); background: color-mix(in srgb, var(--bg-elevated) 55%, var(--bg-surface)); }
 .lightweight-markdown .md-code-language { color: var(--text-muted); font: 500 11.5px/1.4 var(--font-ui); text-transform: uppercase; letter-spacing: 0.04em; }

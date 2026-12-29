@@ -973,6 +973,22 @@ describe('DesktopStatusBar', () => {
     expect([onComposerChange.mock.calls, onComposerSubmit.mock.calls]).toEqual([[['Use the "Release Notes" skill (instructions: /skills/release-notes/SKILL.md). ']], []]);
   });
 
+  it('dismisses suggestions until the draft changes without losing text', () => {
+    const props = buildProps({ aiType: 'codex', composerValue: '/' });
+    const view = render(<DesktopStatusBar {...props} />);
+    const composer = screen.getByRole('textbox', { name: 'Command composer' });
+    const menu = () => screen.queryByRole('listbox', { name: 'Slash commands' });
+    expect(menu()).toBeVisible();
+    fireEvent.keyDown(composer, { key: 'Escape' });
+    expect(menu()).toBeNull();
+    expect(composer).toHaveValue('/');
+    view.rerender(<DesktopStatusBar {...props} composerValue="/mo" />);
+    expect(menu()).toBeVisible();
+    fireEvent.pointerDown(document.body, { pointerType: 'touch' });
+    expect(menu()).toBeNull();
+    expect(composer).toHaveValue('/mo');
+  });
+
   it('submits the selected slash suggestion when Enter is pressed', () => {
     const onComposerChange = vi.fn();
     const onComposerSubmit = vi.fn();

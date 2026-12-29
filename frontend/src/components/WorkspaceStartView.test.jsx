@@ -428,7 +428,7 @@ describe('WorkspaceStartView', () => {
   it('discovers workspace branches and uses a selected branch while retaining manual input and the prompt', async () => {
     const base = apiFetchMock.getMockImplementation();
     apiFetchMock.mockImplementation(async (url, options) => String(url).startsWith('/api/workspace/git/branches?')
-      ? { ok: true, json: async () => ({ branches: ['refs/heads/main', 'refs/remotes/origin/release'], truncated: false }) }
+      ? { ok: true, json: async () => ({ branches: ['refs/heads/main', 'refs/remotes/origin/release'], currentBranch: 'main', truncated: false }) }
       : String(url) === '/api/workspace/git/worktrees'
         ? { ok: true, json: async () => ({ path: '/worktrees/task' }) }
         : base(url, options));
@@ -438,6 +438,8 @@ describe('WorkspaceStartView', () => {
     fireEvent.click(screen.getByRole('menuitemradio', { name: /New worktree/ }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Command composer' }), { target: { value: 'Keep the task' } });
     const choices = await screen.findByRole('combobox', { name: 'Choose a base branch' });
+    expect(screen.getByRole('option', { name: 'main (current)' })).toHaveValue('refs/heads/main');
+    expect(choices).toHaveValue('');
     fireEvent.change(choices, { target: { value: 'refs/remotes/origin/release' } });
     expect(screen.getByRole('textbox', { name: 'Worktree base branch or commit' })).toHaveValue('refs/remotes/origin/release');
     expect(screen.getByRole('textbox', { name: 'Command composer' })).toHaveValue('Keep the task');
@@ -681,6 +683,10 @@ describe('WorkspaceStartView', () => {
     render(<AutocorrectProvider><WorkspaceStartView currentPath="/project" onSubmitPrompt={vi.fn()} /></AutocorrectProvider>);
     expect(await screen.findByRole('alert')).toHaveTextContent('No compatible agents are available');
     expect(screen.getByRole('button', { name: 'Retry loading agents' })).toBeEnabled();
+    expect(screen.getByRole('textbox', { name: 'Command composer' })).toHaveAttribute('placeholder', 'Describe your task…');
+    apiFetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ agents: [] }) });
+    fireEvent.click(screen.getByRole('button', { name: 'Retry loading agents' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Agent check 2: No compatible agents are available');
     expect(screen.getByRole('button', { name: 'Start task' })).toBeDisabled();
     expect(screen.getByRole('textbox', { name: 'Command composer' })).toBeEnabled();
     expect(screen.queryByText('Project selected. Describe your task above, then send to start.')).not.toBeInTheDocument();
@@ -697,6 +703,7 @@ describe('WorkspaceStartView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry loading agents' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Start task' })).toBeEnabled());
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(apiFetchMock).toHaveBeenCalledWith('/api/agent/catalog?refresh=true', expect.anything());
     expect(composer).toHaveValue('Keep this task through retry');
     expect(submit).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Start task' }));
@@ -1197,4 +1204,21 @@ describe('WorkspaceStartView', () => {
       expect(onSelectHistorySession).toHaveBeenCalledWith('ss-win');
     });
   });
+});
+
+it('prepares a bounded Orchestra UI test batch without sending or losing the user draft', async () => {
+  const submit = vi.fn();
+  render(<AutocorrectProvider><WorkspaceStartView currentPath="/project" onSubmitPrompt={submit} /></AutocorrectProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Orchestra' }));
+  const input = screen.getByRole('textbox', { name: 'Command composer' });
+  fireEvent.change(input, { target: { value: 'Cart checkout' } });
+  fireEvent.click(screen.getByText('Test my application'));
+  fireEvent.change(screen.getByLabelText('Total journeys'), { target: { value: '25' } });
+  fireEvent.change(screen.getByLabelText('Test batch'), { target: { value: '3' } });
+  fireEvent.click(screen.getByText('Prepare draft'));
+  expect(input.value).toContain('Cart checkout');
+  expect(input.value).toContain('21–25 of 25');
+  expect(screen.getByText('Prepare draft')).toBeDisabled();
+  expect(input.value).toContain('5 separate tasks');
+  expect(submit).not.toHaveBeenCalled();
 });

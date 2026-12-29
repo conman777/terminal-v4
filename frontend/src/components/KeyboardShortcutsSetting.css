@@ -9,3 +9,10 @@
 .telegram-connect { display: flex; gap: 8px; margin: 8px 0; }
 .telegram-connect input { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid var(--border-default); border-radius: 8px; background: var(--bg-base); color: var(--text-primary); font: inherit; }
 .telegram-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.usage-year { display: grid; gap: 8px; margin-bottom: 14px; padding: 12px; border: 1px solid var(--border-default); border-radius: 10px; }
+.usage-year :is(header,li) { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.usage-year header label { margin: 0; font-size: 12px; }
+.usage-year select { width: auto; padding: 4px 6px; margin-left: 6px; }
+.usage-year ol { padding: 0; margin: 0; }
+.usage-year li { padding: 6px 0; border-bottom: 1px solid var(--border-subtle); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.usage-year a { color: var(--accent-primary); width: fit-content; }

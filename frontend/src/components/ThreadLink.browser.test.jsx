@@ -80,6 +80,26 @@ const copied = page => page.evaluate(() => window.__copied);
 const noSideways = page => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
 
 describe('Copy link in a real browser', () => {
+  it('pins a shortcut and opens the selected thread in a separate browser window', async () => {
+    const { context, page } = await open('sidebar', 1100);
+    try {
+      const menu = page.getByRole('button', { name: 'Thread actions for Alpha conversation about layout' });
+      await menu.click();
+      await page.getByRole('menuitem', { name: 'Pinned groups…' }).click();
+      await page.getByLabel('New group name').fill('Launch');
+      await page.getByRole('button', { name: 'Create and pin' }).click();
+      await page.getByRole('button', { name: 'Launch / Alpha conversation about layout' }).waitFor();
+      await menu.click();
+      const [popup] = await Promise.all([
+        context.waitForEvent('page', { timeout: 5000 }),
+        page.getByRole('menuitem', { name: 'Open in new window' }).click(),
+      ]);
+      await popup.waitForLoadState();
+      expect([page.url(), popup.url(), await popup.evaluate(() => window.opener === null)])
+        .toEqual([`${origin}/?s=sidebar`, `${origin}/?s=sidebar&thread=${SESSION}`, true]);
+    } finally { await context.close(); }
+  }, 60000);
+
   it('desktop 1100: the thread menu copies the link and confirms inside the row', async () => {
     const { context, page } = await open('sidebar', 1100);
     try {

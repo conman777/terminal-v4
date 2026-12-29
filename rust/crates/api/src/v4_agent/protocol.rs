@@ -379,6 +379,15 @@ pub(super) fn request(
         .map(|selection| selection.output_tokens)
         .unwrap_or(super::provider_config::DEFAULT_OUTPUT_TOKENS);
     let mut history = map_images(history, |image| {
+        if image["mimeType"] == "audio/wav" {
+            if transport == "openai-chat"
+                && super::user_images::supports_voice_notes(provider, model)
+                && image["data"].is_string()
+            {
+                return json!({"type":"input_audio","input_audio":{"data":image["data"],"format":"wav"}});
+            }
+            return json!({"type":if transport == "openai-responses" { "input_text" } else { "text" }, "text":"[Voice note omitted. This model cannot receive audio.]"});
+        }
         if selection
             .as_ref()
             .is_some_and(|selection| selection.image_input == Some(false))

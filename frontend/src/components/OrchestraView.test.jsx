@@ -833,7 +833,7 @@ describe('OrchestraView big plans', () => {
 
     it('adds blocked and failed counts only when there are some', () => {
       const { container } = renderView({ messages: messages(tasks(6)) }, { team: { ...teamView({ 0: 'done', 1: 'needs', 2: 'failed', 3: 'failed' }), failures: { 3: 'Not started: an earlier task needs attention first.' } } });
-      expect(container.querySelector('.orc-progress-text').textContent).toBe('1 of 6 done · 2 waiting · 2 blocked · 1 failed');
+      expect(container.querySelector('.orc-progress-text').textContent).toBe('1 of 6 done · 2 waiting · 1 blocked · 1 skipped · 1 failed');
     });
 
     it('keeps the same text while only a task\'s note changes, so it is announced only when a count changes', () => {
@@ -955,6 +955,40 @@ describe('OrchestraView big plans', () => {
       const toggle = () => screen.queryByRole('switch', { name: 'Look only' });
       const lookStart = list => `${TEAM_START_TEXT}\n\n<orchestra-plan-edits>\nThe user edited the plan. Use exactly these tasks:\n{"tasks":${JSON.stringify(list)},"lookOnly":true}\n</orchestra-plan-edits>`;
       afterEach(() => resetServerCapabilitiesForTests());
+
+      it('defaults a UI test batch to look-only at plan review', async () => {
+        await serverLevel(4);
+        const { steps, flow } = buildOrchestraGraph({ messages: messages(lead, false) });
+        const onSend = vi.fn();
+        render(<OrchestraView steps={[{ kind: 'user', text: 'UI test journeys 1–5 of 5', key: 'qa' }, ...steps.filter(step => step.kind !== 'user')]} flow={flow} onSend={onSend} team={{ members: team.members }} />);
+        expect(toggle()).toHaveAttribute('aria-checked', 'true');
+        start();
+        await waitFor(() => expect(onSend.mock.calls[0][0]).toContain('"lookOnly":true'));
+      });
+
+      it('offers one automatic repair only on a supported writable plan with a final reviewer', async () => {
+        const repair = () => screen.queryByRole('switch', { name: 'Auto repair' });
+        await serverLevel(3);
+        mountPlan();
+        expect(repair()).toBeNull();
+        cleanup();
+        await serverLevel(4);
+        mountPlan(lead, { sharedFolder: true });
+        expect(repair()).toBeNull();
+        cleanup();
+        mountPlan(lead.slice(0, -1));
+        expect(repair()).toBeNull();
+        cleanup();
+        const { onSend } = mountPlan();
+        expect(repair()?.getAttribute('aria-checked')).toBe('false');
+        fireEvent.click(toggle());
+        expect(repair()).toBeNull();
+        fireEvent.click(toggle());
+        fireEvent.click(repair());
+        start();
+        await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+        expect(onSend.mock.calls[0][0]).toContain('"autoRepair":true');
+      });
 
       it('is hidden until the server reports API level 3, and says what it does once shown', async () => {
         resetServerCapabilitiesForTests();
@@ -1683,18 +1717,33 @@ describe('OrchestraView run controls', () => {
 
   it('merges a refused task again and lists the worktrees an earlier attempt left', () => {
     const team = view({ 0: 'done', 1: 'done' }, [
-      { state: 'done', merge: 'notMerged', mergeNote: 'app.js conflicts with main.' }, { state: 'done', merge: 'merged' }, { state: 'waiting' },
-    ], { leftovers: [{ task: 0, id: 'w1', path: '/tmp/work/task-1', branch: 'codex/task-1-old' }] });
+      { state: 'done', merge: 'notMerged' }, { state: 'done', merge: 'merged' }, { state: 'waiting' },
+    ], { leftovers: [{ task: 0, id: 'w1', path: '/tmp/work/task-1', branch: 'codex/task-1-old' }] },
+      { unmerged: { 0: { note: 'It clashes with other changes in app.js.', path: '/tmp/work/task-1-new', branch: 'codex/task-1-new' } } });
     show(team);
-    expect(within(panelOf('Add filters')).getByText('Not merged: app.js conflicts with main.')).toBeInTheDocument();
+    const panel = panelOf('Add filters');
+    expect([panel.querySelector('.orc-task-state').textContent, panel.querySelector('.orc-task-state').getAttribute('aria-label'), panel.textContent.includes('/tmp/work')]).toEqual(['Not merged', 'Not merged', false]);
+    expect(document.querySelector('.orc-progress-text').textContent).toBe('1 of 3 done · 1 waiting · 1 not merged');
+    expect(within(panel).getByText('Finished, but not in your project yet. It clashes with other changes in app.js.')).toBeInTheDocument();
+    expect(within(panel).queryByRole('button', { name: 'Retry' })).toBeNull();
     fireEvent.click(within(panelOf('Add filters')).getByRole('button', { name: 'Merge again' }));
     expect(team.control.mergeAgain).toHaveBeenCalledWith(0);
     cleanup();
     show(team, 'p1:task:0');
     const detail = screen.getByRole('group', { name: 'Task 1 details' });
+    expect(within(detail).getByText('Where its work is kept')).toBeInTheDocument();
+    expect(within(detail).getByText('/tmp/work/task-1-new')).toBeInTheDocument();
     expect(within(detail).getByText('Left from an earlier attempt')).toBeInTheDocument();
     expect(within(detail).getByText('/tmp/work/task-1')).toBeInTheDocument();
     expect(within(detail).getByText('codex/task-1-old')).toBeInTheDocument();
+  });
+
+  it('says a task is not merged on the phone too, where the run controls are not shown', () => {
+    const team = view({ 0: 'done', 1: 'done' }, [], {}, { control: undefined, unmerged: { 0: { note: 'It clashes with other changes in app.js.', path: '/w', branch: 'b' } } });
+    show(team);
+    const panel = panelOf('Add filters');
+    expect([panel.querySelector('.orc-task-state').textContent, within(panel).queryByRole('button', { name: 'Merge again' })]).toEqual(['Not merged', null]);
+    expect(within(panel).getByText('Finished, but not in your project yet. It clashes with other changes in app.js.')).toBeInTheDocument();
   });
 
   it('shows a run that stopped on repeated errors with Resume, and an action refusal', () => {

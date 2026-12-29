@@ -17,7 +17,7 @@ let browser, css, markup;
 beforeAll(async () => {
   if (!enabled) return;
   setUser({ id: 'preview-layout-fixture' });
-  const view = render(<ProjectFilePreview sessionId="ss-fixture" root="/fixture" file={{ path: 'src/example.js', line: 2 }} onClose={() => {}} onShowInFiles={() => true} />);
+  const view = render(<ProjectFilePreview editable onQuote={() => {}} sessionId="ss-fixture" root="/fixture" file={{ path: 'src/example.js', line: 2 }} onClose={() => {}} onShowInFiles={() => true} />);
   await screen.findByText('Lines 1–9 of 35');
   markup = document.body.innerHTML;
   view.unmount();

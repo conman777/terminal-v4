@@ -151,11 +151,13 @@ fn platform_data_root() -> Option<PathBuf> {
 
 /// The capability level of this server, which the frontend compares with the level it needs.
 /// Bump it when the frontend starts depending on a new server capability.
-pub const API_LEVEL: u32 = 3;
+pub const API_LEVEL: u32 = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HealthResponse {
+    #[serde(default)]
+    pub mac_path_aliases: bool,
     pub status: String,
     pub api_level: u32,
     pub git_sha: String,
@@ -165,6 +167,7 @@ pub struct HealthResponse {
 impl HealthResponse {
     pub fn ok(git_sha: &str, built_at: &str) -> Self {
         Self {
+            mac_path_aliases: cfg!(target_os = "macos"),
             status: "ok".to_string(),
             api_level: API_LEVEL,
             git_sha: git_sha.to_string(),
@@ -321,6 +324,8 @@ pub struct TerminalSessionSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TerminalStreamEvent {
+    #[serde(rename = "ptySize", skip_serializing_if = "Option::is_none")]
+    pub pty_size: Option<[u16; 2]>,
     pub text: String,
     pub ts: i64,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -1,7 +1,8 @@
 import { getEnvironmentStorage, getActiveEnvironment } from '../utils/remoteEnvironments';
 import { createContext, useContext, useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import { apiFetch } from '../utils/api';
-import { normalizeProjectPath } from '../utils/projectPaths';
+import { normalizeProjectPath, projectPathIdentity } from '../utils/projectPaths';
+import { useServerInfo } from '../utils/serverCapabilities';
 import { isOrchestraCheckoutPath } from '../utils/projectBadge';
 import { useAuth } from './AuthContext';
 
@@ -45,7 +46,7 @@ function sanitizeStringList(value, limit) {
     if (typeof entry !== 'string') return;
     const trimmed = entry.trim();
     if (!trimmed) return;
-    const dedupeKey = trimmed.toLowerCase();
+    const dedupeKey = projectPathIdentity(trimmed).toLowerCase();
     if (seen.has(dedupeKey)) return;
     seen.add(dedupeKey);
     next.push(trimmed);
@@ -100,12 +101,12 @@ export function FolderProvider({ children }) {
     } catch (error) {
       console.error('Failed to sync folder settings', error);
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, remotePreferences]);
 
   // Add a folder to recent list (max 10, no duplicates)
   const addRecentFolder = useCallback((folder) => {
     if (!folder || isOrchestraCheckoutPath(folder)) return;
-    const recentWith = list => sanitizeRecentFolders([folder, ...list.filter(f => f.toLowerCase() !== folder.toLowerCase())]);
+    const recentWith = list => sanitizeRecentFolders([folder, ...list.filter(f => normalizeProjectPath(f) !== normalizeProjectPath(folder))]);
     const unchanged = (next, list) => next.length === list.length && next.every((entry, index) => entry === list[index]);
     // Opening the folder that is already first changes nothing, so nothing is saved and a pending hydration still applies.
     if (unchanged(recentWith(folderSettingsRef.current.recentFolders), folderSettingsRef.current.recentFolders)) return;
@@ -117,14 +118,14 @@ export function FolderProvider({ children }) {
       void syncFolderSettings({ recentFolders: updated });
       return updated;
     });
-  }, [syncFolderSettings]);
+  }, [syncFolderSettings, storage]);
 
   // Pin a folder (max 20)
   const pinFolder = useCallback((folder) => {
     if (!folder) return;
     modifiedSettingsRef.current.add('pinnedFolders');
     setPinnedFolders(prev => {
-      if (prev.some(f => f.toLowerCase() === folder.toLowerCase())) {
+      if (prev.some(f => normalizeProjectPath(f) === normalizeProjectPath(folder))) {
         return prev;
       }
       const updated = sanitizeStringList([...prev, folder], 20);
@@ -132,21 +133,21 @@ export function FolderProvider({ children }) {
       void syncFolderSettings({ pinnedFolders: updated });
       return updated;
     });
-  }, [syncFolderSettings]);
+  }, [syncFolderSettings, storage]);
 
   // Unpin a folder
   const unpinFolder = useCallback((folder) => {
     modifiedSettingsRef.current.add('pinnedFolders');
     setPinnedFolders(prev => {
       const updated = sanitizeStringList(
-        prev.filter(f => f.toLowerCase() !== folder.toLowerCase()),
+        prev.filter(f => normalizeProjectPath(f) !== normalizeProjectPath(folder)),
         20
       );
       writeStoredJson(storage, 'pinnedFolders', updated);
       void syncFolderSettings({ pinnedFolders: updated });
       return updated;
     });
-  }, [syncFolderSettings]);
+  }, [syncFolderSettings, storage]);
 
   // Add a project folder to sidebar
   const addSidebarProject = useCallback((folderPath) => {
@@ -158,7 +159,7 @@ export function FolderProvider({ children }) {
       void syncFolderSettings({ sidebarProjects: updated });
       return updated;
     });
-  }, [syncFolderSettings]);
+  }, [syncFolderSettings, storage]);
 
   // Remove a project folder from sidebar
   const removeSidebarProject = useCallback((folderPath) => {
@@ -170,7 +171,7 @@ export function FolderProvider({ children }) {
       void syncFolderSettings({ sidebarProjects: updated });
       return updated;
     });
-  }, [syncFolderSettings]);
+  }, [syncFolderSettings, storage]);
 
   // Load projects
   const loadProjects = useCallback(async () => {
@@ -230,7 +231,7 @@ export function FolderProvider({ children }) {
     } finally {
       setProjectsLoading(false);
     }
-  }, [syncFolderSettings]);
+  }, [syncFolderSettings, storage]);
 
   const folderSettingsRef = useRef(null);
   folderSettingsRef.current = { recentFolders, pinnedFolders, sidebarProjects };
@@ -286,17 +287,35 @@ export function FolderProvider({ children }) {
     loadProjects();
   }, [loadProjects]);
 
+  const { macPathAliases } = useServerInfo();
+  const scannedProjects = useMemo(() => {
+    if (!macPathAliases) return projects;
+    const seen = new Set();
+    return projects.filter(project => {
+      const key = projectPathIdentity(project.path, true);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }, [projects, macPathAliases]);
+  const visibleRecent = useMemo(() => macPathAliases ? sanitizeRecentFolders(recentFolders) : recentFolders,
+    [recentFolders, macPathAliases]);
+  const visiblePinned = useMemo(() => macPathAliases ? sanitizeStringList(pinnedFolders, 20) : pinnedFolders,
+    [pinnedFolders, macPathAliases]);
+  const visibleProjects = useMemo(() => macPathAliases ? sanitizeSidebarProjects(sidebarProjects) : sidebarProjects,
+    [sidebarProjects, macPathAliases]);
+
   const value = {
-    recentFolders,
-    pinnedFolders,
+    recentFolders: visibleRecent,
+    pinnedFolders: visiblePinned,
     addRecentFolder,
     pinFolder,
     unpinFolder,
-    projects,
+    projects: scannedProjects,
     projectsLoading,
     loadProjects,
     addScanFolder,
-    sidebarProjects,
+    sidebarProjects: visibleProjects,
     addSidebarProject,
     removeSidebarProject,
   };

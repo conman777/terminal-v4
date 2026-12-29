@@ -65,7 +65,7 @@ export function SetupChecklist({ welcome = false }) {
       <header>
         <div>
           <h3>Setup check</h3>
-          <p>{welcome ? (report ? summary : 'The setup check could not run.') : report?.ready ? 'Required checks and a native agent are available.' : report ? 'Review the checks and try again.' : checking ? 'Checking setup…' : 'The setup check could not run.'}</p>
+          <p>{welcome ? (report ? summary : 'The setup check could not run.') : report?.ready ? 'Required checks and a native agent are available.' : report ? summary : checking ? 'Checking setup…' : 'The setup check could not run.'}</p>
         </div>
         <div className="setup-checklist-actions">
           {welcome && report && <button type="button" aria-expanded={expanded} aria-controls={detailsId} onClick={() => setStored(previous => ({ ...previous, expanded: !previous.expanded }))}>Setup details</button>}

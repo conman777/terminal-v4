@@ -25,6 +25,8 @@ const LOOK_ONLY_RESULT: &str = "This was a look-only run: the agents only read t
 pub(crate) enum Workspace {
     /// Its own Git worktree; V4 merges the branch afterwards.
     Worktree,
+    /// An isolated copy of the merged work. Its changes are never merged.
+    Verification,
     /// The lead's folder, shared with writers.
     Shared,
     /// The lead's folder, read only. The prompt starts with the plan marker so the provider runs
@@ -106,6 +108,11 @@ pub(crate) fn worker_prompt(
     match workspace {
         Workspace::Worktree => parts.push(OWN_WORKTREE.to_owned()),
         Workspace::Shared => parts.push(SHARED_FOLDER.to_owned()),
+        Workspace::Verification => {
+            parts.push("You are checking the merged project in an isolated worktree. Do not edit files, switch branches or commit. Your changes will never be merged.".into());
+            parts.extend(CHECK_LINES.iter().map(|line| (*line).to_owned()));
+            return parts.join("\n\n");
+        }
         Workspace::LookOnly => {
             parts.extend(
                 [LOOK_ONLY, LOOK_ONLY_REPLY, CHECK_LINES[0], LOOK_ONLY_CLOSE].map(str::to_owned),

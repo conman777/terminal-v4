@@ -435,11 +435,13 @@ mod tests {
     fn build_turns_user_then_assistant() {
         let events = vec![
             TerminalStreamEvent {
+                pty_size: None,
                 text: ">\nhello".to_string(),
                 ts: 1000,
                 seq: None,
             },
             TerminalStreamEvent {
+                pty_size: None,
                 text: "Hi there! How can I help?".to_string(),
                 ts: 2000,
                 seq: None,

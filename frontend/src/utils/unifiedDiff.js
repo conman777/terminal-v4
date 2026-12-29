@@ -1,8 +1,8 @@
 // Lines of a unified diff with the line numbers they have before and after the change.
 export function parseUnifiedDiff(patch) {
   const lines = [];
-  let oldNumber = 0;
-  let newNumber = 0;
+  let oldNumber = 1;
+  let newNumber = 1;
   for (const raw of (patch || '').split('\n')) {
     if (raw.startsWith('--- ') || raw.startsWith('+++ ') || raw.startsWith('diff ') || raw.startsWith('index ')) continue;
     const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);

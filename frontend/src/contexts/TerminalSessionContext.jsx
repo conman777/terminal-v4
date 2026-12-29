@@ -10,6 +10,8 @@ import { sendRawInput } from '../utils/supervisedRawInputController';
 import { areEquivalentTerminalStates } from '../utils/terminalStateEquality';
 import { historyNoticeText } from '../utils/historyNotice';
 import { terminalNavigationCommand } from '../utils/terminalNavigation';
+import { projectPathIdentity } from '../utils/projectPaths';
+import { useServerInfo } from '../utils/serverCapabilities';
 import { projectNameFromPath } from '../utils/projectBadge';
 import {
   buildStructuredSession,
@@ -155,6 +157,7 @@ export function TerminalSessionProvider({ children }) {
     [sessions]
   );
 
+  const { macPathAliases } = useServerInfo();
   // Group sessions by project path for Threads sidebar
   const sessionsGroupedByProject = useMemo(() => {
     const groups = new Map();
@@ -167,15 +170,16 @@ export function TerminalSessionProvider({ children }) {
       const projectPath = session.thread?.projectPath || session.groupPath || session.cwd || null;
       const projectName = getProjectName(projectPath);
 
-      if (!groups.has(projectPath)) {
-        groups.set(projectPath, {
+      const key = projectPathIdentity(projectPath, macPathAliases);
+      if (!groups.has(key)) {
+        groups.set(key, {
           projectPath,
           projectName,
           sessions: []
         });
       }
 
-      groups.get(projectPath).sessions.push(session);
+      groups.get(key).sessions.push(session);
     });
 
     // Convert to array and sort groups by most recent activity
@@ -208,7 +212,7 @@ export function TerminalSessionProvider({ children }) {
     });
 
     return groupArray;
-  }, [threadSessions]);
+  }, [threadSessions, macPathAliases]);
 
   // Get pinned sessions across all projects
   const pinnedSessions = useMemo(

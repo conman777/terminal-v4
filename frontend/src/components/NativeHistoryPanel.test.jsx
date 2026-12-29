@@ -58,3 +58,34 @@ it('retries a failed imported-snapshot list without scanning native conversation
  expect(await screen.findByRole('button',{name:'Open imported Fix build'})).toBeInTheDocument();
  expect(apiFetch.mock.calls.every(([url])=>url.includes('/imports?'))).toBe(true);
 });
+
+it('shows only reported Claude counters and lets users shorten and restore the draft without sending', async () => {
+  const onInsertPrompt = vi.fn();
+  const record = { ...imported, provider: 'claude', sourceUsage: { inputTokens: 50, outputTokens: 2, cacheReadTokens: 7200 },
+    messages: [{ role: 'user', text: 'Early request' }, { role: 'assistant', text: 'x'.repeat(6000) + 'Recent response' }] };
+  apiFetch.mockReset().mockResolvedValueOnce(response([record])).mockResolvedValueOnce(response(record));
+  render(<NativeHistoryPanel workspacePath={workspacePath} onInsertPrompt={onInsertPrompt} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Open imported Fix build' }));
+  const editor = await screen.findByLabelText('Review handoff prompt');
+  expect(screen.getByText(/50 input · 2 output · 7,200 cache read/)).toBeVisible();
+  expect(screen.queryByText(/Context \d+%/)).toBeNull();
+  const original = editor.value;
+  fireEvent.click(screen.getByRole('button', { name: 'Compact handoff' }));
+  expect(editor.value).toContain('Recent response');
+  expect(editor.value).not.toContain('Early request');
+  expect(editor.value.length).toBeLessThanOrEqual(4000);
+  fireEvent.click(screen.getByRole('button', { name: 'Restore handoff' }));
+  expect(editor.value).toEqual(original);
+  fireEvent.change(editor, { target: { value: 'My edits' } });
+  expect(screen.queryByRole('button', { name: 'Compact handoff' })).toBeNull();
+  expect(onInsertPrompt).not.toHaveBeenCalled();
+});
+
+it('shows a context percentage only when the imported reply supplies both context values', async () => {
+  const record = { ...imported, provider: 'claude', sourceUsage: { contextTokens: 180000, contextWindow: 200000 } };
+  apiFetch.mockReset().mockResolvedValueOnce(response([record])).mockResolvedValueOnce(response(record));
+  render(<NativeHistoryPanel workspacePath={workspacePath} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Open imported Fix build' }));
+  expect(await screen.findByText('Context 90%')).toHaveAttribute('title', '180,000 of 200,000 tokens');
+  expect(screen.queryByRole('button', { name: 'Compact handoff' })).toBeNull();
+});

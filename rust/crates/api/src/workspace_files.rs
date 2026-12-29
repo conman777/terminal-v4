@@ -936,8 +936,17 @@ async fn scoped_directory_route(
     Ok(response)
 }
 
+#[cfg(unix)]
+mod editor;
+
 pub fn routes() -> Router<AppState> {
-    Router::new()
+    let router = Router::new();
+    #[cfg(unix)]
+    let router = router.route(
+        "/api/workspace/files/edit-content",
+        axum::routing::post(editor::edit_content),
+    );
+    router
         .route("/api/workspace/files", get(files_route))
         .route("/api/workspace/files/search-content", get(content_route))
         .route("/api/workspace/files/read-content", get(line_preview_route))
@@ -1321,6 +1330,60 @@ mod tests {
                 assert_eq!(body["lines"][1]["text"], "needle");
             }
         }
+        let edit = |owner: &str, path: &str, change: Value| {
+            let request = Request::builder()
+                .method("POST")
+                .uri("/api/workspace/files/edit-content")
+                .header(
+                    "authorization",
+                    format!(
+                        "Bearer {}",
+                        crate::auth::issue_access_token("line-preview-test", owner, owner)
+                    ),
+                )
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"root": root, "sessionId":session.id, "path":path, "change": change})
+                        .to_string(),
+                ))
+                .unwrap();
+            app.clone().oneshot(request)
+        };
+        assert_eq!(
+            edit("other", "owned.txt", Value::Null)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        for path in ["../owned.txt", "workspace-alias/owned.txt"] {
+            assert_eq!(
+                edit("owner", path, Value::Null).await.unwrap().status(),
+                StatusCode::BAD_REQUEST
+            );
+        }
+        let opened = edit("owner", "owned.txt", Value::Null).await.unwrap();
+        assert_eq!(opened.status(), StatusCode::OK);
+        let contents: Value = serde_json::from_slice(
+            &axum::body::to_bytes(opened.into_body(), 8192)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(contents["text"], "first\nneedle\nlast");
+        let save = |text: &str| {
+            edit(
+                "owner",
+                "owned.txt",
+                json!({"revision": contents["revision"],"text":text}),
+            )
+        };
+        assert_eq!(save("new text").await.unwrap().status(), StatusCode::OK);
+        assert_eq!(save("stale").await.unwrap().status(), StatusCode::CONFLICT);
+        assert_eq!(
+            std::fs::read_to_string(root.join("owned.txt")).unwrap(),
+            "new text"
+        );
     }
     #[cfg(unix)]
     #[test]
@@ -1520,8 +1583,14 @@ mod tests {
             ..Default::default()
         };
         let state = crate::state::AppState::new(config).unwrap();
-        let server =
-            tokio::spawn(async move { axum::serve(listener, crate::app(state)).await.unwrap() });
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                crate::app(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
         let runtime = crate::browser_runtime::resolve().unwrap();
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../..")

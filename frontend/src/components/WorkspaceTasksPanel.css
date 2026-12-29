@@ -36,3 +36,8 @@
   .workspace-tasks :is(select, input:not([type=checkbox]):not([type=range]), textarea) { font-size: 16px; }
   .workspace-tasks label:has(input[type=checkbox]) { min-height: 44px; align-items: center; }
 }
+.workspace-workflows { display: grid; gap: 8px; min-width: 0; border-bottom: 1px solid var(--border-subtle); padding-bottom: 12px; }
+.workspace-workflow-row { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
+.workspace-workflow-row label { flex: 1 1 150px; }
+.workspace-workflows :is(button, summary) { overflow-wrap: anywhere; }
+.workspace-workflows details[open] { display: grid; gap: 8px; }

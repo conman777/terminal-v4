@@ -348,3 +348,34 @@ describe('owned image controller presentation in the real shared StatusBar', () 
     expect(uploadScreenshot).toHaveBeenCalledExactlyOnceWith(file);
   });
 });
+
+it('reserves voice notes for confirmed audio models and cancels on changing the active session', async () => {
+  const stop = vi.fn();
+  const getUserMedia = vi.fn(async () => ({ getTracks: () => [{ stop }] }));
+  const original = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
+  vi.stubGlobal('MediaRecorder', class {
+    start() { this.state = 'recording'; }
+    stop() { this.state = 'inactive'; }
+  });
+  vi.stubGlobal('OfflineAudioContext', class {});
+  try {
+    const options = props({ showMicButtons: true, compactConversation: true, composerValue: 'Draft' });
+    const view = render(<DesktopStatusBar {...options} />);
+    expect(screen.queryByRole('button', { name: 'Record voice note' })).toBeNull();
+    const userImages = controller({ admission: { state: 'allowed', audioInput: true } });
+    view.rerender(<DesktopStatusBar {...options} userImages={userImages} />);
+    expect(getUserMedia).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Record voice note' }));
+    await screen.findByRole('button', { name: 'Stop recording' });
+    expect(send()).toBeDisabled();
+    view.rerender(<DesktopStatusBar {...options} sessionId="different" userImages={userImages} />);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(userImages.addFiles).not.toHaveBeenCalled();
+    expect(options.onComposerChange).not.toHaveBeenCalled();
+  } finally {
+    if (original) Object.defineProperty(navigator, 'mediaDevices', original);
+    else delete navigator.mediaDevices;
+    vi.unstubAllGlobals();
+  }
+});

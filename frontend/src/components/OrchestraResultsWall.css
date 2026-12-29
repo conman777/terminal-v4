@@ -64,3 +64,4 @@
 .orw-summary .orc-error { flex: 1 1 100%; margin: 0; }
 
 @media (max-width: 768px), (pointer: coarse) { .orw-actions .orc-btn, .orw-actions .orc-link-btn, .orw-summary .orc-btn { min-height: 44px; } .orw-actions .orc-link-btn { padding: 2px 10px; } }
+.orw-reports { display: grid; gap: 6px; margin-bottom: 12px; font-size: 13px; overflow-wrap: anywhere; }

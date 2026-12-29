@@ -22,6 +22,7 @@ fn fake_claude(dir: &Path) -> std::path::PathBuf {
         &script,
         format!(
             r#"#!/bin/sh
+[ "$1" = "--help" ] && exit 0
 for last; do :; done
 printf '%s\n' "$last" >> '{log}'
 case "$last" in

@@ -101,6 +101,7 @@ See [Agent browser](features/V4_AGENT_BROWSER.md) for runtime packaging, approva
 
 ### File Manager
 - **File Browser**: Navigate filesystem with folder tree
+- **Office text previews**: In the regular Files browser, open DOCX/DOCM, XLSX/XLSM or PPTX/PPTM to read paragraphs, cached cell values with addresses, or slide text. Preview runs locally and ignores macros, formulas, external references and embedded media. It does not reproduce page layout or number formatting. Downloads are limited to 12 MiB for Office preview with a further 3 MiB limit on selected XML parts. Password-protected files and legacy binary formats require download.
 - **File Upload**: Drag-drop or select files to upload
 - **File Download**: Download individual files or zip directories
 - **Rename**: Rename files and folders within the current folder from the Files action menu. Moving to another path is available through the Files API or terminal; the Files UI exposes rename only.
@@ -171,12 +172,21 @@ See [Agent browser](features/V4_AGENT_BROWSER.md) for runtime packaging, approva
 
 ## Settings & Configuration
 
+### Composer secret review
+
+Type `/secret` and press Enter to save a value to your account's encrypted home server vault. Choose a public label and enter the value in the masked field. Saving requires HTTPS or loopback. This does not give agents the value or insert it into the chat.
+
+For a [1Password reference](https://developer.1password.com/docs/cli/secret-reference-syntax/), paste `op://vault/item/field` or `op://vault/item/section/field` into the masked field. This saves the reference only. V4 does not contact 1Password, look up the secret, or share the reference with agents. Quote each reference in mixed pasted text because names may contain spaces and an unquoted reference can consume the rest of the line.
+
+The shared desktop and mobile composer intercepts common pasted API key formats, bearer tokens and environment assignments before adding text to the draft. Review up to 20 distinct values and save each separately, or close the dialog to discard the paste. **Insert redacted text** uses `[redacted]` in place of detected values. Check the draft before sending. Detection is best effort and does not cover files, the raw terminal, every credential format or partial values typed directly into a draft.
+
 ### User Settings
 - **Terminal Font Size**: Adjustable font size (8-32px)
 - **Sidebar State**: Remember sidebar collapsed/expanded
 - **Preview URL**: Remember last preview URL
 - **Groq API Key**: Store transcription API key
 - **Appearance**: Light/dark theme, accent colour presets and conversation width (Settings → Interface)
+- **Broadcast mode** in Settings → Interface masks common thread titles, project labels and credential fields on screen for the current tab. Reloads retain the preference when session storage is available. Chat, terminal output, previews, tooltips and browser titles can still disclose information. Review what is visible before sharing your screen.
 
 ### Agent Browser Settings
 - Enable browser tools, configure allowed origins, and set the action timeout on Home.

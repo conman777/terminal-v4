@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useGithubAccount } from '../utils/githubAccount';
 import { apiGet, apiPost } from '../utils/api';
 
 const icons = {
@@ -33,6 +34,7 @@ function useUncommittedFiles(cwd, open, files) {
 
 // T3 Code's "Commit, push & PR" row: pick the files, draft the text with the thread's agent, ship it.
 export function ThreadGitActions({ cwd, branch, files, onChanged, agent, getLatestRequest }) {
+  const [githubAccount] = useGithubAccount(cwd);
   const [open, setOpen] = useState(false);
   const [message, setMessage] = useState('');
   const [pullRequest, setPullRequest] = useState({ title: '', body: '' });
@@ -89,7 +91,7 @@ export function ThreadGitActions({ cwd, branch, files, onChanged, agent, getLate
         const { title, body } = pullRequest.title.trim()
           ? { title: pullRequest.title.trim(), body: pullRequest.body.trim() }
           : hasChanges ? splitCommitMessage(message) : { title: branch, body: '' };
-        pullRequestUrl = (await apiPost('/api/workspace/git/pull-request', { path: cwd, title, body })).url || null;
+        pullRequestUrl = (await apiPost('/api/workspace/git/pull-request', { path: cwd, title, body, ...(githubAccount && { githubAccount }) })).url || null;
         text = 'Pull request created';
         setPullRequest({ title: '', body: '' });
       }
@@ -115,6 +117,7 @@ export function ThreadGitActions({ cwd, branch, files, onChanged, agent, getLate
         {icons.commit}<span>Commit, push & PR</span>
       </button>
       {open && <div className="thread-git-form">
+        {githubAccount && <span className="thread-git-note">Pull requests use {githubAccount}</span>}
         {hasChanges && list && list.length > 0 && <fieldset className="thread-git-files" disabled={busy}>
           <legend className="thread-git-label">Files to commit · {selected.size} of {list.length}</legend>
           <label className="thread-git-file thread-git-all">

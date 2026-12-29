@@ -174,3 +174,15 @@ describe('real stable facade and one owned image controller', () => {
     expect(imageHTTP()).toEqual([]); expect(ports.native.completeRemoval).not.toHaveBeenCalled();
   });
 });
+
+it.each([[true, true, true], [true, false, false], [false, true, false]])('requires an available provider (%s) and confirmed audio capability (%s) for recording', async (available, audioInput, expected) => {
+  const model = 'google/gemini-3.8-flash';
+  apiFetch.mockResolvedValueOnce(response({ agents: [{ id: 'openrouter', available, models: [{ id: model, imageInput: true, audioInput }] }] }));
+  const lease = retain({ session: { ...SESSION, aiType: 'openrouter', model } });
+  await allow(lease);
+  expect(lease.getSnapshot().admission.audioInput).toBe(expected);
+  if (!expected) {
+    await expect(lease.addFiles([new File(['a'], 'note.wav', { type: 'audio/wav' })])).rejects.toThrow('voice notes');
+    expect(imageHTTP()).toEqual([]);
+  }
+});

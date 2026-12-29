@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import ThreadsSessionItem from './ThreadsSessionItem';
+import { PinnedGroupDialog, PinnedThreadGroups } from './PinnedThreadGroups';
 import ThreadNotice from './ThreadNotice';
 import { apiFetch } from '../utils/api';
 import { captureAuthScope, isAuthScopeCurrent, subscribeAuth } from '../utils/auth';
@@ -28,8 +29,13 @@ import { IdeasBulbIcon } from './OrchestraIdeasButton';
 import { HistoryNoticeLine } from './HistoryNoticeLine';
 import { ShelfTabList } from './ThreadsShelf';
 import ThreadTabs from './ThreadTabs';
+import { threadLink } from '../utils/threadLink';
 import { expectThreadReturn } from '../utils/threadFlight';
 import { useThreadShelf } from '../hooks/useThreadShelf';
+
+function openThreadWindow(id) {
+  window.open(threadLink(id), '_blank', 'popup,noopener,noreferrer,width=1160,height=820');
+}
 
 function matchesSessionQuery(session, normalizedQuery) {
   if (!normalizedQuery) return true;
@@ -159,6 +165,7 @@ const ThreadsSidebar = memo(function ThreadsSidebar({
   const projectTogglesRef = useRef(new Map());
   const restoreThreadFocusRef = useRef(null);
   const threadOrder = useThreadOrder();
+  const [groupTarget, setGroupTarget] = useState(null);
   const [relatedFor, setRelatedFor] = useState(null);
   const [dragState, setDragState] = useState(null);
   const [moveAnnouncement, setMoveAnnouncement] = useState('');
@@ -576,6 +583,8 @@ const ThreadsSidebar = memo(function ThreadsSidebar({
         onClose={onCloseSession}
         reorder={reorderFor(session, list)}
         onShowRelated={setRelatedFor}
+        onEditGroups={setGroupTarget}
+        onOpenWindow={openThreadWindow}
         onNotice={setNotice}
       />
     );
@@ -631,7 +640,11 @@ const ThreadsSidebar = memo(function ThreadsSidebar({
         aria-label={app.label} title={app.label} {...(app.active === undefined ? {} : { 'aria-pressed': Boolean(app.active) })}>
         {app.icon}
       </button>)}
-      {!onOpenIdeas && <button className="pro-rail-item" type="button" disabled aria-label="Ideas" title="Open a project thread to use Ideas">
+      {!onOpenIdeas && <button className="pro-rail-item" type="button" aria-label="Ideas" title="Open a project thread to use Ideas"
+        onClick={() => {
+          if (isCollapsed) onToggle?.();
+          setNotice({ message: 'Open a project thread to use Ideas.' });
+        }}>
         <IdeasBulbIcon size={14} />
       </button>}
       {workspacePath && <WorkspaceToolsButton iconOnly label="Project tools" aiOptions={aiOptions} onInsertContext={onInsertContext} workspacePath={workspacePath} currentSessionId={currentSessionId} latestAssistantText={latestAssistantText} readLatestAssistantText={readLatestAssistantText} onInsertPrompt={onInsertPrompt} onStartTask={onCreateSession} onSelectSession={onSelectHistorySession || onSelectSession} />}
@@ -657,6 +670,8 @@ const ThreadsSidebar = memo(function ThreadsSidebar({
   return (
     <aside className={`pro-sidebar threads-sidebar has-fixed-rail${isCollapsed ? ' collapsed' : ''}`} aria-label="Threads">
       <div className="threads-sr-only" aria-live="polite">{moveAnnouncement}</div>
+      {groupTarget && allKnownSessionsById.has(groupTarget) && <PinnedGroupDialog
+        session={allKnownSessionsById.get(groupTarget)} onClose={() => setGroupTarget(null)} />}
       {relatedFor && relatedSession && <ThreadLineageDialog
         session={relatedSession}
         sessions={allKnownSessions}
@@ -729,6 +744,8 @@ const ThreadsSidebar = memo(function ThreadsSidebar({
               <ShelfTabList id={threadTabPanelId} kind={threadTab} groups={tabShelf} activeSessionId={activeSessionId} searching={Boolean(normalizedQuery || projectFilter)}
                 onOpenThread={onSelectSession} onUpdateThreadMetadata={onUpdateThreadMetadata} onUnarchiveSession={onUnarchiveSession} />
             ) : <div id={threadTabPanelId} className="threads-tab-active" role="tabpanel" aria-label="Active threads">
+            {!normalizedQuery && !projectFilter && <PinnedThreadGroups sessions={allKnownSessionsById}
+              onSelect={onSelectSession} activeId={activeSessionId} />}
             {!showProjectFolders && visiblePinnedSessions.length > 0 && (
               <div className="pro-tree-section threads-pinned">
                 <div className="pro-section-title">Pinned</div>

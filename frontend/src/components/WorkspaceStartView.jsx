@@ -21,9 +21,12 @@ import { createWorkspaceStartAttachments } from '../utils/workspaceStartAttachme
 import { startImageRequestId } from '../utils/startImageTransfer';
 import { discardUnfinishedWorktree, fetchWorktreeProgress } from '../utils/worktreeProgress';
 import { WorktreeSetupCard } from './WorktreeSetupCard';
+import { OrchestraProjectMap } from './OrchestraProjectMap';
+import { ORCHESTRA_REVISIONS_API_LEVEL, useServerSupports } from '../utils/serverCapabilities';
+import { OrchestraTestPlanner } from './OrchestraTestPlanner';
 import { OrchestraTeamPicker } from './OrchestraTeamPicker';
 import { subscribeCatalogUpdated } from '../utils/catalogEvents';
-import { normalizeTeam } from '../utils/orchestraTeam';
+import { normalizeTeam, TEST_PLAN_PREFIX } from '../utils/orchestraTeam';
 import { useInstalledSkills } from '../hooks/useInstalledSkills';
 import { useCurrentPullRequest } from '../hooks/useCurrentPullRequest';
 import { buildMentionThreads } from './composer-context/mentionThreads';
@@ -194,6 +197,8 @@ export function WorkspaceStartView({
   const environment = useSyncExternalStore(subscribeEnvironment, getActiveEnvironment);
   const environmentSignal = useSyncExternalStore(subscribeEnvironment, getEnvironmentSignal, getEnvironmentSignal);
   const authKey = useSyncExternalStore(subscribeAuth, authSnapshot, authSnapshot);
+  // The store captures the current account and environment when constructed.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   const attachmentStore = useMemo(() => createWorkspaceStartAttachments(), [authKey, environmentSignal]);
   const attachmentDraft = useSyncExternalStore(attachmentStore.subscribe, attachmentStore.getSnapshot);
   const canCreateSession = environmentAllows(environment, 'terminalInput');
@@ -219,6 +224,11 @@ export function WorkspaceStartView({
   const [activeWorktreeOp, setActiveWorktreeOp] = useState(null);
   const [catalogError, setCatalogError] = useState('');
   const [catalogAttempt, setCatalogAttempt] = useState(0);
+  const retryRequested = useRef(false);
+  function retryCatalog() {
+    retryRequested.current = true;
+    setCatalogAttempt(attempt => attempt + 1);
+  }
   const sending = useRef(false);
   const composerShell = useRef(null);
   const editedSelection = useRef(false);
@@ -234,7 +244,7 @@ export function WorkspaceStartView({
         const result = await response.json();
         if (!Array.isArray(result.branches)) throw new Error('Branch list unavailable');
         const branches = [...new Set(result.branches.filter(ref => typeof ref === 'string' && ref.length <= 200 && /^refs\/(heads|remotes)\//.test(ref)))].slice(0, 200);
-        if (!controller.signal.aborted) setBranchResult({ path: selectedPath, environmentSignal, authKey, branches, truncated: result.truncated === true });
+        if (!controller.signal.aborted) setBranchResult({ path: selectedPath, environmentSignal, authKey, branches, currentBranch: typeof result.currentBranch === 'string' ? result.currentBranch : '', truncated: result.truncated === true });
       } catch {
         if (!controller.signal.aborted) setBranchResult({ path: selectedPath, environmentSignal, authKey, unavailable: true, branches: [] });
       }
@@ -255,7 +265,9 @@ export function WorkspaceStartView({
     editedSelection.current = false;
     async function load() {
       try {
-        const response = await apiFetch('/api/agent/catalog', { signal: controller.signal });
+        const refresh = retryRequested.current;
+        retryRequested.current = false;
+        const response = await apiFetch(refresh ? '/api/agent/catalog?refresh=true' : '/api/agent/catalog', { signal: controller.signal });
         const catalog = await response.json();
         if (!response.ok || !Array.isArray(catalog.agents)) throw new Error('Unable to load agents. Try again.');
         const choices = catalog.agents.filter(agent => isConversationAgent(agent) && agent.enabled !== false
@@ -333,6 +345,7 @@ export function WorkspaceStartView({
     [ideasState]
   );
   const selectedAgent = agents.find(agent => agent.id === agentId);
+  const supportsProjectMap = useServerSupports(ORCHESTRA_REVISIONS_API_LEVEL);
   const orchestraAvailable = selectedAgent?.runtime === 'v4' || selectedAgent?.runtime === 'codex' || (selectedAgent?.id === 'claude' && selectedAgent?.capabilities?.structured === true);
   const hasPendingIdeas = Boolean(selectedPath) && canExecuteAgent && orchestraAvailable && activeIdeasCount > 0;
   const recentThreads = useMemo(
@@ -594,7 +607,7 @@ export function WorkspaceStartView({
             onComposerAttachmentRemove={attachmentStore.remove}
             onComposerChange={setComposerValue}
             onComposerSubmit={handleSubmit}
-            composerPlaceholder={`Ask ${selectedAgent?.label || 'Codex'} to do anything…`}
+            composerPlaceholder={catalogError || selectedAgent?.available === false ? 'Describe your task…' : `Ask ${selectedAgent?.label || 'Codex'} to do anything…`}
             composerDisabled={!canExecuteAgent || starting || (attachmentDraft.pending && attachmentDraft.pendingKind === 'image')}
             composerSubmitDisabled={!canStart || attachmentDraft.pending || Boolean(attachmentDraft.error) || (attachmentDraft.attachments.length > 0 && !nativeAttachments) || (startImages.hasImages && !imageComposer?.canSend)}
             composerSubmitLabel="Start task"
@@ -622,6 +635,12 @@ export function WorkspaceStartView({
             <p>Your draft moves to the conversation without sending. Image support depends on the selected model.</p>
           </div>}
           {orchestraAvailable && startOrchestra && <OrchestraTeamPicker agents={agents} members={teamMembers} onChange={chooseTeamMembers} disabled={starting} />}
+          {orchestraAvailable && startOrchestra && <OrchestraTestPlanner key={selectedPath} agents={agents} selection={selection} agentId={agentId}
+            members={teamMembers} prepared={composerValue.startsWith(TEST_PLAN_PREFIX)} disabled={!canStart || attachmentDraft.pending || startImages.hasImages}
+            onPrepare={(prompt, nextTeam) => {
+              if (nextTeam) chooseTeamMembers(nextTeam);
+              setComposerValue(current => current ? prompt + '\n\nFocus and test URL\n' + current : prompt);
+            }} />}
           {placement === 'worktree' && <div className="workspace-start-base" role="group" aria-label="Worktree base settings">
             <div className="workspace-start-base-header">
               <svg className="workspace-start-base-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -635,15 +654,15 @@ export function WorkspaceStartView({
             <div className="workspace-start-base-fields">
               <input id="worktree-base-ref" aria-label="Worktree base branch or commit" value={baseRef} onChange={event => setBaseRef(event.target.value)} disabled={starting} maxLength={200} spellCheck={false} placeholder="HEAD" />
               {branchState?.branches.length > 0 && <select aria-label="Choose a base branch" value={branchState.branches.includes(baseRef) ? baseRef : ''} disabled={starting} onChange={event => { if (event.target.value) setBaseRef(event.target.value); }}>
-                <option value="">Choose a branch…</option>
-                {branchState.branches.map(ref => <option key={ref} value={ref}>{ref.replace(/^refs\/(heads|remotes)\//, '')}</option>)}
+                <option value="">{baseRef === 'HEAD' && branchState.currentBranch ? `HEAD · ${branchState.currentBranch}` : 'Choose a branch…'}</option>
+                {branchState.branches.map(ref => <option key={ref} value={ref}>{ref.replace(/^refs\/(heads|remotes)\//, '')}{ref === `refs/heads/${branchState.currentBranch}` ? ' (current)' : ''}</option>)}
               </select>}
             </div>
             {branchState?.unavailable && <small className="workspace-start-base-note">Branch list unavailable. Enter a branch or commit above.</small>}
             {branchState?.truncated && <small className="workspace-start-base-note">Showing the first 200 branches. Enter another branch above.</small>}
           </div>}
           {starting && activeWorktreeOp && <WorktreeSetupCard operationId={activeWorktreeOp} />}
-          {(error || catalogError || composerDraftError) && <p className="workspace-start-error" role="alert">{error || catalogError || composerDraftError}</p>}
+          {(error || catalogError || composerDraftError) && <p className="workspace-start-error" role="alert">{error || (catalogError && catalogAttempt > 0 ? `Agent check ${catalogAttempt + 1}: ${catalogError}` : catalogError) || composerDraftError}</p>}
           {attachmentDraft.error && <div className="workspace-start-recovery" role="alert">{attachmentDraft.error} <button type="button" onClick={attachmentStore.retrySave}>{attachmentDraft.attachments.length ? 'Retry saving attachments' : 'Retry saving request'}</button></div>}
           {attachmentDraft.attachments.length > 0 && !nativeAttachments && <p className="workspace-start-hint" role="status">Choose Codex or Claude to send the attached files, or remove them before starting this task.</p>}
           {startImages.hasImages && !attachmentDraft.pending && <p className="workspace-start-hint">Your images are saved on this device until the task starts.</p>}
@@ -663,11 +682,21 @@ export function WorkspaceStartView({
             <button type="button" disabled={starting} onClick={handleDiscardUnfinishedWorktree}>Remove the unfinished checkout</button>
           </div>}
 
-          {catalogError && <button type="button" className="workspace-start-retry" onClick={() => setCatalogAttempt(attempt => attempt + 1)}>Retry loading agents</button>}
-          {canRecheck && <button type="button" className="workspace-start-retry" onClick={() => setCatalogAttempt(attempt => attempt + 1)}>Recheck availability</button>}
+          {catalogError && <button type="button" className="workspace-start-retry" onClick={retryCatalog}>Retry loading agents</button>}
+          {canRecheck && <button type="button" className="workspace-start-retry" onClick={retryCatalog}>Recheck availability</button>}
           {startHint && (!attachmentDraft.pending || starting) && <p role="status" className="workspace-start-hint">{startHint}</p>}
         </div>
 
+        {canExecuteAgent && !loading && (!orchestraAvailable || agentUnavailable || startOrchestra) && (
+          <p className="workspace-start-hint">
+            {(!orchestraAvailable || agentUnavailable)
+              ? 'To start Orchestra, choose a compatible agent or set one up in Settings → Providers.'
+              : 'Add builders to divide the work and a reviewer to check it. Select a builder on the canvas to revise just that task.'}
+          </p>
+        )}
+        {supportsProjectMap && !environment && canReadWorkspace && selectedPath && (
+          <OrchestraProjectMap key={authKey} workspacePath={selectedPath} onOpenThread={onSelectHistorySession || onSelectSession} />
+        )}
         {welcome.visible && <WelcomePanel welcome={welcome} projectPath={selectedPath} onLaunchProviderTerminal={onLaunchProviderTerminal}
           onOpenSettings={onOpenSettings} onAddWorkspace={onAddWorkspace} onInsertPrompt={setComposerValue} />}
 

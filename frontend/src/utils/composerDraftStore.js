@@ -285,6 +285,8 @@ function createStore(sessionId, home, signal, storage, syncRequested) {
       }
       const encoded = JSON.stringify(next);
       if (exceedsMaxRecordBytes(encoded)) {
+        clearPersistTimer();
+        pendingPersist = null;
         record = next;
         error = SAVE_ERROR;
         publish();

@@ -3285,7 +3285,8 @@ impl StructuredSessionManager {
             if let Some(row) = usage_row(&state.provider, &state.events) {
                 rows.push(serde_json::json!({
                     "id": state.id, "title": state.title, "provider": state.provider,
-                    "updatedAt": state.updated_at, "inputTokens": row.0, "outputTokens": row.1, "costUsd": row.2,
+                    "updatedAt": state.updated_at, "model": state.model, "annualTokens": row.annual,
+                    "inputTokens": row.input, "outputTokens": row.output, "costUsd": row.cost,
                 }));
             }
         }
@@ -9842,50 +9843,51 @@ fn complete_claude_text(
     }
 }
 
-/// Input tokens, output tokens and cost for one conversation. Claude reports each run separately;
-/// Codex reports running totals, so its latest report already covers the whole conversation.
-pub(crate) fn usage_row(
-    provider: &str,
-    events: &[StructuredSessionEvent],
-) -> Option<(u64, u64, Option<f64>)> {
-    let reports: Vec<&Value> = events
-        .iter()
-        .filter_map(|event| match event {
-            StructuredSessionEvent::ContextUsage { usage, .. }
-                if usage.get("inputTokens").is_some() =>
-            {
-                Some(usage)
+#[derive(Default)]
+struct UsageRow {
+    input: u64,
+    output: u64,
+    cost: Option<f64>,
+    annual: std::collections::BTreeMap<i32, u64>,
+}
+
+fn usage_row(provider: &str, events: &[StructuredSessionEvent]) -> Option<UsageRow> {
+    let mut row = UsageRow {
+        cost: (provider != "codex").then_some(0.0),
+        ..Default::default()
+    };
+    let mut reported = false;
+    for event in events {
+        let StructuredSessionEvent::ContextUsage { ts, usage, .. } = event else {
+            continue;
+        };
+        let Some(input) = usage.get("inputTokens").and_then(Value::as_u64) else {
+            continue;
+        };
+        let output = usage["outputTokens"].as_u64().unwrap_or(0);
+        reported = true;
+        let tokens = if provider == "codex" {
+            // Codex emits cumulative counts. Attribute only the increase to this UTC year.
+            let delta = input
+                .saturating_sub(row.input)
+                .saturating_add(output.saturating_sub(row.output));
+            row.input = input;
+            row.output = output;
+            delta
+        } else {
+            row.input = row.input.saturating_add(input);
+            row.output = row.output.saturating_add(output);
+            row.cost = row.cost.zip(usage["costUsd"].as_f64()).map(|(a, b)| a + b);
+            input.saturating_add(output)
+        };
+        if tokens > 0 && *ts > 0 {
+            if let Ok(date) = OffsetDateTime::from_unix_timestamp(ts / 1000) {
+                let total = row.annual.entry(date.year()).or_default();
+                *total = total.saturating_add(tokens);
             }
-            _ => None,
-        })
-        .collect();
-    if reports.is_empty() {
-        return None;
+        }
     }
-    let count = |usage: &Value, key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
-    if provider == "codex" {
-        let last = reports.last()?;
-        return Some((
-            count(last, "inputTokens"),
-            count(last, "outputTokens"),
-            None,
-        ));
-    }
-    let cost: Option<f64> = reports
-        .iter()
-        .map(|usage| usage.get("costUsd").and_then(Value::as_f64))
-        .sum();
-    Some((
-        reports
-            .iter()
-            .map(|usage| count(usage, "inputTokens"))
-            .sum(),
-        reports
-            .iter()
-            .map(|usage| count(usage, "outputTokens"))
-            .sum(),
-        cost,
-    ))
+    reported.then_some(row)
 }
 
 /// Token use and cost from Claude's final result, in the shape the composer's context meter reads.
@@ -10499,13 +10501,37 @@ mod tests {
             };
         let claude = [report(100, 10, Some(0.5)), report(200, 20, Some(0.25))];
         let codex = [report(100, 10, None), report(300, 40, None)];
+        let counts = |row: UsageRow| (row.input, row.output, row.cost);
         assert_eq!(
             [
-                usage_row("claude", &claude),
-                usage_row("codex", &codex),
-                usage_row("claude", &[])
+                usage_row("claude", &claude).map(counts),
+                usage_row("codex", &codex).map(counts),
+                usage_row("claude", &[]).map(counts)
             ],
             [Some((300, 30, Some(0.75))), Some((300, 40, None)), None]
+        );
+    }
+
+    #[test]
+    fn usage_by_year_counts_codex_deltas_and_claude_runs_on_utc_boundaries() {
+        let report = |ts, input| StructuredSessionEvent::ContextUsage {
+            ts,
+            seq: 1,
+            turn_id: "t".into(),
+            usage: json!({"inputTokens": input, "outputTokens": 10}),
+        };
+        let rows = [
+            report(1_767_225_599_999, 20),
+            report(1_767_225_600_000, 25),
+            report(1_767_225_600_001, 25),
+        ];
+        assert_eq!(
+            usage_row("codex", &rows).unwrap().annual,
+            [(2025, 30), (2026, 5)].into()
+        );
+        assert_eq!(
+            usage_row("claude", &rows).unwrap().annual,
+            [(2025, 30), (2026, 70)].into()
         );
     }
 

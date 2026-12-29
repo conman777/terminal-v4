@@ -275,13 +275,14 @@ async fn apply_route(
             "This rewind cannot be applied again; review its recovery checkpoint",
         ));
     }
-    let files = workspace_git::rewind_files(data, &user.user_id, &input.path).await?;
-    if !files.managed
-        || files.fingerprint != operation.files_fingerprint
-        || files.checkpoints.len() > 95
-    {
-        return Err(ApiError::bad_request("Workspace files, index, HEAD, or checkpoint capacity changed; create a new rewind plan"));
-    }
+    workspace_git::preflight_rewind(
+        data,
+        &user.user_id,
+        &input.path,
+        operation.checkpoint_id,
+        &operation.files_fingerprint,
+    )
+    .await?;
     let refreshed = provider_rewind::plan(
         data,
         &path,
@@ -582,6 +583,66 @@ mod tests {
         (parent, tree.path)
     }
     #[tokio::test]
+    async fn ignored_collision_blocks_apply_before_provider_access_or_recovery_capture() {
+        let data = tempfile::tempdir().unwrap();
+        let (_parent, folder) = isolated(data.path()).await;
+        let path = Path::new(&folder);
+        std::fs::write(path.join("local.txt"), "checkpoint").unwrap();
+        let checkpoint =
+            workspace_git::capture_checkpoint(data.path(), "owner", &folder, "Before ignore")
+                .await
+                .unwrap();
+        std::fs::write(path.join(".gitignore"), "local.txt\n").unwrap();
+        std::fs::write(path.join("local.txt"), "private changes").unwrap();
+        let files = workspace_git::rewind_files(data.path(), "owner", &folder)
+            .await
+            .unwrap();
+        let mut record = operation(path);
+        record.checkpoint_id = checkpoint.id;
+        record.files_fingerprint = files.fingerprint;
+        save(data.path(), "owner", path, &record).unwrap();
+        let state = AppState::new_with_external_auth(
+            terminal_v4_core::AppConfig {
+                data_dir: data.path().into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        let result = apply_route(
+            State(state),
+            Extension(AuthenticatedUser {
+                user_id: "owner".into(),
+                username: "owner".into(),
+            }),
+            RoutePath(record.id),
+            Json(WorkspaceInput {
+                path: folder.clone(),
+            }),
+        )
+        .await;
+        assert_eq!(
+            result.unwrap_err().message,
+            "An ignored or untracked file would be overwritten by this restore"
+        );
+        let saved = load(data.path(), "owner", path, record.id).unwrap();
+        assert_eq!(
+            (
+                saved.status.as_str(),
+                saved.native_fork.is_none(),
+                saved.recovery_checkpoint_id,
+                std::fs::read_to_string(path.join("local.txt")).unwrap(),
+                workspace_git::rewind_files(data.path(), "owner", &folder)
+                    .await
+                    .unwrap()
+                    .checkpoints
+                    .len()
+            ),
+            ("planned", true, None, "private changes".into(), 1)
+        );
+    }
+
+    #[tokio::test]
     async fn native_branch_file_restore_and_recovery_keep_pre_rewind_edits() {
         let data = tempfile::tempdir().unwrap();
         let (_parent, path) = isolated(data.path()).await;
@@ -596,6 +657,22 @@ mod tests {
         .unwrap();
         std::fs::write(path.join("file.txt"), "newer unstaged edits").unwrap();
         std::fs::write(path.join("new.txt"), "new untracked file").unwrap();
+        let current = workspace_git::rewind_files(data.path(), "owner", path.to_str().unwrap())
+            .await
+            .unwrap();
+        workspace_git::preflight_rewind(
+            data.path(),
+            "owner",
+            path.to_str().unwrap(),
+            checkpoint.id,
+            &current.fingerprint,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(path.join("file.txt")).unwrap(),
+            "newer unstaged edits"
+        );
         let recovery = workspace_git::capture_checkpoint(
             data.path(),
             "owner",

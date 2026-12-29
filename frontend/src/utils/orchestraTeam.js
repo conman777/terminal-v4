@@ -20,6 +20,7 @@ export const IN_THREAD_BUILDER_LIMIT = 4;
 
 export const inThreadBuilderLimit = (supportsEight = serverSupports(EIGHT_BUILDERS_API_LEVEL)) => (supportsEight ? MAX_TEAM_BUILDERS : IN_THREAD_BUILDER_LIMIT);
 
+export const TEST_PLAN_PREFIX = 'UI test journeys ';
 export const TEAM_START_TEXT = 'Start the plan. V4 is giving each task to its agent.';
 export const TEAM_RESULTS_PREFIX = 'The team has finished the plan. Here is what each agent reported:';
 

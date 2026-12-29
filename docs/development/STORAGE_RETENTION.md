@@ -2,12 +2,26 @@
 
 Terminal V4 keeps its saved data in `TERMINAL_DATA_DIR`, plus screenshots and recordings in
 `~/.terminal-v4-screenshots` and `~/.terminal-v4-recordings` (`SCREENSHOT_DIR` and `RECORDING_DIR`
-override them). Settings → Diagnostics → Storage shows the size of each kind of data and has a
-**Clean up now** button.
+override them). Settings → Diagnostics → Storage shows the size of each kind of data, a cleanup
+estimate and a **Clean up now** button.
+
+## Reading the report
+
+- Totals and cleanup cover all accounts on this server. The report counts logical file sizes.
+  Shared blocks, compression, permissions and files changing during a scan can affect actual savings.
+- `disk` describes the drive containing the server's data directory when the OS reports it.
+  The panel warns below 5 GB or 5% available. macOS can include purgeable space in availability.
+- `teamWorktrees` shows up to ten of the signed-in account's largest current Orchestra task
+  checkouts, already included in the Git total. The server matches managed checkout IDs to saved
+  tasks. The rows contain a project folder name, task number, title and byte count.
+- `cleanupPreview` runs the file rules without deleting anything and counts each eligible path
+  once. Cleanup reruns the rules against current files. Old task history and merged worktrees
+  require separate checks at cleanup time and are excluded from this estimate.
 
 ## How it runs
 
-- `GET /api/system/storage` measures sizes only when asked and caches the answer for a minute.
+- `GET /api/system/storage` measures sizes on demand. Cached reports expire after a minute,
+  after cleanup or when another account requests a report for the same server.
 - `POST /api/system/storage/cleanup` applies every retention rule once and returns what was freed.
 - The server also applies the rules two minutes after startup and then every six hours. Nothing
   runs in between. Leftover browser profiles are removed at startup, before any browser session

@@ -46,9 +46,8 @@ composer corners. Terminal fonts and colors are applied through xterm's options,
 so CSS does not invalidate its measured character grid. Fullscreen hides sibling
 panes without replacing their terminal renderers or composer drafts.
 
-Phase 1 also includes a Windows desktop wrapper (`desktop/tauri`) that launches
-the Rust backend as a local child process and hosts the same UI in a native
-window. In this phase, desktop mode is local-only (`127.0.0.1:3020`).
+The desktop wrapper (`desktop/tauri`) hosts the same UI in a native window.
+It starts the Rust backend locally or attaches to an existing one.
 
 The Rust backend workspace now covers the primary API surface used by the
 desktop runtime: health, JWT auth, password changes, passkeys, PTY-backed
@@ -108,12 +107,11 @@ The active runtime registers routes in `rust/crates/api/src/lib.rs`. Component
 file lists under `backend/` below identify legacy Fastify counterparts, not the
 active Rust implementation.
 
-### Desktop Shell (Windows, Phase 1)
+### Desktop shell
 - Built with Tauri (`desktop/tauri/src-tauri`).
-- Starts the Rust backend process on app setup (`terminal-v4-api`).
-- Waits for backend readiness before continuing.
-- Stops backend process when the desktop app exits.
-- Uses local-only bind (`HOST=127.0.0.1`, `PORT=3020`) for safety in this phase.
+- Opens the app at `http://localhost:3030/`. It stops its own child processes on exit and leaves externally managed servers running.
+- Closing hides the window when it can be restored from the macOS dock or the Windows or Linux tray. Linux checks for a registered StatusNotifier host using `/usr/bin/gdbus`. When the check fails, closing quits the app.
+- In the full Files panel, right-click a file or open More actions and select **Copy file**. The app uses the same authenticated download and transfer permissions for local and paired machines. The desktop receives a single validated name and up to 16 MiB of file data. It writes a temporary copy and places a file reference on the OS clipboard. Paste before copying another file or quitting V4. The app removes the staged copy on replacement or normal exit. A crash may leave temporary data behind.
 
 Key files:
 - `desktop/tauri/src-tauri/src/main.rs`

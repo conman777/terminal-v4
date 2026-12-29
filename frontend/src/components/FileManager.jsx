@@ -1,3 +1,5 @@
+import { canCopyDesktopFile, copyDesktopFile } from '../utils/desktopFileClipboard';
+import { FileTextContents, isOfficeDocument } from './FileTextContents';
 import { FileTransferPanel } from './FileTransferPanel';
 import { createTicketedUrl, startDownload } from '../utils/downloadTickets';
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useSyncExternalStore } from 'react';
@@ -79,9 +81,10 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
   const isScoped = Boolean(activeTarget);
   const projectRoot = typeof activeTarget?.root === 'string' ? normalizeFilePath(activeTarget.root).replace(/\/+$/, '') || '/' : null;
   const targetPath = typeof activeTarget?.path === 'string' ? activeTarget.path : '';
-  const validTarget = validProjectFilePath(targetPath, projectRoot) ? { path: targetPath } : null;
+  const validTarget = validProjectFilePath(targetPath, projectRoot);
   const canWrite = !isScoped && environmentAllows(environment, 'fileWrite');
   const canReadContents = environmentAllows(environment, 'transfer');
+  const copyRequest = useRef(null);
   const [actionMenu, setActionMenu] = useState(null);
   const menuRef = useRef(null);
   const [rename, setRename] = useState(null);
@@ -93,6 +96,7 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
   const renameRequest = useRef(false);
   const [notice, setNotice] = useState('');
   const [currentPath, setCurrentPath] = useState(() => normalizeFilePath(initialPath || '~'));
+  useLayoutEffect(() => () => copyRequest.current?.abort(), [isOpen, sessionId, environment, canReadContents, currentPath]);
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -117,7 +121,7 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
   const [linePreviewError, setLinePreviewError] = useState('');
   const [linePreviewLoading, setLinePreviewLoading] = useState(false);
   const previewLineRef = useRef(null);
-  const [previewImage, setPreviewImage] = useState(null);
+  const [filePreview, setFilePreview] = useState(null);
   const [scopedPreview, setScopedPreview] = useState(null);
   const [selectedFile, setSelectedFile] = useState('');
   const directoryGeneration = useRef(0);
@@ -125,6 +129,8 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
   const initialSelectionPending = useRef(isScoped);
   const scopeInvalidated = useRef(false);
   const navigationGeneration = useRef(0);
+  const latestDirectory = useRef(currentPath);
+  useLayoutEffect(() => { latestDirectory.current = currentPath; }, [currentPath]);
   const directoryScope = useRef({ sessionId, signal: getEnvironmentSignal() });
   const environmentSignal = useRef(getEnvironmentSignal());
   const panelRef = useRef(null);
@@ -179,7 +185,7 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
     cancelContentSearch();
     cancelLinePreview();
     directoryGeneration.current += 1; navigationGeneration.current += 1;
-    setItems([]); setLoading(false); setSelectedFile(''); setScopedPreview(null);
+    setItems([]); setLoading(false); setSelectedFile(''); setScopedPreview(null); setFilePreview(null);
     setContentResults(null); setContentError(''); setContentLoading(false); setSelectedContentMatch(null); setContentMode(false); setContentQuery(''); setSearchScope(null);
     return () => { cancelContentSearch(); cancelLinePreview(); };
   }, [cancelContentSearch, cancelLinePreview, sessionId, isOpen, projectTarget?.root, projectTarget?.path]);
@@ -187,11 +193,14 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
     directoryRequest.current?.abort();
     cancelContentSearch();
     cancelLinePreview();
+    if (!environmentAllows(getActiveEnvironment(), 'transfer')) setFilePreview(null);
     if (environmentSignal.current !== getEnvironmentSignal()) {
       environmentSignal.current = getEnvironmentSignal();
       scopeInvalidated.current = true;
+      copyRequest.current?.abort();
+      setActionMenu(null);
       directoryGeneration.current += 1; navigationGeneration.current += 1;
-      setItems([]); setLoading(false); setSelectedFile(''); setScopedPreview(null);
+      setItems([]); setLoading(false); setSelectedFile(''); setScopedPreview(null); setFilePreview(null);
       setCurrentPath('~');
       setError('Account or server changed. Close and reopen Files to load the current workspace.');
       setContentMode(false); setContentQuery(''); setSearchScope(null);
@@ -205,12 +214,14 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
       if (isAuthScopeCurrent(scope) && scope.userId === next.userId) return;
       scope = next;
       scopeInvalidated.current = true;
+      copyRequest.current?.abort();
+      setActionMenu(null);
       directoryRequest.current?.abort();
       cancelContentSearch(); cancelLinePreview();
       directoryGeneration.current += 1; navigationGeneration.current += 1;
       setItems([]); setLoading(false); setSelectedFile(''); setSelectedContentMatch(null); setScopedPreview(null);
       setCurrentPath('~'); setContentMode(false); setContentQuery(''); setContentResults(null); setSearchScope(null);
-      setContentError(''); setContentLoading(false); setPreviewImage(null); setActionMenu(null); setRename(null);
+      setContentError(''); setContentLoading(false); setFilePreview(null); setRename(null);
       setNotice(''); setOperationError(null);
       setError('Account or server changed. Close and reopen Files to load the current workspace.');
     });
@@ -316,7 +327,7 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
   useLayoutEffect(() => {
     if (!actionMenu || !menuRef.current) return;
     const menu = menuRef.current;
-    const trigger = actionMenu.trigger.getBoundingClientRect();
+    const trigger = actionMenu.point || actionMenu.trigger.getBoundingClientRect();
     const size = menu.getBoundingClientRect();
     menu.style.left = Math.max(8, Math.min(window.innerWidth - size.width - 8, trigger.right - size.width)) + 'px';
     menu.style.top = Math.max(8, trigger.bottom + size.height + 4 > window.innerHeight ? trigger.top - size.height - 4 : trigger.bottom + 4) + 'px';
@@ -329,11 +340,11 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
   }, [actionMenu]);
 
   useEffect(() => {
-    if (!previewImage) return;
+    if (!filePreview) return;
     const opener = document.activeElement;
     previewRef.current?.focus();
     return () => { if (opener?.isConnected) opener.focus({ preventScroll: true }); };
-  }, [previewImage]);
+  }, [filePreview]);
 
   const loadDirectory = useCallback(async (path) => {
     if (scopeInvalidated.current) return;
@@ -350,7 +361,7 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
       let response;
       if (isScoped) {
         const relative = scopedDirectory(projectRoot, path);
-        if (!sessionId || !validTarget || validTarget.path !== targetPath || relative === null || !canReadContents) throw new Error('Project folder is unavailable in this thread.');
+        if (!sessionId || !validTarget || relative === null || !canReadContents) throw new Error('Project folder is unavailable in this thread.');
         const params = new URLSearchParams({ sessionId, root: projectRoot, path: relative });
         const result = await apiFetch(`/api/workspace/files/list-directory?${params}`, { signal: controller.signal });
         response = await result.json().catch(() => null);
@@ -383,14 +394,14 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
       if (generation === directoryGeneration.current) setLoading(false);
       if (directoryRequest.current === controller) directoryRequest.current = null;
     }
-  }, [isScoped, projectRoot, sessionId, targetPath, canReadContents, validTarget?.path]);
+  }, [isScoped, projectRoot, sessionId, targetPath, canReadContents, validTarget]);
 
   useEffect(() => {
     if (!isOpen) scopeInvalidated.current = false;
     if (isOpen && initialPath !== null && !contentMode && (!searchScope || currentSearchScope)) {
       const signal = getEnvironmentSignal();
       const sameScope = directoryScope.current.sessionId === sessionId && directoryScope.current.signal === signal;
-      const requested = sameScope ? currentPath : normalizeFilePath(initialPath || '~');
+      const requested = sameScope ? latestDirectory.current : normalizeFilePath(initialPath || '~');
       directoryScope.current = { sessionId, signal };
       loadDirectory(requested);
     }
@@ -629,6 +640,25 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
     }
   }, [buildItemPath, currentPath, loadDirectory, canWrite]);
 
+  async function handleCopyFile(item) {
+    closeActionMenu();
+    if (!canReadContents || scopeInvalidated.current || item.type !== 'file'
+      || !item.name || ['.', '..'].includes(item.name) || /[\\/\0]/.test(item.name)) return;
+    copyRequest.current?.abort();
+    const request = new AbortController();
+    copyRequest.current = request;
+    setOperationError(null);
+    setNotice('Copying ' + item.name + '…');
+    try {
+      await copyDesktopFile(buildItemPath(item.name), item, request.signal);
+      if (!request.signal.aborted) setNotice('Copied ' + item.name + '. Paste before quitting V4.');
+    } catch (error) {
+      if (request.signal.aborted) return;
+      setNotice('');
+      setOperationError(error.message || 'Could not copy file. Try Download instead.');
+    }
+  }
+
   const handleDownload = useCallback(async (item) => {
     const fullPath = buildItemPath(item.name);
     setOperationError(null);
@@ -662,16 +692,43 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
     return ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp'].includes(ext);
   }, []);
 
-  const handlePreviewImage = useCallback(async (item) => {
+  function handleEntryKey(event, item) {
+    if (event.key === 'Enter' && item.type === 'file') {
+      event.preventDefault();
+      openFile(item);
+      return;
+    }
+    if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+    const entries = [...event.currentTarget.closest('.file-manager-list').querySelectorAll('.file-entry')];
+    const index = entries.indexOf(event.currentTarget);
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? entries.length - 1 : index + (event.key === 'ArrowDown' ? 1 : -1);
+    event.preventDefault();
+    entries[next]?.focus();
+  }
+
+  async function openFile(item) {
+    if (scopeInvalidated.current || !canReadContents || !item.name || ['.', '..'].includes(item.name) || /[\\/\0]/.test(item.name)) return;
+    if (isScoped) {
+      setScopedPreview(scopedFile(projectRoot, currentPath, item.name));
+      return;
+    }
+    if (!isImage(item.name)) {
+      setFilePreview({ name: item.name, path: buildItemPath(item.name), size: item.size });
+      return;
+    }
+    const auth = captureAuthScope();
+    const server = getEnvironmentSignal();
     const fullPath = buildItemPath(item.name);
     setOperationError(null);
     try {
       const imageUrl = await createTicketedUrl(`/api/files/download?path=${encodeURIComponent(fullPath)}`);
-      setPreviewImage({ name: item.name, url: imageUrl });
+      if (isRequestScopeCurrent(auth, server) && environmentAllows(getActiveEnvironment(), 'transfer')) {
+        setFilePreview({ name: item.name, url: imageUrl });
+      }
     } catch (err) {
       setOperationError(err.message || 'Failed to preview image');
     }
-  }, [buildItemPath]);
+  }
 
   const formatSize = (bytes) => {
     if (!Number.isFinite(bytes) || bytes < 0) return '—';
@@ -974,7 +1031,14 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
             >
               <button type="button" className="file-entry" title={item.name} aria-label={(item.type === 'directory' ? 'Open folder ' : 'Select file ') + item.name}
                 aria-pressed={item.type === 'file' ? selectedFile === item.name : undefined}
-                onClick={() => handleItemClick(item)} onDoubleClick={() => handleItemDoubleClick(item)}>
+                onContextMenu={event => {
+                  if (isScoped || item.type !== 'file' || !canCopyDesktopFile()) return;
+                  event.preventDefault();
+                  const point = event.clientX || event.clientY ? { right: event.clientX, bottom: event.clientY, top: event.clientY } : null;
+                  setActionMenu({ item, trigger: event.currentTarget, point });
+                }}
+                onKeyDown={event => handleEntryKey(event, item)}
+                onClick={() => handleItemClick(item)} onDoubleClick={() => item.type === 'file' ? openFile(item) : handleItemDoubleClick(item)}>
                 <span className="file-icon"><FileIcon name={item.type === 'directory' ? 'folder' : 'file'} /></span>
                 <span className="file-name">{item.name}</span>
                 <span className="file-size">{item.type === 'directory' ? 'Folder' : formatSize(item.size)}</span>
@@ -988,8 +1052,13 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
               </div>}
               {!isScoped && <div className="file-actions">
                 {item.type === 'file' && isImage(item.name) && (
-                  <button type="button" onClick={() => handlePreviewImage(item)} title="Preview" aria-label={'Preview ' + item.name}>
+                  <button type="button" disabled={!canReadContents} onClick={() => openFile(item)} title="Preview" aria-label={'Preview ' + item.name}>
                     <FileIcon name="preview" />
+                  </button>
+                )}
+                {item.type === 'file' && !isImage(item.name) && (
+                  <button type="button" className="scoped-file-open" disabled={!canReadContents} onClick={() => openFile(item)} title={isOfficeDocument(item.name) ? 'Preview Office document text' : 'Open text file'} aria-label={'Open ' + item.name}>
+                    <FileIcon name="preview" /> <span>Open</span>
                   </button>
                 )}
                 {item.type === 'file' && (
@@ -1033,19 +1102,23 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? controls.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + controls.length) % controls.length;
         controls[next]?.focus();
       }}>
+        {canCopyDesktopFile() && actionMenu.item.type === 'file' && (
+          <button type="button" role="menuitem" disabled={!canReadContents || loading}
+            onClick={() => handleCopyFile(actionMenu.item)}>Copy file</button>
+        )}
         <button type="button" role="menuitem" disabled={!canWrite || renaming || loading} onClick={() => {
           const { item, trigger } = actionMenu; setActionMenu(null); setRename({ item, trigger, from: buildItemPath(item.name), base: currentPath, navigation: navigationGeneration.current }); setRenameName(item.name); setRenameError(''); setNotice('');
         }}>Rename</button>
         <button type="button" role="menuitem" className="file-delete" disabled={!canWrite} onClick={() => { const { item } = actionMenu; closeActionMenu(); handleDelete(item); }}>Delete</button>
       </div>, document.body)}
 
-      {previewImage && createPortal(
-        <div className="file-manager-image-preview-overlay" role="dialog" aria-modal="true" aria-label={'Preview ' + previewImage.name}
-          tabIndex={-1} ref={previewRef} onClick={event => { if (event.target === event.currentTarget) setPreviewImage(null); }}
+      {filePreview && createPortal(
+        <div className="file-manager-image-preview-overlay" role="dialog" aria-modal="true" aria-label={'Preview ' + filePreview.name}
+          tabIndex={-1} ref={previewRef} onClick={event => { if (event.target === event.currentTarget) setFilePreview(null); }}
           onKeyDown={event => {
-            if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setPreviewImage(null); }
+            if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setFilePreview(null); }
             if (event.key !== 'Tab') return;
-            const buttons = previewRef.current.querySelectorAll('button');
+            const buttons = previewRef.current.querySelectorAll('button, [tabindex="0"]');
             if (event.shiftKey && (document.activeElement === buttons[0] || document.activeElement === previewRef.current)) {
               event.preventDefault(); buttons[buttons.length - 1].focus();
             } else if (!event.shiftKey && document.activeElement === buttons[buttons.length - 1]) {
@@ -1053,11 +1126,12 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
             }
           }}>
           <div className="file-manager-preview-header">
-            <strong title={previewImage.name}>{previewImage.name}</strong>
-            <button type="button" onClick={() => handleDownload({ name: previewImage.name })}>Download</button>
-            <button type="button" onClick={() => setPreviewImage(null)}>Close</button>
+            <strong title={filePreview.name}>{filePreview.name}</strong>
+            <button type="button" onClick={() => handleDownload({ name: filePreview.name })}>Download</button>
+            <button type="button" onClick={() => setFilePreview(null)}>Close</button>
           </div>
-          <img src={previewImage.url} alt={previewImage.name} />
+          {filePreview.url ? <img src={filePreview.url} alt={filePreview.name} />
+            : <FileTextContents key={filePreview.path} path={filePreview.path} size={filePreview.size} />}
         </div>, document.body
       )}
     </div>

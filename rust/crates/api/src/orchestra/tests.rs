@@ -809,13 +809,9 @@ async fn a_shared_folder_team_runs_one_task_at_a_time_and_reports_once() {
     assert!(report[0].starts_with(TEAM_RESULTS_PREFIX));
     assert!(report[0].contains("Task 2 · Add editing (Sonnet)\nAdded editing."));
     assert!(report[0].ends_with(&block()));
-    assert_eq!(
-        host.access.lock().unwrap().clone(),
-        vec![
-            ("ss-w2".to_owned(), "supervised".to_owned()),
-            ("ss-w3".into(), "supervised".into()),
-            (LEAD.into(), "supervised".into())
-        ]
+    assert!(
+        host.access.lock().unwrap().is_empty(),
+        "an Auto lead and its workers all stay on Auto"
     );
     assert_eq!(run["tasks"][2]["workerId"], "ss-w3");
     assert!(run.get("owner").is_none() && run.get("instructions").is_none());
@@ -828,6 +824,31 @@ async fn a_shared_folder_team_runs_one_task_at_a_time_and_reports_once() {
         None,
     );
     assert!(lineage.is_err(), "each task keeps one linked worker");
+    coordinator.shutdown().await;
+}
+
+#[tokio::test]
+async fn workers_get_the_access_mode_the_lead_was_set_to() {
+    let data = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let host = FakeHost::with_lead(folder.path(), lead_events(default_tasks()));
+    host.sessions
+        .lock()
+        .unwrap()
+        .get_mut(LEAD)
+        .unwrap()
+        .access_mode = Some("supervised".into());
+    let coordinator = Coordinator::new(data.path().into(), host.clone());
+    coordinator.start(OWNER, LEAD).await.ok().unwrap();
+    for worker in ["ss-w1", "ss-w2", "ss-w3"] {
+        eventually(worker, || host.sent_to(worker).pop()).await;
+        host.finish(worker, "Done.");
+    }
+    until_status(&coordinator, "reported").await;
+    assert_eq!(
+        host.access.lock().unwrap().clone(),
+        ["ss-w1", "ss-w2", "ss-w3"].map(|worker| (worker.to_owned(), "supervised".to_owned()))
+    );
     coordinator.shutdown().await;
 }
 
@@ -945,6 +966,10 @@ async fn a_merge_conflict_stops_the_team_and_tells_the_lead() {
             run["tasks"][2]["state"].clone()
         ),
         (json!("notMerged"), json!("skipped"))
+    );
+    assert_eq!(
+        run["tasks"][1]["mergeNote"],
+        "It clashes with other changes in app.js."
     );
     let attention = run["attention"][0].as_str().unwrap();
     assert!(
@@ -1228,6 +1253,27 @@ async fn the_routes_require_sign_in_and_scope_runs_to_the_caller() {
         ),
         (
             "POST",
+            "/api/orchestra/runs/nope/tasks/0/revise",
+            r#"{"workerId":"ss-w1","message":"Change it"}"#,
+            false,
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "POST",
+            "/api/orchestra/runs/nope/tasks/0/revise",
+            r#"{"workerId":"ss-w1","message":"   "}"#,
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "POST",
+            "/api/orchestra/runs/nope/tasks/0/revise",
+            r#"{"workerId":"ss-w1","message":"Change it"}"#,
+            true,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "POST",
             "/api/orchestra/runs/nope/tasks/0/retry",
             "",
             true,
@@ -1342,7 +1388,15 @@ async fn leftover_merged_worktrees_are_swept_but_unmerged_and_unsettled_ones_are
     edit("interrupted", "merged");
     let unsettled = super::remove_merged_leftovers(data.path()).await;
     let still_there = Path::new(&conflicted).exists();
+    // The lead merged the task itself, then its worker was asked for more: that work is only here.
     edit("reported", "merged");
+    let branch = git(Path::new(&conflicted), &["symbolic-ref", "--short", "HEAD"]);
+    git(&root, &["merge", "--no-edit", "-s", "ours", branch.trim()]);
+    let later = Path::new(&conflicted).join("later.js");
+    std::fs::write(&later, "more\n").unwrap();
+    let with_new_work = super::remove_merged_leftovers(data.path()).await;
+    assert_eq!((with_new_work, later.exists()), ((0, 0), true));
+    std::fs::remove_file(&later).unwrap();
     let swept = super::remove_merged_leftovers(data.path()).await;
 
     assert_eq!(
@@ -1802,6 +1856,81 @@ async fn a_refused_merge_can_be_merged_again_and_the_skipped_tasks_then_run() {
     assert!(!tree.exists(), "the merged worktree is removed");
     assert_eq!(host.sent_to(LEAD).len(), 2);
     assert_eq!(git(&root, &["status", "--porcelain"]), "");
+    coordinator.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_task_the_lead_merged_itself_is_shown_as_merged_and_its_skipped_tasks_can_run() {
+    let data = tempfile::tempdir().unwrap();
+    let repo = repository();
+    let root = repo.path().canonicalize().unwrap();
+    let host = FakeHost::with_lead(&root, lead_events(default_tasks()));
+    let coordinator = Coordinator::new(data.path().into(), host.clone());
+    let started = coordinator.start(OWNER, LEAD).await.ok().unwrap();
+    let id = started["id"].as_str().unwrap().to_owned();
+    eventually("both builders", || {
+        (host.created().len() == 2).then_some(())
+    })
+    .await;
+    let created = host.created();
+    for (worker, line) in [(0, "FILTERS"), (1, "EDITING")] {
+        std::fs::write(
+            Path::new(&created[worker].cwd).join("app.js"),
+            format!("one\n{line}\nthree\n"),
+        )
+        .unwrap();
+    }
+    eventually("prompts", || {
+        (host.sent_to("ss-w2").len() == 1).then_some(())
+    })
+    .await;
+    host.finish("ss-w1", "Changed line two for filters.");
+    host.finish("ss-w2", "Changed line two for editing.");
+    let run = until_status(&coordinator, "reported").await;
+    let merge_state = |run: &Value| (run["tasks"][1]["merge"].clone(), run["attention"].clone());
+    assert_eq!(run["tasks"][1]["merge"], "notMerged");
+
+    // The lead settles the clash in its own folder, but has not committed the merge yet.
+    let tree = &run["tasks"][1]["worktree"];
+    let branch = tree["branch"].as_str().unwrap();
+    let checkout = Path::new(tree["path"].as_str().unwrap());
+    let _ = std::process::Command::new("git")
+        .current_dir(&root)
+        .args(["merge", "--no-edit", branch])
+        .output()
+        .unwrap();
+    std::fs::write(root.join("app.js"), "one\nBOTH\nthree\n").unwrap();
+    let half = coordinator.list(OWNER, LEAD).await.remove(0);
+    assert_eq!(half["tasks"][1]["merge"], "notMerged");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "--no-edit"]);
+
+    // Work in the task's folder that no commit holds keeps it unmerged.
+    std::fs::write(checkout.join("extra.js"), "more\n").unwrap();
+    let dirty = coordinator.list(OWNER, LEAD).await.remove(0);
+    assert_eq!(dirty["tasks"][1]["merge"], "notMerged");
+    std::fs::remove_file(checkout.join("extra.js")).unwrap();
+
+    let fixed = coordinator.list(OWNER, LEAD).await.remove(0);
+    assert_eq!(
+        (merge_state(&fixed), fixed["tasks"][1]["mergeNote"].clone()),
+        ((json!("merged"), json!([])), Value::Null)
+    );
+    assert_eq!(
+        (
+            fixed["tasks"][2]["state"].clone(),
+            fixed["tasks"][2]["error"].clone(),
+            fixed["tasks"][2]["skippedBecause"].clone(),
+        ),
+        (
+            json!("skipped"),
+            json!("Not started: it was waiting for task 2, which is in the project now. Retry runs it."),
+            Value::Null
+        )
+    );
+    assert_eq!(host.created().len(), 2, "nothing starts by itself");
+    coordinator.retry(OWNER, &id, 2).await.ok().unwrap();
+    eventually("reviewer", || host.sent_to("ss-w3").pop()).await;
     coordinator.shutdown().await;
 }
 
@@ -2473,5 +2602,103 @@ async fn an_earlier_worker_that_only_the_leads_forks_list_moves_too() {
         listed_under(&host, "ss-earlier"),
         Some(LEAD_PROJECT.to_owned())
     );
+    coordinator.shutdown().await;
+}
+
+#[path = "verification_tests.rs"]
+mod verification;
+
+#[tokio::test]
+async fn revising_a_result_keeps_the_task_and_rechecks_without_restarting_siblings() {
+    let data = tempfile::tempdir().unwrap();
+    let repo = repository();
+    let root = repo.path().canonicalize().unwrap();
+    let host = FakeHost::with_lead(&root, lead_events(default_tasks()));
+    let coordinator = Coordinator::new(data.path().into(), host.clone());
+    let run = coordinator.start(OWNER, LEAD).await.ok().unwrap();
+    let id = run["id"].as_str().unwrap();
+    let revise = |who: &str| Revision {
+        worker_id: who.to_string(),
+        message: "Make filters larger".into(),
+    };
+    assert!(coordinator
+        .revise(OWNER, id, 0, revise("stale-worker"))
+        .await
+        .is_err());
+    for worker in ["ss-w1", "ss-w2", "ss-w3"] {
+        eventually(worker, || host.sent_to(worker).pop()).await;
+        host.finish(worker, "Original result.");
+    }
+    until_status(&coordinator, "reported").await;
+    host.finish(LEAD, "Reviewed.");
+    assert!(coordinator
+        .revise("other", id, 0, revise("ss-w1"))
+        .await
+        .is_err());
+    assert!(coordinator
+        .revise(OWNER, id, 0, revise("ss-w2"))
+        .await
+        .is_err());
+    let next = coordinator
+        .revise(OWNER, id, 0, revise("ss-w1"))
+        .await
+        .ok()
+        .unwrap();
+    assert_eq!(next["tasks"][1]["workerId"], "ss-w2");
+    let prompt = eventually("revision", || host.sent_to("ss-w4").pop()).await;
+    assert!(prompt.contains("Make filters larger"));
+    std::fs::write(Path::new(&host.created()[3].cwd).join("large.txt"), "new").unwrap();
+    host.finish("ss-w4", "Filters enlarged.");
+    let check = eventually("review", || host.sent_to("ss-w5").pop()).await;
+    assert!(check.contains("Make filters larger"));
+    assert!(Path::new(&host.created()[4].cwd).join("large.txt").exists());
+    host.finish("ss-w5", "Checked.");
+    let result = until_status(&coordinator, "reported").await;
+    assert_eq!(result["id"], id);
+    assert!(host
+        .sent_to(LEAD)
+        .last()
+        .unwrap()
+        .contains("Make filters larger"));
+    assert_eq!(result["tasks"][0]["attempt"], 2);
+    assert_eq!(result["tasks"][0]["merge"], "merged");
+    assert_eq!(
+        result["tasks"][0]["previous"][0]["reply"],
+        "Original result."
+    );
+    assert_eq!(host.created().len(), 5);
+    assert!(coordinator
+        .revise(OWNER, id, 0, revise("ss-w1"))
+        .await
+        .is_err());
+    coordinator.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_working_task_accepts_one_followup_before_the_next_wave() {
+    let data = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let host = FakeHost::with_lead(folder.path(), lead_events(default_tasks()));
+    let coordinator = Coordinator::new(data.path().into(), host.clone());
+    let run = coordinator.start(OWNER, LEAD).await.ok().unwrap();
+    let id = run["id"].as_str().unwrap();
+    eventually("worker", || host.sent_to("ss-w1").pop()).await;
+    let update = || Revision {
+        worker_id: "ss-w1".into(),
+        message: "Use green filters".into(),
+    };
+    coordinator
+        .revise(OWNER, id, 0, update())
+        .await
+        .ok()
+        .unwrap();
+    assert!(coordinator.revise(OWNER, id, 0, update()).await.is_err());
+    host.finish("ss-w1", "Filters ready");
+    let revised = eventually("new attempt", || host.sent_to("ss-w2").pop()).await;
+    assert!(revised.contains("Use green filters"));
+    assert_eq!(host.created()[1].title, host.created()[0].title);
+    host.finish("ss-w2", "Filters updated");
+    eventually("second builder", || host.sent_to("ss-w3").pop()).await;
+    assert_eq!(host.created()[2].title, "Task 2 · Add editing");
     coordinator.shutdown().await;
 }

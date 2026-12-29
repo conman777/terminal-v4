@@ -539,6 +539,17 @@ navigation, forms, waits, scrolling, screenshots and evaluation are supported.
 Settings saves do not launch it. See [agent browser](V4_AGENT_BROWSER.md) for the
 verified behavior and current interaction limits.
 
+In an existing V4 thread with OpenRouter Gemini 3.8 Flash, **Record voice note**
+requests the microphone only when clicked. Stop and review up to two minutes of
+audio locally. **Discard voice note** removes that preview. **Attach voice note**
+saves the recording with the thread draft on this device and uploads it to the
+V4 server. **Send** shares the recording with the provider as WAV audio, which
+can be included again on subsequent turns like other retained attachments.
+This path does not use dictation. Browser support requires MediaRecorder and
+OfflineAudioContext. The model must explicitly support audio in the server catalog.
+See the [OpenRouter model catalog](https://openrouter.ai/api/v1/models) and
+[audio input format](https://openrouter.ai/docs/guides/overview/multimodal/audio).
+
 PNG/JPEG/GIF/WebP tool images use private account/workspace/session-scoped files
 and typed content hashes. History stores image references, then V4 hydrates them
 into each provider's image schema. Artifact reads reject tampering and symlinks;

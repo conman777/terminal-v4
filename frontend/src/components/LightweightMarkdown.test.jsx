@@ -528,3 +528,45 @@ describe('LightweightMarkdown', () => {
     expect(screen.getByText('Second fix')).toBeInTheDocument();
   });
 });
+
+describe('Inline source citations', () => {
+  it('exposes the destination host without leaking credentials or query data into a citation', () => {
+    render(<LightweightMarkdown linkClassName="md-link" content="[1](https://docs.test:8443/spec?q=private) [account](https://user:pw@example.test/index) https://plain.test" />);
+    const citation = screen.getByRole('link', { name: '1' });
+    expect(citation).toHaveClass('md-link', 'md-citation');
+    expect(citation).toHaveAttribute('data-source', 'docs.test:8443');
+    expect(citation).toHaveAttribute('aria-description', 'https://docs.test:8443');
+    expect(citation).toHaveAttribute('href', 'https://docs.test:8443/spec?q=private');
+    expect(citation).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(screen.getByRole('link', { name: 'account' })).toHaveAttribute('title', 'https://example.test');
+    expect(screen.getByRole('link', { name: 'https://plain.test' })).not.toHaveClass('md-citation');
+  });
+
+  it('keeps keyboard activation and a scoped file location even for numeric references', async () => {
+    const onFileClick = vi.fn();
+    const user = userEvent.setup();
+    const content = '[2](src/test.js#L24-L32) [3](../outside.js) [4](javascript:alert) [5](//outside.test) `[6](file.js)`';
+    const view = render(<LightweightMarkdown workspacePath="/project" content={content} onFileClick={onFileClick} />);
+    expect(view.container.querySelectorAll('.md-citation')).toHaveLength(1);
+    const file = screen.getByRole('button', { name: 'Open 2 at line 24' });
+    expect(file).toHaveAttribute('data-source', 'test.js:24');
+    expect(file).toHaveAttribute('title', 'src/test.js:24');
+    await user.tab();
+    await user.keyboard('{Enter}');
+    expect(onFileClick.mock.calls).toEqual([[{ path: 'src/test.js', line: 24 }]]);
+    view.rerender(<LightweightMarkdown workspacePath="/project" content={content} />);
+    expect(view.container.querySelector('.md-citation')).toBeNull();
+  });
+
+  it('opens local citations in Browser while preserving modified clicks and streaming fragments', async () => {
+    const { takeBrowserOpenRequest } = await import('../utils/browserOpenRequest');
+    const view = render(<LightweightMarkdown content="[dev](http://localhost:5174/" />);
+    expect(view.container.querySelector('.md-citation')).toBeNull();
+    view.rerender(<LightweightMarkdown content="[dev](http://localhost:5174/)" />);
+    const link = screen.getByRole('link', { name: 'dev' });
+    expect(link).toHaveClass('md-citation');
+    expect(fireEvent.click(link, { ctrlKey: true })).toBe(true);
+    expect(fireEvent.click(link)).toBe(false);
+    expect(takeBrowserOpenRequest()).toEqual({ url: 'http://localhost:5174/' });
+  });
+});

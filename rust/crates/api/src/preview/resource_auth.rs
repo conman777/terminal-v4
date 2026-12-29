@@ -109,7 +109,7 @@ pub(crate) async fn issue_resource_auth(
             ));
         }
         if environment.is_none() {
-            super::static_files::validate_preview_root(&roots[0])
+            super::static_files::validate_preview_root(&state, &user, &roots[0])
                 .await
                 .map_err(ApiError::bad_request)?;
         }

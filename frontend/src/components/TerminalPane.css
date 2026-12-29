@@ -339,7 +339,23 @@
 }
 
 /* Bottom terminal drawer. Thread details now opens as a non-obscuring header popover. */
-.terminal-pane-ui .pane-content { position: relative; }
+.terminal-pane-ui .pane-content { position: relative; container: thread-pane / inline-size; }
+.terminal-pane-ui .desktop-terminal-stack { min-width: 0; }
+
+@container thread-pane (min-width: 760px) {
+  .terminal-with-status:has(> .orc-ideas-panel) { flex-direction: row; }
+}
+
+@container thread-pane (width < 760px) {
+  .terminal-with-status > .orc-ideas-panel {
+    order: -1;
+    width: 100%;
+    min-width: 0;
+    height: 45%;
+    border-left: 0;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+}
 .terminal-pane-ui .thread-terminal-drawer {
   display: flex; flex: 0 0 260px; flex-direction: column; min-height: 0; overflow: hidden;
   border-top: 1px solid var(--border-subtle); background: var(--bg-base);

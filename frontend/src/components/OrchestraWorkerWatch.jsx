@@ -10,8 +10,8 @@ export function OrchestraWorkerWatch({ worker, onReport, onApprover }) {
     ...(worker.status ? { status: worker.status, statusSeq: worker.statusSeq } : {}),
   });
   const status = worker.statusSeq > (turnStatusSeq || 0) ? worker.status : turnStatus || worker.status;
-  const snapshot = useMemo(() => workerSnapshot({ messages, toolCalls: currentToolCalls, pendingApproval, isStreaming, status }),
-    [messages, currentToolCalls, pendingApproval, isStreaming, status]);
+  const snapshot = useMemo(() => workerSnapshot({ messages, toolCalls: currentToolCalls, pendingApproval, isStreaming, status, taskRunning: worker.taskRunning }),
+    [messages, currentToolCalls, pendingApproval, isStreaming, status, worker.taskRunning]);
   useEffect(() => {
     onReport(worker.sessionId, { ...snapshot, helpers: snapshot.helpers || [], approval: pendingApproval, isApproving: Boolean(isApproving || requiresCleanup || isInterrupting), isStreaming, approvalError: actionError });
   }, [onReport, worker.sessionId, snapshot, pendingApproval, isApproving, requiresCleanup, isInterrupting, isStreaming, actionError]);

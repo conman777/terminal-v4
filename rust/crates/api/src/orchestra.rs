@@ -7,13 +7,17 @@
 mod cleanup;
 mod git;
 mod plan;
+mod project_map;
 mod projects;
+mod revision;
 mod run;
 #[cfg(test)]
 mod tests;
 mod text;
+mod verification;
 
 pub(crate) use cleanup::remove_merged_leftovers;
+pub(crate) use run::load_owner as load_owner_runs;
 
 use crate::{auth::AuthenticatedUser, state::AppState, ApiError};
 use async_trait::async_trait;
@@ -23,6 +27,7 @@ use axum::{
     routing::{get, post},
     Extension, Json, Router,
 };
+use revision::Revision;
 use run::{MergeState, Outcome, Run, RunStatus, Step, TaskState};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -326,10 +331,47 @@ impl Coordinator {
     /// The runs of a lead thread, newest first.
     pub(crate) async fn list(&self, owner: &str, lead: &str) -> Vec<Value> {
         let mut views = Vec::new();
-        for (_, run) in self.lead_runs(owner, lead).await.into_iter().take(20) {
+        for (handle, run) in self.lead_runs(owner, lead).await.into_iter().take(20) {
+            let run = self.settle_merges(&handle, run).await;
             views.push(self.present(&run).await);
         }
         views
+    }
+
+    /// The lead is asked to sort out refused merges and may merge them itself, which V4 does not
+    /// see happen, so a run that is not working any more is compared with Git when it is read.
+    async fn settle_merges(&self, handle: &Handle, run: Run) -> Run {
+        let Some(repository) = run
+            .repository
+            .as_ref()
+            .filter(|_| run.status != RunStatus::Running)
+        else {
+            return run;
+        };
+        let mut merged = Vec::new();
+        for (index, tree) in run.unmerged() {
+            if git::is_merged(repository, &tree).await {
+                merged.push(index);
+            }
+        }
+        // A user's action on this run is changing it right now; the next read settles it.
+        let Ok(_control) = handle.control.try_lock() else {
+            return run;
+        };
+        if merged.is_empty() {
+            return run;
+        }
+        let settled = self
+            .update(handle, |run| {
+                for &index in &merged {
+                    run.merged_by_the_lead(index);
+                }
+            })
+            .await;
+        settled.unwrap_or_else(|error| {
+            tracing::warn!(%error, "A merge made by the lead was not recorded");
+            run
+        })
     }
 
     /// Starts the team plan the lead thread last started, once; later calls return the same run.
@@ -798,13 +840,21 @@ impl Coordinator {
                 ) {
                     tracing::warn!(%error, "A team worker was not linked to its lead");
                 }
-                let access = plan::team_access_mode(&member.agent_id, run.lead_access.as_deref());
+                let access = run.lead_access.as_deref().unwrap_or("auto-edit");
                 // A look-only turn starts in the provider's plan mode, which never asks for reads.
                 if !run.look_only && access != created.access_mode.as_deref().unwrap_or("auto-edit")
                 {
-                    if let Err(error) = self.host.set_access(&run.owner, &created.id, &access).await
+                    if let Err(error) = self.host.set_access(&run.owner, &created.id, access).await
                     {
-                        tracing::warn!(%error, "A team worker kept its default access");
+                        return self
+                            .fail_task(
+                                handle,
+                                index,
+                                format!(
+                                    "Could not start: Unable to apply team permissions. {error}"
+                                ),
+                            )
+                            .await;
                     }
                 }
                 created.id
@@ -823,12 +873,20 @@ impl Coordinator {
         };
         let workspace = if run.look_only {
             text::Workspace::LookOnly
+        } else if run.auto_repair && index + 1 == run.tasks.len() {
+            text::Workspace::Verification
         } else if run.repository.is_some() {
             text::Workspace::Worktree
         } else {
             text::Workspace::Shared
         };
         let prompt = text::worker_prompt(&run.request, &run.plan_tasks(), index, workspace);
+        let prompt = match &task.revision {
+            Some(change) => format!("{prompt}\n\nThe initial work is already in the project. Revise only this task according to this follow-up, preserve the other tasks and check the result:\n{change}"),
+            None if task.member.role == "reviewer" => format!("{prompt}{}", run.revision_context()),
+            None => prompt,
+        };
+        let prompt = run.verification_prompt(index, prompt);
         if handle.run.lock().await.tasks[index].state != TaskState::Starting {
             // Stopped while it was starting: the worker must not get its prompt.
             if let Err(error) = self.host.interrupt(&run.owner, &worker).await {
@@ -897,7 +955,11 @@ impl Coordinator {
                 .map_or(Outcome::Failed, run::worker_outcome);
             let restarted = interrupted.remove(&index);
             if outcome != Outcome::Working {
-                outcomes.push((index, outcome, restarted));
+                let declined = current.auto_repair
+                    && snapshot
+                        .as_ref()
+                        .is_some_and(verification::approval_declined);
+                outcomes.push((index, outcome, restarted, declined));
             } else if let Some(snapshot) = &snapshot {
                 let activity = run::worker_activity(snapshot, task.started_at);
                 if let Some(reason) = run::deadline_reason(task.started_at, &activity, now) {
@@ -917,7 +979,7 @@ impl Coordinator {
         }
         self.update(handle, |run| {
             // A stop from the user may have landed since `current` was read: only working tasks change.
-            for (index, outcome, restarted) in outcomes {
+            for (index, outcome, restarted, declined) in outcomes {
                 let task = &mut run.tasks[index];
                 if task.state != TaskState::Working
                     || task.worker_id != current.tasks[index].worker_id
@@ -925,9 +987,18 @@ impl Coordinator {
                     continue;
                 }
                 match outcome {
+                    Outcome::Done(_) if declined => {
+                        task.state = TaskState::Failed;
+                        task.error = Some(
+                            "An action was declined. Review the worker before retrying.".into(),
+                        );
+                    }
                     Outcome::Done(reply) => {
                         task.state = TaskState::Done;
                         task.reply = reply;
+                        if run.repository.is_none() {
+                            run.start_pending_revision(index);
+                        }
                     }
                     _ => {
                         task.state = TaskState::Failed;
@@ -966,9 +1037,34 @@ impl Coordinator {
                 .map(|_| ());
         };
         let message = format!("Task {}: {}", index + 1, task.task.title);
-        let outcome = git::merge_worktree(repository, tree, &message)
-            .await
-            .unwrap_or_else(git::MergeOutcome::Refused);
+        let outcome = if current.auto_repair && index + 1 == current.tasks.len() {
+            if !git::matches_for_review(repository, tree)
+                .await
+                .unwrap_or(false)
+            {
+                return self.update(handle, |run| {
+                    let task = &mut run.tasks[index];
+                    if run.status != RunStatus::Running || task.state != TaskState::Done || task.merge != MergeState::Pending {
+                        return;
+                    }
+                    let issue = "The review copy changed or could not be verified. It was kept separate. Check the files before retrying.";
+                    task.state = TaskState::Failed;
+                    task.merge = MergeState::NotMerged;
+                    task.error = Some(issue.into());
+                    run.attention.push(format!("Verification: {issue}"));
+                }).await.map(|_| ());
+            }
+            git::MergeOutcome::Merged
+        } else {
+            git::merge_worktree(repository, tree, &message)
+                .await
+                .unwrap_or_else(|error| {
+                    git::MergeOutcome::Refused(git::Refusal {
+                        note: format!("Git could not add it: {error}"),
+                        detail: error,
+                    })
+                })
+        };
         match outcome {
             git::MergeOutcome::Merged => {
                 self.update(handle, |run| {
@@ -977,18 +1073,20 @@ impl Coordinator {
                     run.tasks[index].merge_note = None;
                     let prefix = format!("{label}: ");
                     run.attention.retain(|note| !note.starts_with(&prefix));
+                    run.finish_verification(index);
+                    run.start_pending_revision(index);
                 })
                 .await?;
                 git::remove_worktree(&self.data_dir, &current.owner, &current.lead_cwd, tree.id)
                     .await;
                 Ok(())
             }
-            git::MergeOutcome::Refused(detail) => self
+            git::MergeOutcome::Refused(git::Refusal { detail, note }) => self
                 .update(handle, |run| {
                     // Only this task: the others still merge if they can, and the tasks of later
                     // waves are skipped by the next step because this one is unmerged.
                     run.tasks[index].merge = MergeState::NotMerged;
-                    run.tasks[index].merge_note = Some(detail.clone());
+                    run.tasks[index].merge_note = Some(note);
                     run.attention.push(format!("{label}: {detail}"));
                 })
                 .await
@@ -1000,7 +1098,12 @@ impl Coordinator {
     async fn report(&self, handle: &Handle, current: &Run) -> Result<bool, String> {
         let mut run = current.clone();
         if run.report.is_none() {
-            let text = format!("{}{}", run.results_text(), run.instructions);
+            let text = if run.auto_repair {
+                let team = serde_json::json!(&run.team);
+                format!("{}\n\n<orchestra-mode>\nReport the verification outcome and evidence in an Orchestra done card. State unresolved issues clearly. Do not run tools, change the project or start further repairs.\nTeam: {team}\n</orchestra-mode>", run.results_text())
+            } else {
+                format!("{}{}", run.results_text(), run.instructions)
+            };
             run = self
                 .update(handle, |run| {
                     run.report = Some(run::Report {
@@ -1029,17 +1132,6 @@ impl Coordinator {
         let live = self.host.live(&run.owner, &run.lead_id).await?;
         if run::is_busy(&lead, live) {
             return Ok(false);
-        }
-        // The lead checks the team's work next, so it needs to be able to ask before running checks.
-        let access = plan::team_access_mode(&lead.provider, lead.access_mode.as_deref());
-        if access != lead.access_mode.as_deref().unwrap_or("auto-edit") {
-            if let Err(error) = self
-                .host
-                .set_access(&run.owner, &run.lead_id, &access)
-                .await
-            {
-                tracing::warn!(%error, "The team lead kept its access mode");
-            }
         }
         match self
             .host
@@ -1172,6 +1264,7 @@ pub(crate) async fn shutdown(state: &AppState) {
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/api/orchestra/project-map", get(project_map::list))
         .route("/api/orchestra/runs", get(list_runs).post(start_run))
         .route(
             "/api/orchestra/runs/{id}/tasks/{index}/retry",
@@ -1184,6 +1277,10 @@ pub(crate) fn routes() -> Router<AppState> {
         .route(
             "/api/orchestra/runs/{id}/tasks/{index}/merge",
             post(merge_task),
+        )
+        .route(
+            "/api/orchestra/runs/{id}/tasks/{index}/revise",
+            post(revise_task),
         )
         .route("/api/orchestra/runs/{id}/cancel", post(cancel_run))
         .route("/api/orchestra/runs/{id}/resume", post(resume_run))
@@ -1249,6 +1346,30 @@ async fn start_run(
     }
     let run = coordinator(&state)
         .start(&user.user_id, &input.lead_id)
+        .await
+        .map_err(fail)?;
+    Ok(reply(json!({ "run": run })))
+}
+
+async fn revise_task(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    UrlPath((id, index)): UrlPath<(String, usize)>,
+    Json(mut input): Json<Revision>,
+) -> Result<Reply, ApiError> {
+    input.message = input.message.trim().to_owned();
+    if !valid_id(&id)
+        || !valid_id(&input.worker_id)
+        || input.message.is_empty()
+        || input.message.chars().count() > 2000
+        || input.message.contains('\0')
+    {
+        return Err(ApiError::bad_request(
+            "Enter a task revision of 1 to 2000 characters.",
+        ));
+    }
+    let run = coordinator(&state)
+        .revise(&user.user_id, &id, index, input)
         .await
         .map_err(fail)?;
     Ok(reply(json!({ "run": run })))

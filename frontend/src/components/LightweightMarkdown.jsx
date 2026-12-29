@@ -72,6 +72,30 @@ function linkDestination(text, start, explicit) {
   return { href: href.replace(/[.,;:!]+$/, ''), end: index, suffix: href.match(/[.,;:!]+$/)?.[0] || '' };
 }
 
+function inlineLink(key, label, href, linkClassName, fileOptions) {
+  const file = label && fileOptions?.workspacePath ? projectFileReference(href, fileOptions.workspacePath) : null;
+  if (file) {
+    if (!fileOptions.onFileClick) return <span key={key}>{label}</span>;
+    const location = file.path + ':' + file.line;
+    const name = file.path.split('/').at(-1);
+    const source = label === name ? 'L' + file.line : name + ':' + file.line;
+    return <button key={key} type="button" className="md-file-link md-citation"
+      aria-label={`Open ${label} at line ${file.line}`} title={location} aria-description={location}
+      data-source={label === source || label === location ? undefined : source}
+      onClick={event => { event.stopPropagation(); fileOptions.onFileClick(file); }}>{label}</button>;
+  }
+  if (!safeUrl(href)) return <span key={key}>{label || href}</span>;
+  let url;
+  if (label && SAFE_URL_RE.test(href)) {
+    try { url = new URL(href); } catch { /* Leave malformed markdown links unannotated. */ }
+  }
+  return <a key={key} href={href} target="_blank" rel="noopener noreferrer"
+    className={url ? [linkClassName, 'md-citation'].filter(Boolean).join(' ') : linkClassName}
+    aria-label={url ? label : undefined} title={url?.origin} aria-description={url?.origin}
+    data-source={url && label !== url.host && label !== href ? url.host : undefined}
+    onClick={event => openLocalApp(event, href)}>{label || href}</a>;
+}
+
 function renderInline(text, linkClassName, fileOptions) {
   if (!text) return null;
 
@@ -100,14 +124,7 @@ function renderInline(text, linkClassName, fileOptions) {
       const destination = linkDestination(text, match[2] ? end : match.index, Boolean(match[2]));
       if (destination) {
         const { href, suffix } = destination;
-        const file = match[2] && fileOptions?.workspacePath ? projectFileReference(href, fileOptions.workspacePath) : null;
-        parts.push(file
-          ? fileOptions.onFileClick
-            ? <button key={match.index} type="button" className="md-file-link" aria-label={`Open ${match[2]} at line ${file.line}`} onClick={event => { event.stopPropagation(); fileOptions.onFileClick(file); }}>{match[2]}</button>
-            : <span key={match.index}>{match[2]}</span>
-          : safeUrl(href)
-          ? <a key={match.index} href={href} target="_blank" rel="noopener noreferrer" className={linkClassName} onClick={event => openLocalApp(event, href)}>{match[2] || href}</a>
-          : <span key={match.index}>{match[2] || href}</span>);
+        parts.push(inlineLink(match.index, match[2], href, linkClassName, fileOptions));
         if (suffix) parts.push(suffix);
         end = destination.end;
       } else parts.push(match[0]);

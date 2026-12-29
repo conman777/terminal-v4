@@ -275,6 +275,19 @@ describe('PreviewPanel', () => {
     expect(screen.queryByRole('status', { name: 'Preview connection expired' })).not.toBeInTheDocument();
   });
 
+  it.each([
+    ['index.html', '/tmp/shop/index.html'],
+    ['./docs/about.htm', '/tmp/shop/docs/about.htm'],
+    ['localhost:4173/index.html', 'localhost:4173/index.html'],
+    ['https://example.org/index.html', 'https://example.org/index.html'],
+  ])('resolves project-relative HTML preview input %s', async (input, expected) => {
+    const props = buildProps({ projectInfo: { cwd: '/tmp/shop', projectType: 'unknown' } });
+    render(<PreviewPanel {...props} />);
+    await act(async () => previewUrlBarSpy.mock.lastCall[0].onInputUrlChange(input));
+    act(() => previewUrlBarSpy.mock.lastCall[0].onUrlSubmit({ preventDefault: vi.fn() }));
+    expect(props.onUrlChange).toHaveBeenCalledWith(expected);
+  });
+
   it.each([false, true])('offers a cross-platform terminal path without a project on mobile=%s', async mobile => {
     isMobile = mobile; activePortsResponse = [];
     const openTerminal = vi.fn();

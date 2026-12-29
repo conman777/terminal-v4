@@ -16,7 +16,7 @@ vi.mock('@xterm/xterm', () => ({ Terminal: class {
     this.element = document.createElement('div'); this.textarea = document.createElement('textarea');
     this.element.append(this.textarea); container.append(this.element);
   }
-  write(text, done) { done?.(); }
+  write(text, done) { fx.writes.push([text, this.cols, this.rows]); if (fx.holdWrites) fx.completeWrite = done; else done?.(); }
   reset() {}
   onData(fn) { this.data = fn; return { dispose() {} }; }
   onResize(fn) { this.resizeListener = fn; return { dispose() {} }; }
@@ -52,7 +52,7 @@ vi.mock('../utils/api', () => ({ uploadScreenshot: vi.fn(), apiFetch: async (url
     const ack = { isOwner: true, ownerClientId: '11111111-1111-4111-8111-111111111111', appliedCols: options.body.cols, appliedRows: options.body.rows };
     return fx.deferResize ? new Promise(resolve => fx.pendingAcks.push(() => resolve(ack))) : ack;
   } };
-  return { ok: true, json: async () => ({ history: [], currentCols: 139, currentRows: 46 }) };
+  return { ok: true, json: async () => ({ history: fx.history, currentCols: 139, currentRows: 46 }) };
 } }));
 
 const props = { sessionId: 'owned-fit-fixture', surface: 'desktop', isPrimary: true, fontSize: 14, webglEnabled: false };
@@ -65,7 +65,7 @@ function resizeRequests() { return fx.requests.filter(({ url }) => url.endsWith(
 describe('TerminalChat retained visible pane fitting', () => {
   beforeEach(() => {
     vi.useFakeTimers(); localStorage.clear(); setActiveEnvironment(null);
-    fx.terms = []; fx.observers = []; fx.requests = []; fx.inputs = []; fx.pendingAcks = []; fx.deferResize = false;
+    fx.history = []; fx.writes = []; fx.holdWrites = false; fx.completeWrite = null; fx.terms = []; fx.observers = []; fx.requests = []; fx.inputs = []; fx.pendingAcks = []; fx.deferResize = false;
     fx.box = { width: 1390, height: 920, visible: true };
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({
       width: fx.box.visible ? fx.box.width : 0, height: fx.box.visible ? fx.box.height : 0, left: 0, top: 0,
@@ -96,6 +96,54 @@ describe('TerminalChat retained visible pane fitting', () => {
   afterEach(() => {
     setActiveEnvironment(null);
     vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers();
+  });
+
+  it('applies an acknowledged phone width after the last queued replay write completes', async () => {
+    fx.box.width = 320;
+    fx.holdWrites = true;
+    fx.history = [{ text: 'historic prompt', ts: 1, seq: 1, ptySize: [80, 24] }];
+    render(<TerminalChat {...props} />);
+    await tick();
+    expect(resizeRequests().at(-1)?.body.cols).toBe(32);
+    expect(fx.terms[0].cols).toBe(80);
+    await act(async () => fx.completeWrite());
+    await tick();
+    expect(fx.terms[0].cols).toBe(32);
+  });
+
+  it('preserves the start of a restored readline command when the new pane is wider', async () => {
+    const prompt = 'bash-3.2$ printf '.padEnd(80, 'x');
+    fx.history = [{ text: prompt + ' \rcontinued\r\n', ts: 1, seq: 1, ptySize: [80, 24] }];
+    render(<TerminalChat {...props} />);
+    await tick();
+    vi.useRealTimers();
+    const { Terminal } = await vi.importActual('@xterm/xterm');
+    const replay = new Terminal({ cols: 139, rows: 46 });
+    try {
+      for (const [text, cols, rows] of fx.writes) {
+        replay.resize(cols, rows);
+        await new Promise(done => replay.write(text, done));
+      }
+      replay.resize(fx.terms[0].cols, fx.terms[0].rows);
+      expect(replay.buffer.active.getLine(0).translateToString(true)).toBe(prompt + 'continued');
+    } finally { replay.dispose(); }
+  });
+
+  it('replays shell cursor movements at the original width across a resize, without sending those sizes back', async () => {
+    fx.history = [
+      { text: 'legacy', ts: 1, seq: 1 },
+      { text: 'before resize', ts: 2, seq: 2, ptySize: [80, 24] },
+      { text: '\rwrapped continuation', ts: 3, seq: 3, ptySize: [80, 24] },
+      { text: 'after resize', ts: 4, seq: 4, ptySize: [100, 34] },
+    ];
+    render(<TerminalChat {...props} />);
+    await tick();
+    expect(fx.writes).toEqual([
+      ['legacy', 139, 46],
+      ['before resize\rwrapped continuation', 80, 24],
+      ['after resize', 100, 34],
+    ]);
+    expect(resizeRequests().filter(({ body }) => body.cols !== 139)).toEqual([]);
   });
 
   it.each([

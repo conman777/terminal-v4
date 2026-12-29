@@ -49,20 +49,22 @@ describe('taskCounts and progressSummary', () => {
   const tasks = [task('done'), task('done'), task('done'), task('working'), task('working'), task('working'), task('waiting'), task('waiting'), task('waiting'), task('waiting')];
 
   it('counts every state', () => {
-    expect(taskCounts([...tasks, task('blocked', 'failed'), task('blocked', 'skipped'), task('blocked')])).toEqual({ total: 13, done: 3, working: 3, waiting: 4, blocked: 2, failed: 1 });
+    expect(taskCounts([...tasks, task('blocked', 'failed'), task('blocked', 'skipped'), task('blocked', 'unmerged'), task('blocked')]))
+      .toEqual({ total: 14, done: 3, working: 3, waiting: 4, blocked: 1, unmerged: 1, skipped: 1, failed: 1 });
   });
 
   it('writes the one-line summary from the counts', () => {
     expect(progressSummary(taskCounts(tasks))).toBe('3 of 10 done · 3 working · 4 waiting');
   });
 
-  it('adds blocked and failed counts only when they are not zero', () => {
-    expect(progressSummary({ total: 6, done: 1, working: 1, waiting: 2, blocked: 1, failed: 1 })).toBe('1 of 6 done · 1 working · 2 waiting · 1 blocked · 1 failed');
+  it('adds the counts of tasks in trouble only when they are not zero', () => {
+    expect(progressSummary({ total: 8, done: 1, working: 1, waiting: 2, blocked: 1, unmerged: 1, skipped: 1, failed: 1 }))
+      .toBe('1 of 8 done · 1 working · 2 waiting · 1 blocked · 1 not merged · 1 skipped · 1 failed');
   });
 
   it('leaves out working and waiting once there are none, and says when everything is done', () => {
-    expect(progressSummary({ total: 4, done: 4, working: 0, waiting: 0, blocked: 0, failed: 0 })).toBe('4 of 4 done');
-    expect(progressSummary({ total: 4, done: 2, working: 0, waiting: 0, blocked: 0, failed: 2 })).toBe('2 of 4 done · 2 failed');
+    expect(progressSummary({ total: 4, done: 4, working: 0, waiting: 0, blocked: 0, unmerged: 0, skipped: 0, failed: 0 })).toBe('4 of 4 done');
+    expect(progressSummary({ total: 4, done: 2, working: 0, waiting: 0, blocked: 0, unmerged: 0, skipped: 0, failed: 2 })).toBe('2 of 4 done · 2 failed');
   });
 });
 

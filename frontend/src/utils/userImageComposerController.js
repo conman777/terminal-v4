@@ -4,7 +4,7 @@ import { getActiveEnvironment, getEnvironmentSignal } from './remoteEnvironments
 import { cloneImageAttachments } from './userImageInput';
 
 const entries = new Map(), catalogCache = new Map();
-const TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'audio/wav']);
 let generation = 0;
 const message = error => String(error?.message || error || 'Image operation could not be confirmed.').slice(0, 400);
 const failure = (text, code = 'not_ready') => Object.assign(new Error(text), { code });
@@ -36,7 +36,7 @@ function modelAdmission(catalog, aiType, modelId) {
   const provider = catalog?.agents?.find(agent => agent.id === aiType);
   const model = provider?.models?.find(value => value.id === modelId);
   return typeof aiType === 'string' && aiType.length > 0 && typeof modelId === 'string' && modelId.length > 0 && model?.imageInput === true
-    ? { state: 'allowed', reason: '' } : { state: 'blocked', reason: 'Image support is not confirmed for this model.' };
+    ? { state: 'allowed', reason: '', audioInput: provider.id === 'openrouter' && provider.available === true && model.audioInput === true } : { state: 'blocked', reason: 'Image support is not confirmed for this model.' };
 }
 export async function readUserImageAdmission({ aiType, model, ...context }) {
   if (typeof aiType !== 'string' || !aiType || typeof model !== 'string' || !model) throw failure('Canonical provider and model metadata are required for image sending.');
@@ -301,6 +301,7 @@ function createEntry(options, key) {
         ticket = await value.beginUpload(localId);
         if (!operationCurrent(operation, localId)) throw failure('The image draft changed.', 'stale_scope');
         guard(null, true);
+        if (ticket.mimeType === 'audio/wav' && !admission.audioInput) throw failure('This model cannot receive voice notes.');
         const body = new FormData(); body.append('uploadId', ticket.uploadId); body.append('image', ticket.blob, ticket.name);
         const response = await apiFetch(`/api/structured/sessions/${encodeURIComponent(session.id)}/attachments`, {
           method: 'POST', body, signal: AbortSignal.any([signal, operation.controller.signal]),
@@ -333,6 +334,7 @@ function createEntry(options, key) {
   async function addFiles(view, supplied) {
     guard(view, true);
     const files = Array.from(supplied || []);
+    if (!admission.audioInput && files.some(file => file?.type === 'audio/wav')) throw failure('This model cannot receive voice notes.');
     if (!files.length || files.length > 8 || files.some(file => !(file instanceof Blob) || !TYPES.has(file.type) || file.size < 1 || file.size > 8388608)
       || files.reduce((sum, file) => sum + file.size, 0) > 16777216) throw failure('Choose up to eight supported images, at most 8 MiB each and 16 MiB combined.');
     if (adding) throw failure('An image batch is still being saved.');

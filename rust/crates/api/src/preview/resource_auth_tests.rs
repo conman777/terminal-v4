@@ -1335,3 +1335,82 @@ async fn fresh_initial_tickets_have_distinct_document_identity_and_children_reus
         );
     }
 }
+
+#[tokio::test]
+async fn static_preview_uses_explicit_owner_when_another_tab_changes_the_cookie() {
+    let host = host().await;
+    let client = client();
+    let owner = access(&host, "project-owner");
+    let project = tempfile::tempdir_in(terminal_v4_core::home_dir().unwrap()).unwrap();
+    std::fs::write(project.path().join("index.html"), "<h1>Garden Shop</h1>").unwrap();
+    #[cfg(unix)]
+    let alias = {
+        let alias = project.path().join("alias");
+        std::os::unix::fs::symlink(project.path(), &alias).unwrap();
+        alias
+    };
+    #[cfg(not(unix))]
+    let alias = project.path().to_path_buf();
+    let response = client
+        .patch(format!("{}/api/settings", host.url))
+        .bearer_auth(&owner)
+        .json(&json!({"sidebarProjects":[{"path":alias,"name":"demo"}]}))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        response.status().is_success(),
+        "{}",
+        response.text().await.unwrap()
+    );
+    let cookie = preview_cookie(&client, &host, "other-owner").await;
+    for path in [project.path(), alias.as_path()] {
+        let uri = client
+            .get(format!("{}/api/preview", host.url))
+            .query(&[("path", path.to_str().unwrap()), ("file", "index.html")])
+            .build()
+            .unwrap()
+            .url()
+            .clone();
+        let minted = json_ok(
+            client
+                .post(format!("{}/api/preview/resource-auth", host.url))
+                .bearer_auth(&owner)
+                .json(&json!({"targetPath": &uri[url::Position::BeforePath..]}))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        let ticket = minted["previewToken"].as_str().unwrap();
+        let request = || client.get(uri.clone()).header("cookie", &cookie);
+        assert_eq!(
+            request().send().await.unwrap().status(),
+            reqwest::StatusCode::FORBIDDEN
+        );
+        let response = request()
+            .query(&[("previewToken", ticket)])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert!(response.text().await.unwrap().contains("Garden Shop"));
+        let wrong_root = client
+            .get(format!("{}/api/preview", host.url))
+            .header("cookie", &cookie)
+            .query(&[
+                ("path", env!("CARGO_MANIFEST_DIR")),
+                ("previewToken", ticket),
+            ])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_root.status(), reqwest::StatusCode::FORBIDDEN);
+        let response = request()
+            .query(&[("previewToken", "invalid")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+    }
+}

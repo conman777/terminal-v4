@@ -1,3 +1,4 @@
+import { WorkspaceWorkItems } from './WorkspaceWorkItems';
 import { CollaborationPanel } from './CollaborationPanel';
 import { SessionReplayPanel } from './SessionReplayPanel';
 import { WorkspaceRewindPanel } from './WorkspaceRewindPanel';
@@ -33,7 +34,7 @@ const descriptions = {
   share: 'Share a conversation or a live terminal',
 };
 const TOOL_SECTIONS = {
-  git: [['changes', 'Git'], ['rewind', 'Restore']],
+  git: [['changes', 'Git'], ['rewind', 'Restore'], ['links', 'Links']],
   history: [['conversations', 'Conversations'], ['replays', 'Replays']],
   memory: [['knowledge', 'Knowledge'], ['learning', 'Suggestions'], ['skills', 'Installed skills']],
 };
@@ -68,7 +69,7 @@ const INSPECTOR_SECTIONS = [
 
 const PROJECT_TOOLS = [
   ['memory', 'Memory'],
-  ['tasks', 'Tasks'],
+  ['tasks', 'Tasks & schedules'],
   ['history', 'History'],
   ['share', 'Share'],
 ];
@@ -122,6 +123,8 @@ function renderToolBody(id, { workspacePath, currentSessionId, latestAssistantTe
         <WorkspaceGitPanel key={turnRange ? requestKey : undefined} workspacePath={workspacePath} turnRange={turnRange}
           onStartTask={onStartTask ? path => navigate(onStartTask, path) : undefined} />
       </LazyPanel>}
+      {section === 'links' && <WorkspaceWorkItems workspacePath={workspacePath} currentSessionId={currentSessionId}
+        onInsertPrompt={insertPrompt} onSelectSession={selectSession} />}
       {section === 'rewind' && <WorkspaceRewindPanel workspacePath={workspacePath} onSelectSession={selectSession} />}
     </>)}
     {id === 'files' && <LazyPanel name="Files"><EmbeddedFileManager key={workspacePath} embedded isOpen initialPath={workspacePath} workspacePath={workspacePath} sessionId={currentSessionId || null} projectTarget={projectTarget || null} onNavigateTerminal={onNavigateTerminal} /></LazyPanel>}
@@ -160,11 +163,11 @@ export function WorkspaceToolsDialog({ workspacePath, currentSessionId, latestAs
     const root = document.getElementById('root');
     const previousInert = root?.inert;
     if (root) root.inert = true;
-    if (isMobile && showTool) backRef.current?.focus({ preventScroll: true });
-    else if (isMobile) document.getElementById(titleId + '-tab-' + tab)?.focus({ preventScroll: true });
-    else dialogRef.current?.focus();
     return () => { mounted.current = false; if (root) root.inert = previousInert; };
   }, []);
+  useEffect(() => {
+    if (!isMobile) dialogRef.current?.focus();
+  }, [isMobile]);
   useLayoutEffect(() => {
     if (!isMobile) return;
     if (showTool) backRef.current?.focus({ preventScroll: true });

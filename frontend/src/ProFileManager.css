@@ -465,3 +465,17 @@
   .file-manager-image-preview-overlay button { min-height: 44px; }
   .file-manager-action-menu button { min-height: 44px; }
 }
+
+.file-manager-text-preview {
+  box-sizing: border-box;
+  width: min(100%, 960px);
+  max-height: calc(100dvh - 120px);
+  margin: 0;
+  padding: 16px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+}

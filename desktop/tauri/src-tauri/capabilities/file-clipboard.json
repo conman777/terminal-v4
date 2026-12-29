@@ -1,0 +1,6 @@
+{
+  "identifier": "file-clipboard",
+  "windows": ["main"],
+  "remote": { "urls": ["http://localhost:3030/"] },
+  "permissions": ["allow-copy-file"]
+}

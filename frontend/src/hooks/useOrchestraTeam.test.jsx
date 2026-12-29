@@ -41,11 +41,11 @@ function serverRun(states, extra = {}) {
 const reply = (status, body) => ({ ok: status < 300, status, json: async () => body });
 
 // The page that sent the start message asks the server for the run, so a started plan is set up as the Start button leaves it.
-function setup({ messageList = messages, sessions = [], startedHere = true } = {}) {
+function setup({ messageList = messages, sessions = [], startedHere = true, leadStreaming = false } = {}) {
   if (startedHere) requestPlanStart('ss-lead');
-  const props = () => ({ lead: { id: 'ss-lead' }, messages: messageList, steps: buildOrchestraGraph({ messages: messageList }).steps, sessions });
+  const props = () => ({ lead: { id: 'ss-lead' }, messages: messageList, steps: buildOrchestraGraph({ messages: messageList }).steps, sessions, leadStreaming });
   const hook = renderHook(current => useOrchestraTeam(current), { initialProps: props() });
-  return { hook, rerender: () => hook.rerender(props()) };
+  return { hook, rerender: (changes = {}) => hook.rerender({ ...props(), ...changes }) };
 }
 
 const calls = (method, path) => apiFetch.mock.calls.filter(([url, options]) => (options?.method || 'GET') === method && url.startsWith(path));
@@ -95,8 +95,8 @@ describe('useOrchestraTeam', () => {
     await waitFor(() => expect(hook.result.current.run?.id).toBe('run-1'));
     expect(calls('POST', '/api/orchestra/runs').map(([, options]) => JSON.parse(options.body))).toEqual([{ leadId: 'ss-lead' }]);
     expect(hook.result.current.workers).toEqual({
-      0: { sessionId: 'ss-w1', runtime: 'codex', status: 'running', statusSeq: 4, member: team.members[0] },
-      1: { sessionId: 'ss-w2', runtime: undefined, status: undefined, statusSeq: undefined, member: team.members[1] },
+      0: { sessionId: 'ss-w1', runtime: 'codex', status: 'running', statusSeq: 4, taskRunning: true, member: team.members[0] },
+      1: { sessionId: 'ss-w2', runtime: undefined, status: undefined, statusSeq: undefined, taskRunning: false, member: team.members[1] },
     });
     expect(hook.result.current.states).toEqual({ 0: 'working', 1: 'done' });
     act(() => hook.result.current.reportWorker('ss-w1', { state: 'needs', activity: 'Wants to run npm test', reply: '' }));
@@ -216,6 +216,43 @@ describe('useOrchestraTeam', () => {
       { 0: 'failed', 1: 'done', 2: 'failed' },
       'Needs attention: Task 2 · Add editing: Branch codex/x conflicts with main in app.js.',
     ]);
+  });
+
+  describe('a finished task whose work is not merged', () => {
+    const unmergedRun = () => {
+      const run = serverRun({ 0: 'done', 1: 'done', 2: 'skipped' }, { status: 'reported', attention: ['Task 2 · Add editing: Branch codex/x conflicts with main in app.js. Its work is in /w/2.', 'Something else.'] });
+      Object.assign(run.tasks[1], { merge: 'notMerged', mergeNote: 'It clashes with other changes in app.js.', worktree: { path: '/w/2', branch: 'codex/x' } });
+      return run;
+    };
+
+    it('is reported with its reason and place, and the notice does not repeat it', async () => {
+      server.runs = [unmergedRun()];
+      const { hook } = setup({ startedHere: false });
+      await waitFor(() => expect(hook.result.current.run).not.toBeNull());
+      expect([hook.result.current.unmerged, hook.result.current.notice]).toEqual([
+        { 1: { note: 'It clashes with other changes in app.js.', path: '/w/2', branch: 'codex/x' } }, 'Needs attention: Something else.',
+      ]);
+    });
+
+    it('is read again when the lead stops answering, since the lead may have merged it', async () => {
+      server.runs = [unmergedRun()];
+      const { hook, rerender } = setup({ startedHere: false, leadStreaming: true });
+      await waitFor(() => expect(hook.result.current.run).not.toBeNull());
+      const fixed = unmergedRun();
+      fixed.tasks[1].merge = 'merged';
+      server.runs = [fixed];
+      await act(async () => { rerender({ leadStreaming: false }); });
+      await waitFor(() => expect(hook.result.current.unmerged).toEqual({}));
+    });
+  });
+
+  it('does not read the run again when the lead stops answering and nothing is unmerged', async () => {
+    server.runs = [serverRun({ 0: 'done', 1: 'done', 2: 'done' }, { status: 'reported' })];
+    const { hook, rerender } = setup({ startedHere: false, leadStreaming: true });
+    await waitFor(() => expect(hook.result.current.run).not.toBeNull());
+    const before = calls('GET', '/api/orchestra/runs').length;
+    await act(async () => { rerender({ leadStreaming: false }); });
+    expect(calls('GET', '/api/orchestra/runs').length).toBe(before);
   });
 
   it('retries a task on the server', async () => {
@@ -383,4 +420,97 @@ describe('useOrchestraTeam results wall data', () => {
     await waitFor(() => expect(hook.result.current.run?.id).toBe('run-1'));
     expect(hook.result.current.control.tasks.map(task => [task.startedAt, task.reply, task.branch])).toEqual([[1_700_000_000_000, '', ''], [null, '- one finding', 'codex/task-2-x'], [null, '', '']]);
   });
+});
+
+describe('Orchestra refresh ordering', () => {
+  it('keeps a confirmed merge when an earlier visibility refresh finishes last', async () => {
+    vi.useFakeTimers();
+    const old = serverRun(['done', 'done', 'skipped'], { status: 'reported' });
+    old.tasks[1].merge = 'notMerged';
+    server.runs = [old];
+    const { hook, rerender } = setup({ startedHere: false, leadStreaming: true });
+    await act(async () => {});
+    expect(Object.keys(hook.result.current.unmerged)).toEqual(['1']);
+
+    let release;
+    apiFetch.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve(reply(200, { runs: [old] }));
+    }));
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    const fixed = structuredClone(old);
+    fixed.tasks[1].merge = 'merged';
+    server.runs = [fixed];
+    await act(async () => rerender({ leadStreaming: false }));
+    expect(hook.result.current.unmerged).toEqual({});
+    await act(async () => release());
+    await act(async () => vi.advanceTimersByTimeAsync(60000));
+    expect(hook.result.current.unmerged).toEqual({});
+  });
+
+  it('confirms a missing run twice on opening and once per subsequent tick', async () => {
+    vi.useFakeTimers();
+    const { hook } = setup({ startedHere: false });
+    await act(async () => {});
+    expect(hook.result.current.control.startError).toBeTruthy();
+    const reads = () => calls('GET', '/api/orchestra/runs').length;
+    const initial = reads();
+    const ticks = 6;
+    await act(async () => vi.advanceTimersByTimeAsync(TEAM_REFRESH_MS * ticks));
+    expect([initial, reads() - initial, calls('POST', '/api/orchestra/runs').length]).toEqual([2, ticks, 0]);
+  });
+
+  it('keeps at most one timer read outstanding and resumes after a timeout', async () => {
+    vi.useFakeTimers();
+    server.runs = [serverRun(['working'])];
+    const { hook } = setup({ startedHere: false });
+    await act(async () => {});
+    expect(hook.result.current.run.status).toBe('running');
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), ms);
+      return controller.signal;
+    });
+    let pending = 0;
+    let peak = 0;
+    const normal = apiFetch.getMockImplementation();
+    try {
+      apiFetch.mockImplementation((_url, options) => new Promise((_resolve, reject) => {
+        peak = Math.max(peak, ++pending);
+        options.signal?.addEventListener('abort', () => { pending--; reject(new Error('timeout')); });
+      }));
+      await act(async () => vi.advanceTimersByTimeAsync(60000));
+      apiFetch.mockImplementation(normal);
+      server.runs = [serverRun(['done', 'done', 'done'], { status: 'reported' })];
+      await act(async () => vi.advanceTimersByTimeAsync(40000));
+      expect([peak, hook.result.current.run.status]).toEqual([1, 'reported']);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it('clears the missing-run message when a delayed run arrives', async () => {
+    vi.useFakeTimers();
+    const { hook } = setup({ startedHere: false });
+    await act(async () => {});
+    expect(hook.result.current.control.startError).toBeTruthy();
+    server.runs = [serverRun(['working'])];
+    await act(async () => vi.advanceTimersByTimeAsync(TEAM_REFRESH_MS));
+    expect([hook.result.current.run.status, hook.result.current.control.startError]).toEqual(['running', '']);
+  });
+});
+
+it('addresses revisions to the selected worker attempt and displays the replacement', async () => {
+  const run = serverRun(['done','done','done'], { status: 'reported' });
+  server.runs = [run];
+  const { hook } = setup({ startedHere: false });
+  await waitFor(() => expect(hook.result.current.run).toBeTruthy());
+  const next = serverRun(['done','working','waiting']);
+  next.tasks[1].workerId = 'new-worker';
+  server.runs = [next];
+  apiFetch.mockResolvedValueOnce(reply(200, { run: next }));
+  await act(async () => { await hook.result.current.control.reviseTask(1, 'Larger button'); });
+  const [[, options]] = calls('POST', '/api/orchestra/runs/run-1/tasks/1/revise');
+  expect([JSON.parse(options.body), hook.result.current.workers[1].sessionId]).toEqual([
+    { workerId: 'ss-w2', message: 'Larger button' }, 'new-worker',
+  ]);
 });

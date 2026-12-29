@@ -252,6 +252,48 @@ describe('ThreadsSidebar', () => {
     apiFetch.mockResolvedValue({ ok: true, json: async () => [] });
   });
 
+  it('pins a custom group spanning two projects and removes membership without closing the thread', async () => {
+    const props = buildProps();
+    props.sessionsGroupedByProject.push({
+      projectName: 'Docs', projectPath: '/docs',
+      sessions: [buildSession('ss-other', 'Write guide', { cwd: '/docs', thread: { topic: 'Write guide', projectPath: '/docs' } })],
+    });
+    const edit = async title => {
+      fireEvent.click(screen.getByRole('button', { name: 'Thread actions for ' + title }));
+      await userEvent.click(screen.getByRole('menuitem', { name: 'Pinned groups…' }));
+    };
+    const view = render(<ThreadsSidebar {...props} />);
+    await edit('Fix layout');
+    fireEvent.change(screen.getByLabelText('New group name'), { target: { value: 'Release' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create and pin' }));
+    await edit('Write guide');
+    fireEvent.click(screen.getByRole('button', { name: 'Add to Release' }));
+    view.unmount();
+    render(<ThreadsSidebar {...props} />);
+    expect(screen.getByRole('button', { name: 'Release / Fix layout' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Release / Write guide' }));
+    expect(props.onSelectSession).toHaveBeenCalledWith('ss-other');
+    await edit('Write guide');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove from Release' }));
+    expect(screen.queryByRole('button', { name: 'Release / Write guide' })).toBeNull();
+    expect(props.onCloseSession).not.toHaveBeenCalled();
+    act(() => setActiveEnvironment({ id: 'another-host' }));
+    expect(screen.queryByRole('button', { name: 'Release / Fix layout' })).toBeNull();
+    act(() => setActiveEnvironment(null));
+  });
+
+  it('opens a structured thread in an isolated popup using its launch link', async () => {
+    const popup = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const props = buildProps();
+    props.sessionsGroupedByProject[0].sessions[0].id = 'ss-example';
+    render(<ThreadsSidebar {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Thread actions for Implement feature' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Open in new window' }));
+    expect(popup).toHaveBeenCalledWith(expect.stringContaining('?thread=ss-example'), '_blank', expect.stringContaining('noopener'));
+    expect(props.onSelectSession).not.toHaveBeenCalled();
+    popup.mockRestore();
+  });
+
   it('offers to undo archiving a thread', async () => {
     const props = buildProps({ onArchiveSession: vi.fn().mockResolvedValue(true), onUnarchiveSession: vi.fn().mockResolvedValue(true) });
     render(<ThreadsSidebar {...props} />);
@@ -366,9 +408,10 @@ describe('ThreadsSidebar', () => {
     expect([onOpenIdeas, onToggleFileManager, onTogglePreview].map(fn => fn.mock.calls.length)).toEqual([1, 1, 1]);
   });
 
-  it('keeps Ideas disabled in the rail until a project thread can host it', () => {
+  it('explains why Ideas needs a project thread', () => {
     render(<ThreadsSidebar {...buildProps({ onOpenIdeas: undefined })} />);
-    expect(screen.getByRole('button', { name: 'Ideas' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Ideas' }));
+    expect(screen.getByText('Open a project thread to use Ideas.')).toBeVisible();
   });
 
   it('offers Add project inside the project filter', () => {

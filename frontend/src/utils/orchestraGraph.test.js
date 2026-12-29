@@ -460,6 +460,22 @@ describe('plan edits', () => {
   });
 });
 
+describe('workerSnapshot while the server still has the task running', () => {
+  const prompt = user('You are one agent in a team. Your task: 1. Add filters');
+
+  it.each(['idle', 'completed', 'stopped'])('does not guess a failure from the session status %s', status => {
+    expect(workerSnapshot({ messages: [prompt], status, taskRunning: true })).toEqual({ state: 'working', activity: 'Working…', reply: '' });
+  });
+
+  it.each(['failed', 'interrupted', 'cleanup_required'])('still shows the explicit failure %s', status => {
+    expect(workerSnapshot({ messages: [prompt], status, taskRunning: true }).state).toBe('failed');
+  });
+
+  it('still shows a failure the worker itself reported', () => {
+    expect(workerSnapshot({ messages: [prompt, { role: 'error', content: 'Out of credit' }], status: 'idle', taskRunning: true }).state).toBe('failed');
+  });
+});
+
 describe('workerSnapshot steps', () => {
   const prompt = user('You are one agent in a team. Your task: 1. Add filters');
 

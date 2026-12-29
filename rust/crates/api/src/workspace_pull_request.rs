@@ -9,6 +9,7 @@ use std::{
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
+use tokio::io::AsyncReadExt;
 
 const CACHE_TTL: Duration = Duration::from_secs(15);
 const CACHE_LIMIT: usize = 64;
@@ -57,7 +58,34 @@ pub(crate) fn invalidate_cache() {
     crate::workspace_row_summary::invalidate();
 }
 
+fn github_repo(view: &Value) -> Option<&str> {
+    let slug = view["url"]
+        .as_str()?
+        .strip_prefix("https://github.com/")?
+        .strip_suffix(&format!("/pull/{}", view["number"].as_u64()?))?;
+    let (owner, repo) = slug.split_once('/')?;
+    [owner, repo]
+        .iter()
+        .all(|part| {
+            !matches!(*part, "" | "." | "..")
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        })
+        .then_some(slug)
+}
+
+fn workflow_run_id<'a>(slug: &str, check: &'a Value) -> Option<&'a str> {
+    let path = check["detailsUrl"]
+        .as_str()?
+        .strip_prefix(&format!("https://github.com/{slug}/actions/runs/"))?;
+    let id = path.split('/').next()?;
+    (id.parse::<u64>().ok()? > 0 && id.bytes().all(|b| b.is_ascii_digit())).then_some(id)
+}
+
 pub(crate) fn summarize_pull_request(view: &Value) -> Value {
+    let mut runs: Vec<Value> = Vec::new();
+    let slug = github_repo(view);
     let mut passed = 0;
     let mut failed = 0;
     let mut pending = 0;
@@ -71,12 +99,26 @@ pub(crate) fn summarize_pull_request(view: &Value) -> Value {
         match outcome.as_str() {
             "SUCCESS" | "NEUTRAL" | "SKIPPED" => passed += 1,
             "FAILURE" | "ERROR" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED"
-            | "STARTUP_FAILURE" => failed += 1,
+            | "STARTUP_FAILURE" => {
+                failed += 1;
+                if outcome != "FAILURE" {
+                    continue;
+                }
+                if let Some(id) = slug.and_then(|slug| workflow_run_id(slug, check)) {
+                    if !runs.iter().any(|run| run["id"] == id) {
+                        let name = check["workflowName"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("GitHub Actions");
+                        runs.push(json!({"id":id, "name":name}));
+                    }
+                }
+            }
             _ => pending += 1,
         }
     }
     let mergeable = view["mergeable"].as_str().unwrap_or("UNKNOWN");
-    json!({
+    let mut result = json!({
         "number": view["number"], "url": view["url"], "title": view["title"], "state": view["state"],
         "headSha": view["headRefOid"],
         "isDraft": view["isDraft"].as_bool().unwrap_or(false),
@@ -84,7 +126,11 @@ pub(crate) fn summarize_pull_request(view: &Value) -> Value {
         "mergeStateStatus": view["mergeStateStatus"].as_str().unwrap_or("UNKNOWN"),
         "review": view["reviewDecision"].as_str().filter(|value| !value.is_empty()),
         "checks": { "passed": passed, "failed": failed, "pending": pending },
-    })
+    });
+    if !runs.is_empty() {
+        result["failedRuns"] = Value::Array(runs);
+    }
+    result
 }
 
 enum ViewOutcome {
@@ -98,10 +144,78 @@ fn unavailable() -> Value {
     json!({ "pullRequest": null, "availability": "gh_unavailable", "reason": "Install the GitHub CLI (gh) and sign in to see pull request status" })
 }
 
-async fn fetch_view(program: &str, repo: &Path, branch: &str) -> ViewOutcome {
+#[derive(Clone, Copy)]
+pub(crate) struct GithubCli<'a> {
+    program: &'a str,
+    profile: Option<&'a Path>,
+}
+
+pub(crate) fn profiles(
+    user: &AuthenticatedUser,
+) -> std::collections::BTreeMap<String, std::path::PathBuf> {
+    type Profiles = std::collections::BTreeMap<String, std::path::PathBuf>;
+    let mut accounts = std::env::var("TERMINAL_GITHUB_ACCOUNTS")
+        .ok()
+        .and_then(|raw| serde_json::from_str::<HashMap<String, Profiles>>(&raw).ok())
+        .and_then(|mut users| users.remove(&user.user_id))
+        .unwrap_or_default();
+    accounts.retain(|name, path| {
+        !name.is_empty()
+            && name.len() <= 64
+            && path.is_absolute()
+            && path.join("hosts.yml").is_file()
+    });
+    accounts
+}
+
+impl<'a> GithubCli<'a> {
+    #[cfg(test)]
+    pub(crate) fn test_program(program: &'a str) -> Self {
+        Self {
+            program,
+            profile: None,
+        }
+    }
+
+    pub(crate) fn selected(
+        accounts: &'a std::collections::BTreeMap<String, std::path::PathBuf>,
+        name: Option<&str>,
+    ) -> Result<Self, ApiError> {
+        let profile = name
+            .map(|name| {
+                accounts.get(name).map(|p| p.as_path()).ok_or_else(|| {
+                    ApiError::bad_request("GitHub profile unavailable. Choose another account.")
+                })
+            })
+            .transpose()?;
+        Ok(Self {
+            program: "gh",
+            profile,
+        })
+    }
+
+    pub(crate) fn command(self) -> tokio::process::Command {
+        let mut cmd = tokio::process::Command::new(self.program);
+        if let Some(profile) = self.profile {
+            cmd.env("GH_CONFIG_DIR", profile);
+            for key in [
+                "GH_TOKEN",
+                "GITHUB_TOKEN",
+                "GH_ENTERPRISE_TOKEN",
+                "GITHUB_ENTERPRISE_TOKEN",
+            ] {
+                cmd.env_remove(key);
+            }
+        }
+        cmd
+    }
+}
+
+async fn fetch_view(program: GithubCli<'_>, repo: &Path, branch: &str) -> ViewOutcome {
     let run = tokio::time::timeout(
         Duration::from_secs(20),
-        tokio::process::Command::new(program)
+        program
+            .command()
             .current_dir(repo)
             .args(["pr", "view", branch, "--json", VIEW_FIELDS])
             .env("GH_PROMPT_DISABLED", "1")
@@ -136,9 +250,25 @@ pub(crate) async fn status_with(
     path: &str,
     cache: &PullRequestCache,
 ) -> Result<Value, ApiError> {
+    status_for(
+        GithubCli {
+            program,
+            profile: None,
+        },
+        path,
+        cache,
+    )
+    .await
+}
+
+async fn status_for(
+    program: GithubCli<'_>,
+    path: &str,
+    cache: &PullRequestCache,
+) -> Result<Value, ApiError> {
     let repo = workspace_git::repository(path).await?;
     let branch = workspace_git::current_branch(&repo).await?;
-    let key = format!("{}\0{}", repo.display(), branch);
+    let key = format!("{}\0{}\0{:?}", repo.display(), branch, program.profile);
     if let Some(cached) = cache.get(&key) {
         return Ok(cached);
     }
@@ -160,8 +290,18 @@ pub(crate) async fn status_with(
     Ok(value)
 }
 
-pub(crate) async fn status(path: &str) -> Result<Value, ApiError> {
-    status_with("gh", path, shared_cache()).await
+pub(crate) async fn status(
+    path: &str,
+    user: &AuthenticatedUser,
+    account: Option<&str>,
+) -> Result<Value, ApiError> {
+    let accounts = profiles(user);
+    let mut result = match GithubCli::selected(&accounts, account) {
+        Ok(program) => status_for(program, path, shared_cache()).await?,
+        Err(err) => json!({"availability":"error", "reason": err.message}),
+    };
+    result["githubAccounts"] = json!(accounts.keys().collect::<Vec<_>>());
+    Ok(result)
 }
 
 #[derive(Deserialize)]
@@ -175,6 +315,8 @@ pub(crate) struct ActionInput {
     url: String,
     #[serde(default)]
     method: Option<String>,
+    run_id: Option<String>,
+    github_account: Option<String>,
     confirm: String,
 }
 
@@ -202,17 +344,153 @@ pub(crate) fn expected_confirmation(
     }
 }
 
-pub(crate) async fn act_with(
+async fn run_ci_command(
+    program: GithubCli<'_>,
+    repo: &Path,
+    args: &[&str],
+) -> Result<String, ApiError> {
+    const LIMIT: usize = 128 * 1024;
+    let output = tokio::time::timeout(Duration::from_secs(45), async {
+        let mut child = program
+            .command()
+            .kill_on_drop(true)
+            .current_dir(repo)
+            .args(args)
+            .env("GH_PROMPT_DISABLED", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut stdout = child.stdout.take().expect("piped stdout");
+        let mut data = Vec::new();
+        let mut buf = [0; 8192];
+        loop {
+            let n = stdout.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            data.extend_from_slice(&buf[..n]);
+            if data.len() > LIMIT * 2 {
+                data.drain(..data.len() - LIMIT - 1);
+            }
+        }
+        let status = child.wait().await?;
+        Ok::<_, std::io::Error>((status, data))
+    })
+    .await
+    .map_err(|_| ApiError::bad_request("GitHub Actions timed out. Check GitHub before retrying."))?
+    .map_err(|_| ApiError::bad_request("Cannot run the GitHub CLI"))?;
+    if !output.0.success() {
+        return Err(ApiError::bad_request(
+            "GitHub Actions request failed. Check run status and account permissions.",
+        ));
+    }
+    let bytes = output.1;
+    let start = bytes.len().saturating_sub(LIMIT);
+    let text = String::from_utf8_lossy(&bytes[start..]);
+    Ok(if start > 0 {
+        format!("Showing the last 128 KiB of output.\n{text}")
+    } else {
+        text.into_owned()
+    })
+}
+
+async fn failed_workflow(
+    program: GithubCli<'_>,
+    repo: &Path,
+    view: &Value,
+    input: &ActionInput,
+    id: &str,
+    cache: &PullRequestCache,
+) -> Result<Value, ApiError> {
+    let slug = github_repo(view)
+        .ok_or_else(|| ApiError::bad_request("GitHub.com pull request required"))?;
+    if !summarize_pull_request(view)["failedRuns"]
+        .as_array()
+        .is_some_and(|runs| runs.iter().any(|run| run["id"] == id))
+    {
+        return Err(ApiError::bad_request(
+            "This run no longer appears among the failed checks",
+        ));
+    }
+    let target = format!("github.com/{slug}");
+    let metadata = run_ci_command(
+        program,
+        repo,
+        &[
+            "run",
+            "view",
+            id,
+            "--json",
+            "headSha,status,conclusion",
+            "--repo",
+            &target,
+        ],
+    )
+    .await?;
+    let run: Value = serde_json::from_str(&metadata)
+        .map_err(|_| ApiError::bad_request("Invalid workflow status"))?;
+    if run["headSha"] != input.head_sha
+        || run["status"] != "completed"
+        || run["conclusion"] != "failure"
+    {
+        return Err(ApiError::bad_request(
+            "Only completed failed runs for the reviewed commit are supported",
+        ));
+    }
+    if input.action == "logs" {
+        let log = run_ci_command(
+            program,
+            repo,
+            &["run", "view", id, "--log-failed", "--repo", &target],
+        )
+        .await?;
+        return Ok(json!({"runId": id, "log": log}));
+    }
+    let result = run_ci_command(
+        program,
+        repo,
+        &["run", "rerun", id, "--failed", "--repo", &target],
+    )
+    .await;
+    cache.clear();
+    result?;
+    Ok(json!({"done":true, "action":"rerun", "number":input.number, "runId":id}))
+}
+
+#[cfg(test)]
+async fn act_with(
     program: &str,
     input: &ActionInput,
     cache: &PullRequestCache,
 ) -> Result<Value, ApiError> {
-    let expected = expected_confirmation(
-        &input.action,
-        input.number,
-        input.method.as_deref(),
-        &input.head_sha,
-    )?;
+    act_for(
+        GithubCli {
+            program,
+            profile: None,
+        },
+        input,
+        cache,
+    )
+    .await
+}
+
+async fn act_for(
+    program: GithubCli<'_>,
+    input: &ActionInput,
+    cache: &PullRequestCache,
+) -> Result<Value, ApiError> {
+    let expected = match (&*input.action, input.run_id.as_deref(), &input.method) {
+        ("logs", Some(_), None) => String::new(),
+        ("rerun", Some(id), None) => format!("rerun {id} #{} @ {}", input.number, input.head_sha),
+        (_, Some(_), _) => return Err(ApiError::bad_request("Unexpected workflow run")),
+        _ => expected_confirmation(
+            &input.action,
+            input.number,
+            input.method.as_deref(),
+            &input.head_sha,
+        )?,
+    };
     if input.confirm != expected {
         return Err(ApiError::bad_request(
             "The confirmation does not match this action",
@@ -256,6 +534,9 @@ pub(crate) async fn act_with(
             "This pull request belongs to a different repository. Refresh and try again",
         ));
     }
+    if let Some(id) = input.run_id.as_deref() {
+        return failed_workflow(program, &repo, &view, input, id, cache).await;
+    }
     let draft = view["isDraft"].as_bool().unwrap_or(false);
     match input.action.as_str() {
         "ready" if !draft => return Err(ApiError::bad_request("This pull request is not a draft")),
@@ -281,7 +562,8 @@ pub(crate) async fn act_with(
     }
     let run = tokio::time::timeout(
         Duration::from_secs(60),
-        tokio::process::Command::new(program)
+        program
+            .command()
             .current_dir(&repo)
             .args(&args)
             .env("GH_PROMPT_DISABLED", "1")
@@ -315,7 +597,9 @@ async fn action_route(
     Json(input): Json<ActionInput>,
 ) -> Result<Json<Value>, ApiError> {
     workspace_git::authorize_workspace_path(&state, &user, &input.path).await?;
-    let result = act_with("gh", &input, shared_cache()).await?;
+    let accounts = profiles(&user);
+    let program = GithubCli::selected(&accounts, input.github_account.as_deref())?;
+    let result = act_for(program, &input, shared_cache()).await?;
     crate::workspace_row_summary::invalidate();
     Ok(Json(result))
 }
@@ -356,7 +640,7 @@ mod tests {
         std::fs::write(dir.path().join("view.json"), view).unwrap();
         std::fs::write(dir.path().join("view.err"), view_stderr).unwrap();
         let script = format!(
-            "#!/bin/sh\necho \"$@\" >> \"{d}/calls.log\"\nif [ \"$2\" = view ]; then\n  if [ {view_exit} -ne 0 ]; then cat \"{d}/view.err\" >&2; exit {view_exit}; fi\n  cat \"{d}/view.json\"; exit 0\nfi\nif [ {act_exit} -ne 0 ]; then echo 'boom: not allowed' >&2; exit {act_exit}; fi\nexit 0\n",
+            "#!/bin/sh\necho \"$@\" >> \"{d}/calls.log\"\nif [ \"$1\" = run ] && [ \"$2\" = view ]; then if [ \"$4\" = --json ]; then cat \"{d}/metadata.json\"; fi; exit 0; fi\nif [ \"$2\" = view ]; then\n  if [ {view_exit} -ne 0 ]; then cat \"{d}/view.err\" >&2; exit {view_exit}; fi\n  cat \"{d}/view.json\"; exit 0\nfi\nif [ {act_exit} -ne 0 ]; then echo 'boom: not allowed' >&2; exit {act_exit}; fi\nexit 0\n",
             d = dir.path().display()
         );
         let program = dir.path().join("gh");
@@ -379,6 +663,24 @@ mod tests {
 
     const SHA: &str = "1111111111111111111111111111111111111111";
     const OPEN: &str = r#"{"number":7,"url":"https://github.com/acme/app/pull/7","title":"Fix","state":"OPEN","isDraft":false,"headRefOid":"1111111111111111111111111111111111111111","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED","statusCheckRollup":[{"conclusion":"SUCCESS"}]}"#;
+
+    #[test]
+    fn named_profile_uses_a_child_only_config_and_forbids_unlisted_names() {
+        let profiles = std::collections::BTreeMap::from([(
+            "work".to_string(),
+            std::path::PathBuf::from("/profiles/work"),
+        )]);
+        assert!(GithubCli::selected(&profiles, Some("other")).is_err());
+        let cmd = GithubCli::selected(&profiles, Some("work"))
+            .unwrap()
+            .command();
+        let vars = cmd.as_std().get_envs().collect::<HashMap<_, _>>();
+        assert_eq!(
+            vars.get(std::ffi::OsStr::new("GH_CONFIG_DIR")),
+            Some(&Some(std::ffi::OsStr::new("/profiles/work")))
+        );
+        assert_eq!(vars.get(std::ffi::OsStr::new("GH_TOKEN")), Some(&None));
+    }
 
     #[test]
     fn summary_counts_checks_and_carries_draft_and_conflict_state() {
@@ -478,8 +780,69 @@ mod tests {
             action: action.into(),
             number: 7,
             method: method.map(String::from),
+            run_id: None,
+            github_account: None,
             confirm: confirm.into(),
         }
+    }
+
+    #[tokio::test]
+    async fn failed_runs_require_current_repo_and_confirmation_and_fresh_failure() {
+        let repo = repo();
+        let mut view: Value = serde_json::from_str(OPEN).unwrap();
+        view["statusCheckRollup"] = json!([
+            {"workflowName":"Build","conclusion":"FAILURE","detailsUrl":"https://github.com/acme/app/actions/runs/123/job/5"},
+            {"conclusion":"FAILURE","detailsUrl":"https://github.com/acme/other/actions/runs/999/job/5"},
+            {"conclusion":"SUCCESS","detailsUrl":"https://github.com/acme/app/actions/runs/456/job/9"}
+        ]);
+        assert_eq!(
+            summarize_pull_request(&view)["failedRuns"],
+            json!([{"name":"Build","id":"123"}])
+        );
+        let gh = fake_gh(&view.to_string(), 0, "", 0);
+        let cache = PullRequestCache::new();
+        std::fs::write(
+            gh.path().join("metadata.json"),
+            json!({"headSha": SHA,"status":"completed","conclusion":"failure"}).to_string(),
+        )
+        .unwrap();
+        let mut action = input(repo.path().to_str().unwrap(), "rerun", None, "wrong");
+        action.run_id = Some("123".into());
+        assert!(act_with(&program(&gh), &action, &cache).await.is_err());
+        assert!(calls(&gh).is_empty());
+        action.confirm = format!("rerun 123 #7 @ {SHA}");
+        assert_eq!(
+            act_with(&program(&gh), &action, &cache).await.unwrap()["runId"],
+            "123"
+        );
+        assert_eq!(
+            calls(&gh).last().unwrap(),
+            "run rerun 123 --failed --repo github.com/acme/app"
+        );
+        action.action = "logs".into();
+        action.confirm.clear();
+        assert_eq!(
+            act_with(&program(&gh), &action, &cache).await.unwrap()["log"],
+            ""
+        );
+        assert_eq!(
+            calls(&gh).last().unwrap(),
+            "run view 123 --log-failed --repo github.com/acme/app"
+        );
+        std::fs::write(
+            gh.path().join("metadata.json"),
+            json!({"headSha":"another-commit","status":"completed","conclusion":"failure"})
+                .to_string(),
+        )
+        .unwrap();
+        assert!(act_with(&program(&gh), &action, &cache).await.is_err());
+        assert!(calls(&gh)
+            .last()
+            .unwrap()
+            .starts_with("run view 123 --json"));
+        std::fs::write(gh.path().join("view.json"), OPEN).unwrap();
+        assert!(act_with(&program(&gh), &action, &cache).await.is_err());
+        assert!(calls(&gh).last().unwrap().starts_with("pr view"));
     }
 
     #[tokio::test]

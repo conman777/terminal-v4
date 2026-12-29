@@ -105,7 +105,8 @@ import { WorkspaceBrowser, PreviewPanel, SettingsModal, BookmarkModal, ApiSettin
 import { browserAppFolder, publishBrowserAppFolder } from './utils/browserAppFolder';
 import { publishBrowserThread } from './utils/browserPick';
 import { isTextEntryElement } from './utils/isTextEntryElement';
-import { OPEN_BROWSER_URL_EVENT, OPEN_TERMINAL_EVENT, opensInBrowser, phonePreviewOpensBrowser, requestBrowserOpen, subscribeBrowserOpenRequests, subscribeSimplePreviewRequests } from './utils/browserOpenRequest';
+import { getPaneSessionLabel } from './utils/terminalPaneSummary';
+import { OPEN_BROWSER_URL_EVENT, OPEN_TERMINAL_EVENT, phonePreviewOpensBrowser, requestBrowserOpen, subscribeBrowserOpenRequests, subscribeSimplePreviewRequests } from './utils/browserOpenRequest';
 
 // Start fetching this viewport's layout chunk now, while auth and sessions load.
 preloadWorkspaceSurface(isMobileViewport());
@@ -196,6 +197,14 @@ function AppContent({ serverControl }) {
     return ()=>{clearTimeout(timer);controller.abort();};
   },[projectInfo?.cwd]);
   useEffect(() => { setShowWorkspaceStart(false); }, [activeSessionId]);
+
+  const titleSession = !showWorkspaceStart && activeSessions.find(session => session.id === activeSessionId);
+  const pageTitle = titleSession ? getPaneSessionLabel(titleSession) : 'V4 Terminal';
+  useEffect(() => {
+    const originalTitle = document.title;
+    document.title = pageTitle;
+    return () => { document.title = originalTitle; };
+  }, [pageTitle]);
 
   const startupWorkspacePath = useMemo(
     () => resolveStartupWorkspacePath(projectInfo?.cwd, recentFolders),
@@ -320,7 +329,6 @@ function AppContent({ serverControl }) {
     });
   };
   const toggleWorkspacePreview = () => {
-    if (!showPreview && opensInBrowser(previewUrl)) { requestBrowserOpen(previewUrl); return; }
     setShowBrowser(false);
     setBrowserExpanded(false);
     togglePreview();
@@ -1733,10 +1741,13 @@ function AppContent({ serverControl }) {
     const session = await createSession({ ...(cwd ? { cwd } : {}), title, initialCommand });
     if (!session?.id) throw new Error('Could not open a terminal session');
     if (cwd) persistSidebarProject(addSidebarProject, cwd, session);
+    if (mode === 'run' && provider.id === 'copilot-cli' && !provider.custom) {
+      handleSetSessionAiType(session.id, provider.id);
+    }
     addSessionToDesktop(session.id);
     setShowWorkspaceStart(false);
     setShowSettings(false);
-  }, [addSessionToDesktop, addSidebarProject, createSession, navigationWorkspacePath]);
+  }, [addSessionToDesktop, addSidebarProject, createSession, handleSetSessionAiType, navigationWorkspacePath]);
   const fileTargetIsCurrent = Boolean(filePaneTarget && !showWorkspaceStart && filePaneTarget.sessionId === activeSessionId
     && (!filePaneTarget.auth || isAuthScopeCurrent(filePaneTarget.auth))
     && (!filePaneTarget.environment || filePaneTarget.environment === getEnvironmentSignal() && !filePaneTarget.environment.aborted)

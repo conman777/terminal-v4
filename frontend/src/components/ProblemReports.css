@@ -33,7 +33,7 @@
 .problem-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .problem-actions button { min-height: 32px; font-size: 13px; }
 .problem-delete { color: var(--error); }
-.problems-footer { display: flex; gap: 8px; justify-content: space-between; }
+.problems-footer { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
 .problems-footer:empty { display: none; }
 
 @media (max-width: 768px), (pointer: coarse) and (max-width: 1024px) {

@@ -91,3 +91,11 @@ describe('provider hub agents', () => {
     expect(await Promise.all(['agy', 'opencode', 'grok', 'gemini'].map(id => resolveAgentSessionLaunch(id).then(launch => launch.kind)))).toEqual(['structured', 'structured', 'structured', 'structured']);
   });
 });
+
+describe('terminal-only built-in agents', () => {
+  it.each([['copilot-cli', 'copilot'], ['kiro-cli', 'kiro-cli'], ['pi-cli', 'pi']])('opens %s in a PTY with the installed command and configured arguments', async (id, executable) => {
+    const agent = { id, kind: 'cli', enabled: true, available: true, launchCommand: `'/opt/Agent Tools/${executable}'`, launchArgs: '--help', capabilities: { structured: false }, models: [] };
+    apiFetch.mockResolvedValue({ ok: true, json: async () => ({ agents: [agent] }) });
+    expect(await resolveAgentSessionLaunch(id)).toEqual({ kind: 'terminal', initialCommand: `'/opt/Agent Tools/${executable}' '--help'` });
+  });
+});
