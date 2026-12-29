@@ -29,7 +29,9 @@ async function lookupReceipt(sessionId, operationId) {
   return data?.operationId === operationId && integer(data.queueRevision) ? data : null;
 }
 
-export async function enqueueServerFollowup(sessionId, text) {
+// `resumeEmpty` also restarts a paused queue that has nothing waiting. V4's own agent pauses its queue
+// after Stop, a failed turn or a restart, which should not hold back the message the user sends next.
+export async function enqueueServerFollowup(sessionId, text, { resumeEmpty = false } = {}) {
   let lastRejection = 'The queue changed on another device. Try again.';
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const snapshot = await readSnapshot(sessionId);
@@ -42,7 +44,13 @@ export async function enqueueServerFollowup(sessionId, text) {
       throw Object.assign(new Error('The queue request could not be confirmed. Check the queue before sending this message again.'), { uncertain: true });
     }
     const data = await response.json().catch(() => null);
-    if (response.ok) return { mode: snapshot.mode, queueRevision: data?.queueRevision };
+    if (response.ok) {
+      const queued = { mode: snapshot.mode, queueRevision: data?.queueRevision };
+      if (!resumeEmpty || snapshot.mode !== 'held' || snapshot.order.length || !integer(queued.queueRevision)) return queued;
+      const resumed = await apiFetch(endpoint(sessionId), { method: 'POST', body: { operationId: createUuid(), expectedQueueRevision: queued.queueRevision, operation: { kind: 'resume' } } })
+        .catch(() => null);
+      return resumed?.ok ? { ...queued, mode: 'running' } : queued;
+    }
     if (response.status !== 409) throw new Error(data?.error || `The queue rejected this message (${response.status}).`);
     lastRejection = data?.error || lastRejection;
   }

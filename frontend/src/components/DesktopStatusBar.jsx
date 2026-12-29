@@ -119,6 +119,7 @@ export function DesktopStatusBar({
   attachmentsEnabled = true,
   attachmentsDisabledMessage = 'Attachments are not supported in this conversation yet.',
   userImages = null,
+  canQueueText = false,
   onComposerChange,
   onComposerSubmit,
   onComposerAttachmentAdd,
@@ -491,11 +492,14 @@ export function DesktopStatusBar({
   try { imageScopeMatches = Boolean(userImages && JSON.parse(userImages.scopeKey)?.[3] === sessionId); } catch { /* Invalid controller scope stays disabled. */ }
   const canAddUserImages = Boolean(userImages && imageScopeMatches && !composerDisabled && userImages.canAdd
     && userImages.admission?.state === 'allowed' && !userImages.isHydrating && !userImages.isSaving);
-  const canSendUserImages = Boolean(userImages && imageScopeMatches && userImages.canSend && !userImages.isHydrating && !userImages.isSaving
-    && !userImages.pendingPreviousSend && Array.isArray(userImages.items) && imageItems.every(item => item.status === 'ready')
-    && (!imageItems.length || userImages.admission?.state === 'allowed') && composerAttachments.length === 0);
+  const userImagesSettled = Boolean(userImages && imageScopeMatches && !userImages.isHydrating && !userImages.isSaving
+    && !userImages.pendingPreviousSend && Array.isArray(userImages.items) && composerAttachments.length === 0);
+  // While the agent answers, text goes to the follow-up queue. The queue cannot carry pictures.
+  const queuesText = userImagesSettled && canQueueText && !imageItems.length;
+  const canSendUserImages = queuesText || (userImagesSettled && Boolean(userImages.canSend) && imageItems.every(item => item.status === 'ready')
+    && (!imageItems.length || userImages.admission?.state === 'allowed'));
   const currentImageError = userImages && imageScopeMatches && imageActionError?.scopeKey === userImages.scopeKey && imageActionError?.generation === userImages.generation
-    ? imageActionError.message : '';
+    && (!imageActionError.whileBusy || isStreaming) ? imageActionError.message : '';
 
   function sameImageView(view) {
     const live = imageViewRef.current;
@@ -720,7 +724,15 @@ export function DesktopStatusBar({
     if (typeof submittedValue === 'string') submittedValue = redactContextBlocks(submittedValue);
     if (!userImages && (isPreparingLegacyImage || legacyImageWorkRef.current?.view === pickerViewRef.current && legacyImageWorkRef.current.pending > 0)) return;
     if (userImages) {
-      if (!canSubmitComposer || !sameImageView(userImages)) return;
+      if (!sameImageView(userImages)) return;
+      if (!canSubmitComposer) {
+        if (isStreaming && (imageItems.length > 0 || String(submittedValue || '').trim())) {
+          setImageActionError({ scopeKey: userImages.scopeKey, generation: userImages.generation, whileBusy: true, message: imageItems.length
+            ? 'Pictures cannot wait in the queue. Your message is kept here; send it when the agent finishes.'
+            : 'The agent is still working. Your message is kept here; send it when the agent finishes.' });
+        }
+        return;
+      }
       recordPrompt(sessionId, submittedValue);
       onComposerSubmit?.(typeof submittedValue === 'string' ? submittedValue : '');
       return;

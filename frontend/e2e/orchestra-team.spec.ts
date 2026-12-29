@@ -131,21 +131,22 @@ test('stops after one repair and asks for help when the task still fails', async
   await plan.getByRole('button', { name: 'Start', exact: true }).click();
   await expect.poll(async () => summary((await runs(request, headers))[0]), { timeout: 90_000 }).toEqual({ status: 'reported', tasks: ['done 2', 'done 1', 'failed 2'] });
   await taskButton(page, 3).click();
-  // The canvas refreshes a running plan every 10 seconds, so it can trail the server.
   await expect(taskDetail(page, 3)).toContainText('Task 1 still failed after one repair.', { timeout: 30_000 });
   await page.screenshot({ path: testInfo.outputPath('needs-attention.png') });
 });
 
-test('without Auto repair a failed review starts no new work', async ({ page, request }) => {
+test('without Auto repair a failed review starts no new work and is not shown as done', async ({ page, request }) => {
   test.setTimeout(120_000);
   const headers = await signIn(page, request);
   const plan = await proposePlan(page, 'Create the two greeting files.');
   await plan.getByRole('button', { name: 'Start', exact: true }).click();
-  await expect.poll(async () => summary((await runs(request, headers))[0]), { timeout: 90_000 }).toEqual({ status: 'reported', tasks: ['done 1', 'done 1', 'done 1'] });
+  await expect.poll(async () => summary((await runs(request, headers))[0]), { timeout: 90_000 }).toEqual({ status: 'reported', tasks: ['done 1', 'done 1', 'failed 1'] });
   expect(read(repo, 'greeting.txt')).toBe('helo');
   await taskButton(page, 3).click();
-  // The canvas refreshes a running plan every 10 seconds, so it can trail the server.
-  await expect(taskDetail(page, 3)).toContainText('fail: greeting.txt does not contain hello.', { timeout: 30_000 });
+  const detail = taskDetail(page, 3);
+  await expect(detail).toContainText('The reviewer found a problem. greeting.txt does not contain hello.', { timeout: 30_000 });
+  await expect(detail).toContainText('I read both files.');
+  await expect(detail).not.toContainText('"verdict"');
 });
 
 test('a change queued while a builder works runs after it finishes', async ({ page, request }) => {
@@ -165,8 +166,7 @@ test('a change queued while a builder works runs after it finishes', async ({ pa
   expect([read(repo, 'greeting.txt'), read(repo, 'farewell.txt')]).toEqual(['hello there', 'goodbye']);
 });
 
-// Known defect: the canvas drops the lead's error messages, so a failed start looks like an idle thread.
-test.fail('shows why the lead could not start', async ({ page, request }) => {
+test('shows why the lead could not start', async ({ page, request }) => {
   test.setTimeout(60_000);
   await signIn(page, request);
   await startTeam(page, 'Create the two greeting files. [broken]');
@@ -175,21 +175,68 @@ test.fail('shows why the lead could not start', async ({ page, request }) => {
   await expect(canvas).toContainText('Provider returned HTTP 401', { timeout: 20_000 });
 });
 
-// Known defect: V4's own agents save no per-turn change record, so their cards miss the diff and the merge.
-test.fail('result cards show the files that V4 agents changed', async ({ page, request }) => {
-  test.setTimeout(120_000);
-  const headers = await signIn(page, request);
-  const plan = await proposePlan(page, 'Create the two greeting files.');
-  await plan.getByRole('button', { name: 'Start', exact: true }).click();
-  await expect.poll(async () => (await runs(request, headers))[0]?.status, { timeout: 90_000 }).toBe('reported');
-  expect(read(repo, 'farewell.txt')).toBe('goodbye');
-  const card = page.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Results of task 2: Write the farewell' }) });
-  await expect(card).toContainText('Finished farewell.txt.', { timeout: 30_000 });
-  await expect(card).toContainText('1 file');
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+  test.describe(`Result cards at ${viewport.width}px`, () => {
+    test.use({ viewport, isMobile: viewport.width < 768, hasTouch: viewport.width < 768 });
+
+    test('result cards show the files that V4 agents changed', async ({ page, request }, testInfo) => {
+      test.setTimeout(120_000);
+      const headers = await signIn(page, request);
+      const plan = await proposePlan(page, 'Create the two greeting files.');
+      await plan.getByRole('button', { name: 'Start', exact: true }).click();
+      await expect.poll(async () => (await runs(request, headers))[0]?.status, { timeout: 90_000 }).toBe('reported');
+      expect(read(repo, 'farewell.txt')).toBe('goodbye');
+      const card = page.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Results of task 2: Write the farewell' }) });
+      await expect(card).toContainText('merged', { timeout: 30_000 });
+      for (const text of ['farewell.txt', '+1', '1 file']) await expect(card).toContainText(text);
+      await card.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: testInfo.outputPath('results.png') });
+    });
+  });
+}
+
+test("a message sent while V4's agent is busy waits its turn, also after Stop", async ({ page, request }) => {
+  test.setTimeout(90_000);
+  await signIn(page, request);
+  const start = page.getByRole('region', { name: 'Workspace start' });
+  await start.getByRole('button', { name: 'Project', exact: true }).click();
+  await page.getByRole('menuitemradio').filter({ hasText: repo }).first().click();
+  await start.getByRole('button', { name: / model / }).click();
+  await page.getByRole('tab', { name: 'DeepSeek' }).click();
+  await page.getByRole('option', { name: MODEL }).click();
+  await page.keyboard.press('Escape');
+  await start.getByRole('textbox', { name: 'Command composer' }).fill('First question [wait]');
+  await start.getByRole('button', { name: 'Start task', exact: true }).click();
+
+  const composer = page.getByRole('textbox', { name: 'Command composer' });
+  const answers = page.getByText('Scripted reply.', { exact: true });
+  const stop = page.getByRole('button', { name: /^(Stop|Interrupt)/ }).first();
+  const sendWhileBusy = async (text: string) => {
+    await expect(stop).toBeVisible({ timeout: 30_000 });
+    await composer.fill(text);
+    await composer.press('Enter');
+    await expect(composer).toHaveValue('');
+  };
+  await sendWhileBusy('Second question');
+  await expect(answers).toHaveCount(0);
+  await request.post(`${providerUrl}/release`);
+  await expect(answers).toHaveCount(2, { timeout: 30_000 });
+  await expect(stop).toHaveCount(0, { timeout: 30_000 });
+
+  await request.post(`${providerUrl}/reset`);
+  await composer.fill('Third question [wait]');
+  await composer.press('Enter');
+  await expect(page.getByText('Third question [wait]')).toBeVisible();
+  await stop.click();
+  await expect(stop).toHaveCount(0, { timeout: 30_000 });
+  await composer.fill('Fourth question [wait]');
+  await composer.press('Enter');
+  await sendWhileBusy('Fifth question');
+  await request.post(`${providerUrl}/release`);
+  await expect(answers).toHaveCount(4, { timeout: 60_000 });
 });
 
-// Known defect: the second report is drawn as a message from the user, with V4's instructions to the lead in it.
-test.fail('a revision keeps internal instructions out of the conversation', async ({ page, request }) => {
+test('a revision keeps internal instructions out of the conversation', async ({ page, request }) => {
   test.setTimeout(150_000);
   const headers = await signIn(page, request);
   const plan = await proposePlan(page, 'Create the two greeting files.');

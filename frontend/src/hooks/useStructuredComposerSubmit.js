@@ -70,7 +70,8 @@ export function useStructuredComposerSubmit(options) {
     const attachmentPaths = submittedAttachments.map(attachment => attachment?.path).filter(path => typeof path === 'string' && path.trim());
     const { trimmed, payload } = buildComposerPayload({ text, attachmentPaths, isV4Session, hasUserImages: Boolean(images), isStructuredSession, planMode: o.planMode, isClaudeOrCodex, orchestra: team });
     if (!payload.trim() && !(isV4Session && images?.items.length)) return;
-    if (isClaudeOrCodex && o.serverQueue.status === 'unknown' && agent.isStreaming) {
+    const usesServerQueue = isClaudeOrCodex || (isV4Session && !images?.items.length);
+    if (usesServerQueue && o.serverQueue.status === 'unknown' && agent.isStreaming) {
       notify(COMPOSER_NOTICES.checkingQueue, { persistent: true });
       return;
     }
@@ -78,7 +79,9 @@ export function useStructuredComposerSubmit(options) {
     requestRef.current = request;
     o.setSubmitting(true);
     const route = composerRouteRef.current;
-    const queueing = isClaudeOrCodex && o.serverQueue.status === 'available' && (agent.isStreaming || o.serverQueue.snapshot?.order.length);
+    // V4's own agent accepts a direct message beside a paused queue, so only a running one takes the next turn.
+    const waiting = o.serverQueue.snapshot?.order.length && !(isV4Session && o.serverQueue.snapshot.mode === 'held');
+    const queueing = usesServerQueue && o.serverQueue.status === 'available' && (agent.isStreaming || waiting);
     const dropSubmittedAttachments = () => attachments.setItems(current => current.filter(attachment => !submittedAttachments.includes(attachment)));
     try {
       const admission = await attachments.dispatch(submittedAttachments,
@@ -86,7 +89,7 @@ export function useStructuredComposerSubmit(options) {
           && environmentAllows(getActiveEnvironment(), isStructuredSession ? 'agentExecute' : 'terminalInput'),
         async () => {
           if (queueing) {
-            const queued = await enqueueServerFollowup(id, payload);
+            const queued = await (isV4Session ? enqueueServerFollowup(id, payload, { resumeEmpty: true }) : enqueueServerFollowup(id, payload));
             if (requestRef.current !== request) return;
             o.draft.clear(submittedDraftRevision, trimmed);
             dropSubmittedAttachments();

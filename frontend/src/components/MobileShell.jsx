@@ -188,7 +188,7 @@ function MobileShellContent({
   const isManagedConversation = isV4Session || isCodexSession;
   const isClaudeChat = isStructuredSession && !isManagedConversation && currentSession?.aiType === 'claude';
   const modelAgentId = getStructuredModelAgentId(currentSession);
-  const serverQueue = useServerFollowupQueue(isClaudeChat || isCodexSession ? currentSession?.id : null);
+  const serverQueue = useServerFollowupQueue(isClaudeChat || isManagedConversation ? currentSession?.id : null);
   const nativeQueue = useMemo(() => getNativeFollowupQueue(currentSession?.id), [currentSession?.id, composerStore]);
   const { items: queuedMessages, error: queueError } = useSyncExternalStore(nativeQueue.subscribe, nativeQueue.getSnapshot);
   const [orchestraStep, setOrchestraStep] = useState(null);
@@ -966,6 +966,7 @@ function MobileShellContent({
                 allowAnyFile={isStructuredSession && !isV4Session}
                 showImageButton
                 userImages={isV4Session ? userImages : undefined}
+                canQueueText={isV4Session && structuredIsStreaming && serverQueue.status === 'available'}
                 onComposerChange={setComposerValue}
                 onComposerSubmit={handleComposerSubmit}
                 onComposerAttachmentAdd={handleComposerAttachmentAdd}

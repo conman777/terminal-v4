@@ -379,3 +379,33 @@ it('reserves voice notes for confirmed audio models and cancels on changing the 
     vi.unstubAllGlobals();
   }
 });
+
+describe('pressing Enter while V4\'s own agent is working', () => {
+  const busy = (overrides = {}, images = {}) => props({ isStreaming: true, composerValue: 'Do this next', userImages: controller({ items: [], canSend: false, ...images }), ...overrides });
+  const enter = () => fireEvent.keyDown(textbox(), { key: 'Enter' });
+
+  it('hands text to the queue when there is one', () => {
+    const current = busy({ canQueueText: true });
+    render(<DesktopStatusBar {...current} />);
+    enter();
+    expect([current.onComposerSubmit.mock.calls, screen.queryByRole('alert')]).toEqual([[['Do this next']], null]);
+  });
+
+  it('says why nothing was sent without a queue, until the agent finishes', () => {
+    const current = busy();
+    const view = render(<DesktopStatusBar {...current} />);
+    enter();
+    expect(screen.getByRole('alert')).toHaveTextContent('The agent is still working. Your message is kept here');
+    expect(current.onComposerSubmit).not.toHaveBeenCalled();
+    view.rerender(<DesktopStatusBar {...current} isStreaming={false} />);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('says that pictures cannot wait in the queue', () => {
+    const current = busy({ canQueueText: true }, { items: [A] });
+    render(<DesktopStatusBar {...current} />);
+    enter();
+    expect(screen.getByRole('alert')).toHaveTextContent('Pictures cannot wait in the queue.');
+    expect(current.onComposerSubmit).not.toHaveBeenCalled();
+  });
+});

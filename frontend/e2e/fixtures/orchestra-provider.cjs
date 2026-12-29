@@ -5,6 +5,7 @@
 // A marker in the user's request chooses the scenario:
 //   [stubborn]  builder 1 never fixes its mistake, so the one automatic repair is used up
 //   [hold]      builder 1 waits for POST /release before it answers
+//   [wait]      the lead waits for POST /release before it answers
 //   [broken]    every request fails, as with a rejected key
 const http = require('node:http');
 
@@ -44,7 +45,10 @@ function review(prompt, toolResults) {
     : !farewell.includes('goodbye')
       ? { verdict: 'fail', task: 2, evidence: 'farewell.txt does not contain goodbye.', fix: 'Write goodbye in farewell.txt.' }
       : { verdict: 'pass', evidence: 'Read greeting.txt and farewell.txt. Both are correct.' };
-  return say(autoRepair ? JSON.stringify(problem) : `${problem.verdict}: ${problem.evidence}`);
+  if (autoRepair) return say(JSON.stringify(problem));
+  const { verdict, evidence } = problem;
+  const report = `I read both files. ${evidence}`;
+  return say(prompt.includes('end with one line of JSON') ? `${report}\n\n${JSON.stringify({ verdict, evidence })}` : report);
 }
 
 function build(prompt, toolResults, task) {
@@ -98,7 +102,8 @@ function createOrchestraProvider() {
       const role = !task ? 'lead' : task > FILES.length ? 'reviewer' : `builder-${task}`;
       requests.push({ role, turn: toolResults.length ? 'tool-result' : 'prompt' });
       const answer = () => json(response, 200, role === 'lead' ? lead(prompt) : role === 'reviewer' ? review(prompt, toolResults) : build(prompt, toolResults, task));
-      if (role === 'builder-1' && prompt.includes('[hold]') && !released) held.push(answer);
+      const waits = (role === 'builder-1' && prompt.includes('[hold]')) || (role === 'lead' && prompt.includes('[wait]'));
+      if (waits && !released) held.push(answer);
       else answer();
     });
   });

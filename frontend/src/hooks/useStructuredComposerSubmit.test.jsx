@@ -84,6 +84,36 @@ describe('useStructuredComposerSubmit', () => {
       .toEqual({ enqueued: [['ss-1', 'later']], sent: 0, refreshed: 1, clear: [[3, 'later']], notify: [[COMPOSER_NOTICES.serverQueuedHeld, false]] });
   });
 
+  describe('with V4\'s own agent', () => {
+    const v4 = (streaming, snapshot, items = []) => {
+      const built = build({ isV4Session: true, isCodexSession: false, userImages: { items }, sendImageDraft: vi.fn().mockResolvedValue({ accepted: true }) });
+      built.options.structured.isStreaming = streaming;
+      built.options.serverQueue = { status: 'available', snapshot, refresh: vi.fn() };
+      return built;
+    };
+    const run = async ({ options }) => {
+      const hook = renderHook(() => useStructuredComposerSubmit(options));
+      await submit(hook, 'later');
+      return { queued: enqueueServerFollowup.mock.calls, direct: options.sendImageDraft.mock.calls.length };
+    };
+    beforeEach(() => enqueueServerFollowup.mockResolvedValue({ mode: 'running' }));
+
+    it('queues text while the agent answers, and restarts an empty paused queue', async () => {
+      const built = v4(true, { mode: 'held', order: [] });
+      expect(await run(built)).toEqual({ queued: [['ss-1', 'later', { resumeEmpty: true }]], direct: 0 });
+      expect(built.calls.clear).toEqual([[3, 'later']]);
+    });
+    it('queues behind messages that already have the next turn', async () => {
+      expect(await run(v4(false, { mode: 'running', order: ['a'] }))).toEqual({ queued: [['ss-1', 'later', { resumeEmpty: true }]], direct: 0 });
+    });
+    it('sends directly beside a paused queue once the agent is free', async () => {
+      expect(await run(v4(false, { mode: 'held', order: ['a'] }))).toEqual({ queued: [], direct: 1 });
+    });
+    it('never queues a message with pictures, which the queue cannot carry', async () => {
+      expect((await run(v4(true, { mode: 'running', order: [] }, [{ localId: 'p' }]))).queued).toEqual([]);
+    });
+  });
+
   it('saves to the native queue without sending, and clears the notice only on platforms that ask for it', async () => {
     const results = [];
     for (const clearNoticeOnLocalQueue of [false, true]) {

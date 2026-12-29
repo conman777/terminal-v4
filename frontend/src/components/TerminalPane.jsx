@@ -233,7 +233,7 @@ const TerminalPaneContent = function TerminalPaneContent({
   useEffect(() => { setOrchestraStep(null); }, [pane.sessionId]);
   const nativeQueue = useMemo(() => getNativeFollowupQueue(pane.sessionId), [pane.sessionId, composerStore]);
   const { items: queuedMessages, error: queueError } = useSyncExternalStore(nativeQueue.subscribe, nativeQueue.getSnapshot);
-  const serverQueue = useServerFollowupQueue(isClaudeChat || isCodexSession ? pane.sessionId : null);
+  const serverQueue = useServerFollowupQueue(isClaudeChat || isManagedConversation ? pane.sessionId : null);
   const [stashed, setStashed] = useState(loadStash);
   useEffect(() => { setPlanMode(false); }, [pane.sessionId]);
   const detailsVisible = Boolean(pane.sessionId) && detailsOpen;
@@ -1638,6 +1638,7 @@ const TerminalPaneContent = function TerminalPaneContent({
                 allowAnyFile={isStructuredSession && !isV4Session}
                 showImageButton
                 userImages={isV4Session ? userImages : undefined}
+                canQueueText={isV4Session && structuredIsStreaming && serverQueue.status === 'available'}
                 onComposerChange={setComposerValue}
                 onComposerSubmit={handleComposerSubmit}
                 onComposerAttachmentAdd={handleComposerAttachmentAdd}

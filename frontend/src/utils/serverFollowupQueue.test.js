@@ -40,6 +40,31 @@ describe('enqueueServerFollowup', () => {
     expect(body).toMatchObject({ expectedQueueRevision: 3, operation: { kind: 'enqueue', text: 'later', runWhenIdle: true } });
     expect(result).toEqual({ mode: 'running', queueRevision: 4 });
   });
+  describe('with resumeEmpty', () => {
+    const posted = () => apiFetch.mock.calls.filter(([, options]) => options?.method === 'POST').map(([, options]) => [options.body.operation.kind, options.body.expectedQueueRevision]);
+    const id = '00000000-0000-4000-8000-00000000000a';
+    const waiting = { itemId: id, revision: 1, text: 'earlier', inputRequestId: id, state: 'pending' };
+
+    it('restarts a paused queue that had nothing waiting', async () => {
+      apiFetch.mockResolvedValueOnce(response({ ...empty, mode: 'held', holdReason: 'manual' }));
+      apiFetch.mockImplementationOnce(async (_url, options) => receipt(options, 4));
+      apiFetch.mockResolvedValueOnce(response({ queueRevision: 5 }));
+      const result = await enqueueServerFollowup(SID, 'later', { resumeEmpty: true });
+      expect([result.mode, posted()]).toEqual(['running', [['enqueue', 3], ['resume', 4]]]);
+    });
+    it('leaves the queue paused when messages were already waiting', async () => {
+      apiFetch.mockResolvedValueOnce(response({ ...empty, mode: 'held', holdReason: 'manual', items: [waiting], order: [id] }));
+      apiFetch.mockImplementationOnce(async (_url, options) => receipt(options, 4));
+      const result = await enqueueServerFollowup(SID, 'later', { resumeEmpty: true });
+      expect([result.mode, posted()]).toEqual(['held', [['enqueue', 3]]]);
+    });
+    it('reports the queue as paused when it could not be restarted', async () => {
+      apiFetch.mockResolvedValueOnce(response({ ...empty, mode: 'held', holdReason: 'manual' }));
+      apiFetch.mockImplementationOnce(async (_url, options) => receipt(options, 4));
+      apiFetch.mockResolvedValueOnce(response({ error: 'stale' }, 409));
+      expect((await enqueueServerFollowup(SID, 'later', { resumeEmpty: true })).mode).toBe('held');
+    });
+  });
   it('retries a revision conflict once with a new operation identity', async () => {
     apiFetch.mockResolvedValueOnce(response(empty));
     apiFetch.mockResolvedValueOnce(response({ error: 'stale' }, 409));

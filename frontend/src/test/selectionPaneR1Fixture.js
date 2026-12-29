@@ -118,6 +118,7 @@ export function installSelectionPaneR1Fixture({ environments = [] } = {}) {
     if (method === 'GET' && route === '/api/workspace/git/status') return json({ branch: 'main', files: [] });
     if (method === 'GET' && route === '/api/workspace/git/pull-request') return json({ pullRequest: null });
     if (method === 'GET' && /^\/api\/structured\/sessions\/[^/]+\/turn-changes$/.test(route)) return json({ turns: {} });
+    if (method === 'GET' && /^\/api\/structured\/sessions\/[^/]+\/queue$/.test(route)) return json({ revision: 0, mode: 'running', holdReason: null, items: [], order: [] });
     if (method === 'GET' && route === '/api/agent/catalog') return json({ agents: [{
       id: R1.provider, runtime: 'v4', available: true,
       models: [{ id: R1.model, label: R1.model, default: true, imageInput: true }],
