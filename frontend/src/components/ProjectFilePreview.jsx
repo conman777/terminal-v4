@@ -32,7 +32,7 @@ function copyWithSelection(text) {
   finally { field.remove(); if (previous?.isConnected) previous.focus?.({ preventScroll: true }); }
 }
 
-export function ProjectFilePreview({ sessionId, root, file, onClose, onShowInFiles, onQuote, editable = false }) {
+export function ProjectFilePreview({ sessionId, root, file, onClose, onShowInFiles, onQuote, editable = false, startEditing = false }) {
   const fileScope = JSON.stringify([sessionId, root, file.path, file.line]);
   const [navigation, setNavigation] = useState({ fileScope, line: file.line, previousLine: null, attempt: 0 });
   const page = navigation.fileScope === fileScope ? navigation : { fileScope, line: file.line, previousLine: null, attempt: 0 };
@@ -46,7 +46,7 @@ export function ProjectFilePreview({ sessionId, root, file, onClose, onShowInFil
   const lineRef = useRef(null);
   const linesRef = useRef(null);
   const retryRef = useRef(null);
-  const restoreAfterRetry = useRef(false);
+  const focusLinesWhenReady = useRef(false);
   const scopeRef = useRef(scope); scopeRef.current = scope;
   const mounted = useRef(false);
   const [copyState, setCopyState] = useState(null);
@@ -59,8 +59,8 @@ export function ProjectFilePreview({ sessionId, root, file, onClose, onShowInFil
   }, [visibleState.phase, scope]);
   useLayoutEffect(() => {
     if (visibleState.phase === 'error') retryRef.current?.focus({ preventScroll: true });
-    if (visibleState.phase === 'ready' && restoreAfterRetry.current) {
-      restoreAfterRetry.current = false;
+    if (visibleState.phase === 'ready' && focusLinesWhenReady.current) {
+      focusLinesWhenReady.current = false;
       linesRef.current?.focus({ preventScroll: true });
     }
   }, [visibleState.phase, scope]);
@@ -68,7 +68,7 @@ export function ProjectFilePreview({ sessionId, root, file, onClose, onShowInFil
     const opener = document.activeElement;
     const auth = captureAuthScope();
     const environment = getEnvironmentSignal();
-    restoreAfterRetry.current = false;
+    focusLinesWhenReady.current = false;
     closeRef.current?.focus();
     return () => {
       if (isAuthScopeCurrent(auth) && !environment.aborted && opener?.isConnected && !opener.closest?.('[inert], [hidden], [aria-hidden="true"]')) opener.focus?.({ preventScroll: true });
@@ -152,6 +152,7 @@ export function ProjectFilePreview({ sessionId, root, file, onClose, onShowInFil
   function cancelEditing() {
     if (editing?.busy || (dirty && !window.confirm('Discard unsaved changes?'))) return false;
     setEditor(null);
+    closeRef.current?.focus({ preventScroll: true });
     return true;
   }
   function close() {
@@ -174,6 +175,7 @@ export function ProjectFilePreview({ sessionId, root, file, onClose, onShowInFil
       if (save) {
         if (value.saved !== true) throw new Error('Save was not confirmed.');
         setEditor(null);
+        focusLinesWhenReady.current = true;
         const total = change.text.replace(/\n$/, '').split('\n').length;
         setNavigation({ ...page, line: Math.min(page.line, total), attempt: page.attempt + 1 });
       } else {
@@ -187,6 +189,13 @@ export function ProjectFilePreview({ sessionId, root, file, onClose, onShowInFil
       if (!save) setRevealError({ scope, message: error.message });
     }
   }
+
+  const openedEditor = useRef(false);
+  useEffect(() => {
+    if (!startEditing || openedEditor.current || visibleState.phase !== 'ready') return;
+    openedEditor.current = true;
+    edit(false);
+  });
 
   async function copyLocation() {
     if (visibleState.phase !== 'ready' || copyStatus === 'copying') return;
@@ -243,9 +252,9 @@ export function ProjectFilePreview({ sessionId, root, file, onClose, onShowInFil
       {visibleState.phase === 'unavailable' && <p role="status">This file preview is no longer available in the current account or environment.</p>}
       {visibleState.phase === 'error' && <p role="alert">{visibleState.message}</p>}
       {visibleState.phase === 'error' && <div className="project-file-preview-recovery">
-        <button type="button" ref={retryRef} onClick={() => { restoreAfterRetry.current = true; setNavigation({ ...page, attempt: page.attempt + 1 }); }}>Retry</button>
-        {page.previousLine && <button type="button" onClick={() => { restoreAfterRetry.current = true; setNavigation({ fileScope, line: page.previousLine, previousLine: null, attempt: 0 }); }}>Return to previous lines</button>}
-        {page.line > 1 && page.previousLine !== 1 && <button type="button" onClick={() => { restoreAfterRetry.current = true; setNavigation({ fileScope, line: 1, previousLine: null, attempt: 0 }); }}>Go to first line</button>}
+        <button type="button" ref={retryRef} onClick={() => { focusLinesWhenReady.current = true; setNavigation({ ...page, attempt: page.attempt + 1 }); }}>Retry</button>
+        {page.previousLine && <button type="button" onClick={() => { focusLinesWhenReady.current = true; setNavigation({ fileScope, line: page.previousLine, previousLine: null, attempt: 0 }); }}>Return to previous lines</button>}
+        {page.line > 1 && page.previousLine !== 1 && <button type="button" onClick={() => { focusLinesWhenReady.current = true; setNavigation({ fileScope, line: 1, previousLine: null, attempt: 0 }); }}>Go to first line</button>}
       </div>}
       {editing && <>
         {editing.value !== undefined && <textarea ref={editorRef} className="project-file-editor" wrap="off" spellCheck={false} aria-label={`Edit ${file.path}`} value={editing.value} readOnly={editing.busy} onChange={event => setEditor({ ...editing, value: event.target.value })} />}

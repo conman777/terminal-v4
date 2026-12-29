@@ -92,7 +92,7 @@ for (const fixture of [{ width: 320, height: 720, mobile: true }, { width: 1280,
     await dialog.getByRole('button', { name: 'Show in Files' }).click();
     await expect(dialog).toHaveCount(0);
     const files = page.getByRole('region', { name: 'Files', exact: true });
-    await expect(files.getByText('Project files · read-only')).toBeVisible();
+    await expect(files.getByText('Project files · open a file to read or edit it')).toBeVisible();
     await expect(files.getByRole('button', { name: 'Select file sample.js' })).toHaveAttribute('aria-pressed', 'true');
     await expect(files.getByRole('button', { name: 'Go up' })).toBeDisabled();
     await expect(files.getByRole('button', { name: 'New folder' })).toHaveCount(0);

@@ -34,6 +34,9 @@ function scopedFile(root, directory, name) {
   return validProjectFilePath(path, root) ? { path, line: 1 } : null;
 }
 
+// The same limit as the server's editor.
+const MAX_EDIT_BYTES = 256 * 1024;
+
 function isRequestScopeCurrent(auth, environment) {
   return environment === getEnvironmentSignal() && !environment.aborted
     && isAuthScopeCurrent(auth) && captureAuthScope().userId === auth.userId;
@@ -123,6 +126,10 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
   const previewLineRef = useRef(null);
   const [filePreview, setFilePreview] = useState(null);
   const [scopedPreview, setScopedPreview] = useState(null);
+  const previewRoot = isScoped ? projectRoot : normalizeFilePath(workspacePath || '').replace(/\/+$/, '');
+  const canEditFiles = Boolean(sessionId) && canReadContents && environmentAllows(environment, 'fileWrite');
+  const editableFile = filePreview && !filePreview.url && !isScoped && canEditFiles && !isOfficeDocument(filePreview.name)
+    && !(filePreview.size > MAX_EDIT_BYTES) ? scopedFile(previewRoot, currentPath, filePreview.name) : null;
   const [selectedFile, setSelectedFile] = useState('');
   const directoryGeneration = useRef(0);
   const directoryRequest = useRef(null);
@@ -985,7 +992,7 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
         </form>
       )}
 
-      {isScoped ? <p className="file-manager-notice">Project files · read-only</p> : !canWrite && <p className="file-manager-notice">File changes are not allowed on this server. Ask its owner for File changes permission.</p>}
+      {isScoped ? <p className="file-manager-notice">{canEditFiles ? 'Project files · open a file to read or edit it' : 'Project files · read-only'}</p> : !canWrite && <p className="file-manager-notice">File changes are not allowed on this server. Ask its owner for File changes permission.</p>}
       {!isScoped && rename && <form className="file-manager-rename" aria-label={'Rename ' + rename.item.name} onSubmit={handleRename} onKeyDown={event => {
         if (event.isComposing || event.keyCode === 229 || event.key !== 'Escape') return;
         event.preventDefault(); event.stopPropagation(); cancelRename();
@@ -1090,7 +1097,8 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
         )}
       </div>
 
-      {scopedPreview && <ProjectFilePreview sessionId={sessionId} root={projectRoot} file={scopedPreview} onClose={() => setScopedPreview(null)} />}
+      {scopedPreview && <ProjectFilePreview sessionId={sessionId} root={previewRoot} file={scopedPreview} editable={canEditFiles} startEditing={!isScoped}
+        onClose={() => setScopedPreview(null)} />}
 
       {actionMenu && createPortal(<div ref={menuRef} className="file-manager-action-menu" role="menu" tabIndex={-1} aria-label={'Actions for ' + actionMenu.item.name} onKeyDown={event => {
         if (event.isComposing || event.keyCode === 229) return;
@@ -1127,6 +1135,7 @@ export function FileManager({ isOpen, onClose, onNavigateTerminal, initialPath =
           }}>
           <div className="file-manager-preview-header">
             <strong title={filePreview.name}>{filePreview.name}</strong>
+            {editableFile && <button type="button" onClick={() => { setFilePreview(null); setScopedPreview(editableFile); }}>Edit file</button>}
             <button type="button" onClick={() => handleDownload({ name: filePreview.name })}>Download</button>
             <button type="button" onClick={() => setFilePreview(null)}>Close</button>
           </div>

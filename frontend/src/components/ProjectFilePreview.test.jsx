@@ -307,6 +307,8 @@ it('reloads at a valid line when a save shortens the file', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   expect(await screen.findByText('short', { selector: 'code' })).toHaveAttribute('aria-current', 'true');
   expect(screen.queryByRole('textbox')).toBeNull();
+  fireEvent.keyDown(document.activeElement, { key: 'Escape' });
+  expect(props.onClose).toHaveBeenCalledOnce();
 });
 
 it('keeps transfer-only remote sessions read-only', async () => {
@@ -315,4 +317,16 @@ it('keeps transfer-only remote sessions read-only', async () => {
   render(<ProjectFilePreview {...props} editable />);
   await screen.findByText('target');
   expect(screen.queryByRole('button', { name: 'Edit file' })).toBeNull();
+});
+
+it('opens straight in the editor when asked to, and returns to the lines on Cancel without reopening it', async () => {
+  apiFetch.mockResolvedValueOnce(response(preview)).mockResolvedValueOnce(response({ text: 'first\ntarget\nlast', revision: 'rev' }));
+  render(<ProjectFilePreview {...props} editable startEditing />);
+  expect(await screen.findByRole('textbox', { name: 'Edit src/app.js' })).toHaveValue('first\ntarget\nlast');
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(await screen.findByText('target')).toBeVisible();
+  expect(screen.queryByRole('textbox')).toBeNull();
+  expect(apiFetch).toHaveBeenCalledTimes(2);
+  fireEvent.keyDown(document.activeElement, { key: 'Escape' });
+  expect(props.onClose).toHaveBeenCalledOnce();
 });

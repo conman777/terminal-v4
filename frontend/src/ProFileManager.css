@@ -16,6 +16,10 @@
   box-shadow: var(--shadow-float);
   font: 13px/1.45 var(--font-ui);
 }
+/* The start screen moves aside, so the panel does not cover its message box and Start task button. */
+@media (min-width: 1100px) {
+  .app-workspace-surface:has(~ .pro-file-manager:not(.is-embedded)) .workspace-start-view { padding-right: 480px; }
+}
 .pro-file-manager.is-embedded {
   position: static;
   top: auto;

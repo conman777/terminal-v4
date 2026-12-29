@@ -154,10 +154,19 @@ describe('FileManager scoped project reveal', () => {
     const params = new URL(apiFetch.mock.calls[0][0], 'http://fixture.invalid').searchParams;
     expect(Object.fromEntries(params)).toEqual({ sessionId: 'ss-owned', root: '/work/project', path: 'src' });
     expect(apiGet).not.toHaveBeenCalled();
-    expect(screen.getByText('Project files · read-only')).toBeVisible();
+    expect(screen.getByText('Project files · open a file to read or edit it')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Download app.js' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'New folder' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Upload' })).toBeNull();
+  });
+
+  it('says the listing is read-only where file changes are not allowed', async () => {
+    setActiveEnvironment({ id: 'transfer', capabilities: { transfer: true } });
+    try {
+      apiFetch.mockResolvedValue({ ok: true, json: async () => ({ root: '/work/project', path: 'src', truncated: false, items: [{ name: 'app.js', type: 'file', size: 3 }] }) });
+      render(<FileManager isOpen initialPath="/work/project/src" sessionId="ss-owned" projectTarget={{ root: '/work/project', path: 'src/app.js' }} onClose={() => {}} />);
+      expect(await screen.findByText('Project files · read-only')).toBeVisible();
+    } finally { act(() => setActiveEnvironment(null)); }
   });
 
   it('does not fall back to the unrestricted browser when the scoped request fails', async () => {
