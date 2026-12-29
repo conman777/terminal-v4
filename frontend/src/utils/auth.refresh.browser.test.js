@@ -68,6 +68,22 @@ describe('refreshTokens across independent same-origin browser tabs', () => {
     expect(requests).toEqual([{ refreshToken: initial.refresh }]);
   });
 
+  it('reuses a rotation when the waiting tab gets the lock before seeing the new refresh token', async () => {
+    await start(first); await expect.poll(() => requests.length).toBe(1);
+    await start(second);
+    await expect.poll(() => second.evaluate(async () => (await navigator.locks.query()).pending.length)).toBe(1);
+    // Cross-tab storage is asynchronous: hold back the second key of the owner's two-key write.
+    await second.evaluate(stale => {
+      const read = Storage.prototype.getItem;
+      window.staleRefresh = true;
+      Storage.prototype.getItem = function (key) { return window.staleRefresh && key === 'terminal_refresh_token' ? stale : read.call(this, key); };
+    }, initial.refresh);
+    release(); await Promise.all([finished(first), finished(second)]);
+    await second.evaluate(() => { window.staleRefresh = false; });
+    expect(await snapshot(second)).toEqual({ outcome: { accessToken: rotated.access }, ...rotated, user: identity });
+    expect(requests).toEqual([{ refreshToken: initial.refresh }]);
+  });
+
   it('serializes rotating refresh tokens across tabs when HTTP has no Web Locks', async () => {
     for (const page of [first, second]) await page.evaluate(() => Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined }));
     await start(first); await expect.poll(() => requests.length).toBe(1);

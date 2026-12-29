@@ -1285,7 +1285,6 @@ mod production {
         child
             .args(["--exact", FIXTURE, "--ignored", "--nocapture"])
             .env_clear()
-            // Isolated debug builds need room for nested provider futures.
             .env("RUST_MIN_STACK", "16777216")
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", data.path())

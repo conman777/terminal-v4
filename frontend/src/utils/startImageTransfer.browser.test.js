@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { managedChromiumPath } from '../test/managedChromium';
 
 let server, browser, origin;
 beforeAll(async () => {
@@ -24,7 +25,7 @@ beforeAll(async () => {
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({ executablePath: process.env.E2E_LOCAL_BROWSER || (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : undefined), headless: true,
+  browser = await chromium.launch({ executablePath: process.env.E2E_LOCAL_BROWSER || await managedChromiumPath(), headless: true,
     args: ['--host-resolver-rules=MAP v4-insecure.test 127.0.0.1', '--no-proxy-server'] });
 });
 afterAll(async () => { await browser?.close(); server?.closeAllConnections(); await new Promise(resolve => server?.close(resolve)); });

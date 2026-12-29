@@ -1,0 +1,6 @@
+# Some API tests build deep async state machines that overflow Rust's default
+# 2 MiB test-thread stack ("fatal runtime error: stack overflow"). Cargo looks
+# for this file from the current folder upwards, so it applies whether cargo
+# runs from the repository root (as npm scripts and CI do) or from rust/.
+[env]
+RUST_MIN_STACK = "16777216"

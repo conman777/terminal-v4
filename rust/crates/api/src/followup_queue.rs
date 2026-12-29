@@ -527,7 +527,7 @@ impl QueueStore {
         self.mutate_authorized_checked(scope, incarnation, mutation, authority, &|| Ok(()))
     }
 
-    #[cfg(test)]
+    #[cfg(not(all(unix, not(any(test, feature = "queued-authority-preview")))))]
     pub(crate) fn mutate_authorized_checked(
         &self,
         scope: &QueueScope,

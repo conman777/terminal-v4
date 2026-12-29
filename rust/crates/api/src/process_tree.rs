@@ -161,7 +161,9 @@ mod unix {
                     queue.push_back(child);
                 }
             }
-            if self.members.is_empty() {
+            // An unreaped leader still pins the group ID, so a later refresh can
+            // find children forked during this scan.
+            if self.members.is_empty() && !self.owned_group.is_some_and(|group| group.unreaped) {
                 self.owned_group = None;
             }
         }
@@ -491,7 +493,27 @@ mod unix {
                 .tracked
                 .lock()
                 .map_err(|_| io::Error::other("Process tracking lock failed"))?;
+            let Some(pid) = child.id() else {
+                return child.try_wait();
+            };
+            let mut exited: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // Refreshing before an unobserved exit can miss a child forked just
+            // before the leader exits; once reaped, the group cannot be found again.
+            let observed = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    &mut exited,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if observed != 0 {
+                return Err(io::Error::last_os_error());
+            }
             tracked.refresh();
+            if unsafe { exited.si_pid() } != pid as i32 {
+                return Ok(None);
+            }
             let status = child.try_wait()?;
             if status.is_some() {
                 if let Some(group) = &mut tracked.owned_group {

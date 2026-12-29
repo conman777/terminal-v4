@@ -205,12 +205,12 @@ export async function refreshTokens() {
         const started = await owned(() => {
           if (!isAuthScopeCurrent(scope)) throw new Error('Authentication changed');
           // Another tab may have rotated while this request was waiting for ownership.
-          if (getRefreshToken() !== refreshToken) {
-            // The captured access token may already be the new one: the two storage writes are separate.
+          // The two storage writes are separate and reach other tabs asynchronously, so either
+          // the captured or the current access token may be the only sign of a rotation.
+          if (getRefreshToken() !== refreshToken || getAccessToken() !== accessToken) {
             if (!getRefreshToken() || !getAccessToken()) throw new Error('Authentication changed');
             return { reused: { accessToken: getAccessToken(), user: getUser() } };
           }
-          if (getAccessToken() !== accessToken) throw new Error('Authentication changed');
           return { response: fetch(scope.home.replace(/\/$/, '') + '/api/auth/refresh', {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshToken })
           }) };

@@ -27,7 +27,7 @@ describe('precompress', () => {
     const source = 'export const value = "synthetic";\n'.repeat(200)
     writeFileSync(join(folder, 'assets/app.js'), source)
     writeFileSync(join(folder, 'assets/logo.png'), Buffer.alloc(4096, 1))
-    const written = precompress(folder).map((file) => file.slice(folder.length + 1)).sort()
+    const written = precompress(folder).map((file) => file.slice(folder.length + 1).replaceAll('\\', '/')).sort()
     expect({
       written,
       gzip: gunzipSync(readFileSync(join(folder, 'assets/app.js.gz'))).toString(),

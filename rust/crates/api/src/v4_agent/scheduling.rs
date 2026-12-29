@@ -529,17 +529,25 @@ mod tests {
                 .as_str()
                 .unwrap(),
         )
-        .unwrap();
+        .unwrap_or_else(|error| {
+            panic!(
+                "tool result is not the saved schedule ({error}): {}",
+                requests[1]["messages"]
+            )
+        });
         assert_eq!(
             gate.requests.lock().unwrap()[0].tool_input["schedule"],
             tool_result
         );
+        // The folder also holds store.lock; directory order differs between filesystems.
         let saved = std::fs::read_dir(data.path().join("workspace-tasks"))
             .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "json")
+            })
+            .unwrap();
         let store: Value = serde_json::from_slice(&std::fs::read(saved).unwrap()).unwrap();
         assert_eq!(store["schedules"], json!([tool_result]));
         server.abort();

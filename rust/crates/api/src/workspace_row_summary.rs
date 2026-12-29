@@ -312,7 +312,8 @@ pub(crate) async fn row_details(paths: &[String]) -> Map<String, Value> {
     row_details_with("gh", paths, shared_cache()).await
 }
 
-#[cfg(test)]
+// These tests run fake `gh` scripts, which need unix file modes.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

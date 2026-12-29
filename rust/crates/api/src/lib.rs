@@ -1240,11 +1240,13 @@ async fn logout(
     let logout_owner = user.user_id.clone();
     #[cfg(unix)]
     let status_owner = logout_owner.clone();
-    tokio::task::spawn_blocking(move || logout_state.logout_user(&logout_owner))
-        .await
-        .map_err(|_| ApiError::internal("Logout worker unavailable"))?
-        .map_err(ApiError::internal)?;
+    // Revocation and cleanup run in one detached task, so a client that disconnects
+    // after its token is revoked cannot stop the owner's cleanup from starting.
     tokio::spawn(async move {
+        tokio::task::spawn_blocking(move || logout_state.logout_user(&logout_owner))
+            .await
+            .map_err(|_| ApiError::internal("Logout worker unavailable"))?
+            .map_err(ApiError::internal)?;
         workspace_browser::close_owner(&state, &user.user_id).await;
         tokio::join!(
             async {
@@ -1257,7 +1259,8 @@ async fn logout(
             agent_mcp_apps::close_owner(&state.config().data_dir, &user.user_id),
             agent_mcp::close_owner(&state.config().data_dir, &user.user_id),
         );
-    }).await.map_err(|_| ApiError::internal("Owner cleanup worker stopped"))?;
+        Ok::<(), ApiError>(())
+    }).await.map_err(|_| ApiError::internal("Owner cleanup worker stopped"))??;
     #[cfg(unix)]
     if coordinated {
         let pending =

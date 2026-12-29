@@ -82,6 +82,10 @@ jobs:
         working-directory: frontend
         run: npx playwright install-deps chromium
       - run: npm run browser:install
+      # The workspace browser keeps Chromium's sandbox on; Ubuntu 24.04 blocks the
+      # unprivileged user namespaces it needs unless AppArmor allows them.
+      - name: Allow Chromium's sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run browser tests
         run: npm run frontend:test:browser
         env:
@@ -115,6 +119,10 @@ jobs:
       - name: Install Chromium system libraries
         run: npx playwright install-deps chromium
       - run: npm run browser:install
+      # The workspace browser keeps Chromium's sandbox on; Ubuntu 24.04 blocks the
+      # unprivileged user namespaces it needs unless AppArmor allows them.
+      - name: Allow Chromium's sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: npm run rust:fmt:check
       - name: Clippy (non-blocking)
         # TODO: make blocking with `-- -D warnings` once the existing warnings are fixed.
@@ -150,6 +158,11 @@ jobs:
           workspaces: |
             rust
             desktop/tauri/src-tauri
+      # Git Bash's msys perl cannot run OpenSSL's Configure, and Git Bash keeps it ahead
+      # of PATH additions, so name Strawberry Perl for openssl-src directly.
+      - name: Use Strawberry Perl for OpenSSL (Windows)
+        if: runner.os == 'Windows'
+        run: echo "OPENSSL_SRC_PERL=C:\\Strawberry\\perl\\bin\\perl.exe" >> "$GITHUB_ENV"
       - name: Check the API server (including its tests)
         run: cargo check -p terminal-v4-api --tests --manifest-path rust/Cargo.toml
       - name: Test the platform-neutral core crate

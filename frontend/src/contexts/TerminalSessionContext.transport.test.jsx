@@ -120,7 +120,8 @@ it.each(['timeout','partial','network'])('marks legacy %s input as possibly deli
   expect(apiFetch.mock.calls.filter(([url])=>url===`/api/structured/sessions/${snapshot.id}/input`)).toHaveLength(1);
  }finally{setEnvironmentIdentity(null);clearTokens(true)}
 });
-it('navigates literal shell metacharacters through the real context helper',async()=>{
+// Runs /bin/sh on a folder whose name Windows does not allow.
+it.skipIf(process.platform==='win32')('navigates literal shell metacharacters through the real context helper',async()=>{
  const fs=await import('node:fs');const os=await import('node:os');const path=await import('node:path');const cp=await import('node:child_process');
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'v4-nav-audit-'));
  try{

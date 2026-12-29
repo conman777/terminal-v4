@@ -39,8 +39,7 @@ async fn revoked_paired_grant_cannot_approve_a_previously_previewed_output() {
         .unwrap();
     let approving = actor.clone();
     let task = tokio::spawn(async move { approving.approve_output(prepared).await });
-    let (id, _) =
-        wait_tool_approval(&fixture, "paired-revoke-review", "background_read_output").await;
+    let id = wait_private_review(&fixture, "paired-revoke-review").await;
     let (grant_id, paired) =
         crate::paired_environments::synthetic_input_grant(&fixture.app, "owner");
     let local = crate::auth::issue_access_token(&fixture.app.config().jwt_secret, "owner", "owner");
@@ -125,8 +124,7 @@ async fn private_review_http_allows_an_authorized_paired_owner() {
         .unwrap();
     let approving = actor.clone();
     let task = tokio::spawn(async move { approving.approve_output(prepared).await });
-    let (id, _) =
-        wait_tool_approval(&fixture, "paired-private-review", "background_read_output").await;
+    let id = wait_private_review(&fixture, "paired-private-review").await;
     let (_, paired) = crate::paired_environments::synthetic_input_grant(&fixture.app, "owner");
     let (_, foreign) = crate::paired_environments::synthetic_input_grant(&fixture.app, "other");
     let (observer_id, observer) =
@@ -239,7 +237,7 @@ async fn private_review_http_denial_never_journals_the_previewed_output() {
         .unwrap();
     let approving = actor.clone();
     let task = tokio::spawn(async move { approving.approve_output(prepared).await });
-    let (id, _) = wait_tool_approval(&fixture, "denial-review", "background_read_output").await;
+    let id = wait_private_review(&fixture, "denial-review").await;
     let access =
         crate::auth::issue_access_token(&fixture.app.config().jwt_secret, "owner", "owner");
     let app = crate::app(fixture.app.clone());
@@ -318,8 +316,7 @@ async fn private_review_http_requires_owner_preview_and_exact_decision() {
         .unwrap();
     let approving = actor.clone();
     let task = tokio::spawn(async move { approving.approve_output(prepared).await });
-    let (id, _) =
-        wait_tool_approval(&fixture, "http-private-review", "background_read_output").await;
+    let id = wait_private_review(&fixture, "http-private-review").await;
     let access =
         crate::auth::issue_access_token(&fixture.app.config().jwt_secret, "owner", "owner");
     let foreign =
@@ -445,7 +442,7 @@ async fn private_decision_rejects_a_reviewer_revoked_after_preview() {
         .unwrap();
     let approving = actor.clone();
     let task = tokio::spawn(async move { approving.approve_output(prepared).await });
-    let (id, _) = wait_tool_approval(&fixture, "revoke-review", "background_read_output").await;
+    let id = wait_private_review(&fixture, "revoke-review").await;
     let reviewer = crate::auth::LocalAuthority::for_test("owner", 0, i64::MAX);
     let (token, _) = actor
         .private_output_preview(&id, &action, &reviewer)
@@ -485,7 +482,7 @@ async fn private_decision_requires_live_owner_action_and_matching_preview() {
         .unwrap();
     let approving = actor.clone();
     let task = tokio::spawn(async move { approving.approve_output(prepared).await });
-    let (id, _) = wait_tool_approval(&fixture, "decision-review", "background_read_output").await;
+    let id = wait_private_review(&fixture, "decision-review").await;
     let reviewer = crate::auth::LocalAuthority::for_test("owner", 0, i64::MAX);
     let (token, _) = actor
         .private_output_preview(&id, &action, &reviewer)
@@ -584,7 +581,7 @@ async fn private_preview_requires_matching_action_and_live_origin_authority() {
         .unwrap();
     let approving = actor.clone();
     let task = tokio::spawn(async move { approving.approve_output(prepared).await });
-    let (id, _) = wait_tool_approval(&fixture, "preview-review", "background_read_output").await;
+    let id = wait_private_review(&fixture, "preview-review").await;
     let reviewer = crate::auth::LocalAuthority::for_test("owner", 0, i64::MAX);
     let other_actor = BackgroundTurn::new(
         fixture.manager.clone(),
@@ -690,8 +687,7 @@ async fn private_background_review_cannot_release_after_stop_or_session_replacem
             .unwrap();
         let approving = actor.clone();
         let approval = tokio::spawn(async move { approving.approve_output(prepared).await });
-        let (id, _) =
-            wait_tool_approval(&fixture, "identity-review", "background_read_output").await;
+        let id = wait_private_review(&fixture, "identity-review").await;
         let (token, _) = fixture
             .controller
             .gate
@@ -759,7 +755,7 @@ async fn private_background_review_is_bound_to_its_originating_actor() {
         .unwrap();
     let approving = actor.clone();
     let approval = tokio::spawn(async move { approving.approve_output(prepared).await });
-    let (id, _) = wait_tool_approval(&fixture, "origin-review", "background_read_output").await;
+    let id = wait_private_review(&fixture, "origin-review").await;
     let (token, _) = fixture
         .controller
         .gate
@@ -841,7 +837,7 @@ async fn private_background_review_releases_only_the_frozen_snapshot() {
         .unwrap();
     let approving = actor.clone();
     let approval = tokio::spawn(async move { approving.approve_output(prepared).await });
-    let (id, _) = wait_tool_approval(&fixture, "freeze-review", "background_read_output").await;
+    let id = wait_private_review(&fixture, "freeze-review").await;
     let (token, preview) = fixture
         .controller
         .gate
@@ -905,7 +901,7 @@ async fn followed_background_tail_requires_review_and_preserves_latest_output() 
         )
         .await
     });
-    let (id, _) = wait_tool_approval(&fixture, "tail-review", "background_read_output").await;
+    let id = wait_private_review(&fixture, "tail-review").await;
     assert!(!task.is_finished());
     let (token, preview) = fixture
         .controller
@@ -991,8 +987,7 @@ async fn followed_tail_freezes_review_and_denial_never_releases_output() {
         )
         .await
     });
-    let (id, _) =
-        wait_tool_approval(&fixture, "follow-freeze-review", "background_read_output").await;
+    let id = wait_private_review(&fixture, "follow-freeze-review").await;
     let (token, preview) = fixture
         .controller
         .gate
@@ -1034,8 +1029,7 @@ async fn followed_tail_freezes_review_and_denial_never_releases_output() {
         )
         .await
     });
-    let (id, _) =
-        wait_tool_approval(&fixture, "follow-denied-review", "background_read_output").await;
+    let id = wait_private_review(&fixture, "follow-denied-review").await;
     let (_, preview) = fixture
         .controller
         .gate
@@ -1072,8 +1066,7 @@ async fn followed_tail_cannot_be_released_after_logout() {
         )
         .await
     });
-    let (id, _) =
-        wait_tool_approval(&fixture, "follow-logout-review", "background_read_output").await;
+    let id = wait_private_review(&fixture, "follow-logout-review").await;
     let (token, _) = fixture
         .controller
         .gate
@@ -1121,7 +1114,7 @@ async fn private_background_review_cannot_release_after_logout() {
         .unwrap();
     let approving = actor.clone();
     let approval = tokio::spawn(async move { approving.approve_output(prepared).await });
-    let (id, _) = wait_tool_approval(&fixture, "logout-review", "background_read_output").await;
+    let id = wait_private_review(&fixture, "logout-review").await;
     let (token, _) = fixture
         .controller
         .gate
@@ -1183,7 +1176,7 @@ async fn denied_background_output_never_enters_history_or_durable_storage() {
     let result = tokio::spawn(async move {
         BackgroundActor::review_output(reviewing.as_ref(), "privacy-review", &review_action).await
     });
-    let (id, _) = wait_tool_approval(&fixture, "privacy-review", "background_read_output").await;
+    let id = wait_private_review(&fixture, "privacy-review").await;
     decide(&fixture, &id, false).await;
     assert!(result.await.unwrap().unwrap_err().contains("denied"));
     assert_eq!(approvals_shown(&fixture).await, before + 1);
@@ -2696,6 +2689,20 @@ pub(super) async fn wait_tool_approval(
     .expect("approval was not shown")
 }
 
+/// Waits for a private output review the gate will preview: its approval event is
+/// emitted just before the review is marked published.
+pub(super) async fn wait_private_review(fixture: &Fixture, call_id: &str) -> String {
+    let (id, _) = wait_tool_approval(fixture, call_id, "background_read_output").await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !fixture.controller.gate.private_output_published(&id).await {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("private review was not published");
+    id
+}
+
 pub(super) async fn decide(fixture: &Fixture, id: &str, approved: bool) {
     let authority = crate::auth::LocalAuthority::for_test("owner", 0, i64::MAX);
     fixture
@@ -2874,7 +2881,7 @@ async fn output_is_withheld_when_private_review_is_denied() {
     let result = tokio::spawn(async move {
         BackgroundActor::review_output(reviewing.as_ref(), "review", &action).await
     });
-    let (id, _) = wait_tool_approval(&fixture, "review", "background_read_output").await;
+    let id = wait_private_review(&fixture, "review").await;
     decide(&fixture, &id, false).await;
     assert!(result.await.unwrap().unwrap_err().contains("denied"));
     assert_eq!(approvals_shown(&fixture).await, before + 1);

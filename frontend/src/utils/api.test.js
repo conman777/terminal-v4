@@ -68,6 +68,18 @@ describe('apiFetch', () => {
 
     expect(clearTokens).toHaveBeenCalledWith(true);
   });
+
+  it('rejects with the caller abort when a refresh it was waiting for fails', async () => {
+    const controller = new AbortController();
+    global.fetch = vi.fn().mockResolvedValueOnce({ status: 401, ok: false });
+    refreshTokens.mockImplementationOnce(async () => {
+      controller.abort();
+      throw new Error('Authentication changed');
+    });
+
+    await expect(apiFetch('/api/test', { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
   it('sends home credentials only to the home proxy and aborts requests from the previous environment', async () => {
     setActiveEnvironment({ id: 'remote-a' });
     const oldSignal = getEnvironmentSignal();
